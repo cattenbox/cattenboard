@@ -1,0 +1,61 @@
+import {
+  ArrowRight,
+  Circle,
+  Eraser,
+  Hand,
+  ImagePlus,
+  MousePointer2,
+  PenLine,
+  Square,
+  StickyNote,
+  Type,
+} from 'lucide-react';
+import type { ComponentType } from 'react';
+import type { Messages } from '../i18n';
+import type { Tool } from '../types';
+
+type ToolbarProps = {
+  activeTool: Tool;
+  t: Messages;
+  onToolChange: (tool: Tool) => void;
+  onImageInsert: () => void;
+};
+
+const tools: Array<{ id: Tool; icon: ComponentType<{ size?: number }> }> = [
+  { id: 'select', icon: MousePointer2 },
+  { id: 'hand', icon: Hand },
+  { id: 'pen', icon: PenLine },
+  { id: 'rectangle', icon: Square },
+  { id: 'ellipse', icon: Circle },
+  { id: 'sticky', icon: StickyNote },
+  { id: 'text', icon: Type },
+  { id: 'connector', icon: ArrowRight },
+  { id: 'eraser', icon: Eraser },
+];
+
+export function Toolbar({ activeTool, t, onToolChange, onImageInsert }: ToolbarProps) {
+  return (
+    <aside className="toolbar" aria-label={t.drawingTools}>
+      {tools.map((tool) => {
+        const Icon = tool.icon;
+        const label = t.tools[tool.id];
+
+        return (
+          <button
+            key={tool.id}
+            className={activeTool === tool.id ? 'tool-button active' : 'tool-button'}
+            type="button"
+            title={label}
+            aria-label={label}
+            onClick={() => onToolChange(tool.id)}
+          >
+            <Icon size={19} />
+          </button>
+        );
+      })}
+      <button className="tool-button" type="button" title={t.insertImage} aria-label={t.insertImage} onClick={onImageInsert}>
+        <ImagePlus size={19} />
+      </button>
+    </aside>
+  );
+}
