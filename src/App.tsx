@@ -222,6 +222,7 @@ type ArticleRouteProps = {
   databaseEndpoint?: string;
   language: Language;
   t: Messages;
+  onNotify: (message: string) => void;
   onLanguageChange: (language: Language) => void;
 };
 
@@ -256,10 +257,22 @@ export function App({ authEnabled }: AppProps) {
   const [selectedId, setSelectedId] = useState<string>();
   const [style, setStyle] = useState<BoardStyle>(initialStyle);
   const [saveStatus, setSaveStatus] = useState('');
+  const [toastMessage, setToastMessage] = useState('');
   const [imageInsertOpen, setImageInsertOpen] = useState(false);
   const [articleInsertOpen, setArticleInsertOpen] = useState(false);
   const [scale, setScale] = useState(1);
   const [position, setPosition] = useState<Point>({ x: window.innerWidth / 2 - 60, y: window.innerHeight / 2 + 24 });
+
+  const notify = useCallback((message: string) => {
+    setToastMessage(message);
+  }, []);
+
+  useEffect(() => {
+    if (!toastMessage) return undefined;
+
+    const timer = window.setTimeout(() => setToastMessage(''), 2600);
+    return () => window.clearTimeout(timer);
+  }, [toastMessage]);
 
   const selectedShape = useMemo(() => shapes.find((shape) => shape.id === selectedId), [selectedId, shapes]);
   const snapshot = useMemo<BoardSnapshot>(
@@ -613,6 +626,7 @@ export function App({ authEnabled }: AppProps) {
               authEnabled={authEnabled}
               databaseEndpoint={databaseEndpoint}
               language={language}
+              onNotify={notify}
               t={t}
               onLanguageChange={handleLanguageChange}
             />
@@ -676,10 +690,16 @@ export function App({ authEnabled }: AppProps) {
         <ArticleInsertModal
           authEnabled={authEnabled}
           databaseEndpoint={databaseEndpoint}
+          currentBoardId={boardId}
           t={t}
           onClose={() => setArticleInsertOpen(false)}
           onInsert={insertArticleReference}
         />
+      ) : null}
+      {toastMessage ? (
+        <div className="global-toast" role="status" aria-live="polite">
+          {toastMessage}
+        </div>
       ) : null}
     </div>
   );

@@ -7,6 +7,7 @@ import type { ArticleSummary } from '../types';
 type ArticleInsertModalProps = {
   authEnabled: boolean;
   databaseEndpoint?: string;
+  currentBoardId?: string;
   t: Messages;
   onClose: () => void;
   onInsert: (article: ArticleSummary) => void;
@@ -34,7 +35,7 @@ function AuthRequired({ showAuthActions = true, t }: { showAuthActions?: boolean
   );
 }
 
-function ArticlePicker({ databaseEndpoint, t, onClose, onInsert }: Omit<ArticleInsertModalProps, 'authEnabled'>) {
+function ArticlePicker({ currentBoardId, databaseEndpoint, t, onClose, onInsert }: Omit<ArticleInsertModalProps, 'authEnabled'>) {
   const { getToken } = useAuth();
   const endpoint = databaseEndpoint?.replace(/\/$/, '');
   const [articles, setArticles] = useState<ArticleSummary[]>([]);
@@ -72,10 +73,12 @@ function ArticlePicker({ databaseEndpoint, t, onClose, onInsert }: Omit<ArticleI
     void loadArticles();
   }, []);
 
+  const availableArticles = articles.filter((article) => !currentBoardId || (article.boardId !== currentBoardId && !article.embeddedBoardIds?.includes(currentBoardId)));
+
   return (
     <>
       <div className="asset-modal-toolbar">
-        <span>{articles.length === 0 ? t.noArticles : `${articles.length} ${t.articles}`}</span>
+        <span>{availableArticles.length === 0 ? t.noAvailableArticles : `${availableArticles.length} ${t.articles}`}</span>
         <button type="button" className="ghost-button" disabled={loading} onClick={loadArticles}>
           <RefreshCw size={16} />
           {t.refresh}
@@ -83,8 +86,8 @@ function ArticlePicker({ databaseEndpoint, t, onClose, onInsert }: Omit<ArticleI
       </div>
       {status ? <p className="board-home-status">{status}</p> : null}
       <div className="article-picker-list">
-        {articles.length === 0 && !loading ? <div className="empty-state">{t.noArticles}</div> : null}
-        {articles.map((article) => (
+        {availableArticles.length === 0 && !loading ? <div className="empty-state">{articles.length === 0 ? t.noArticles : t.noAvailableArticles}</div> : null}
+        {availableArticles.map((article) => (
           <button
             key={article.articleId}
             type="button"
@@ -106,7 +109,7 @@ function ArticlePicker({ databaseEndpoint, t, onClose, onInsert }: Omit<ArticleI
   );
 }
 
-export function ArticleInsertModal({ authEnabled, databaseEndpoint, t, onClose, onInsert }: ArticleInsertModalProps) {
+export function ArticleInsertModal({ authEnabled, currentBoardId, databaseEndpoint, t, onClose, onInsert }: ArticleInsertModalProps) {
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
       <section className="asset-modal article-insert-modal" role="dialog" aria-modal="true" aria-labelledby="article-insert-title" onMouseDown={(event) => event.stopPropagation()}>
@@ -126,7 +129,7 @@ export function ArticleInsertModal({ authEnabled, databaseEndpoint, t, onClose, 
               <AuthRequired t={t} />
             </SignedOut>
             <SignedIn>
-              <ArticlePicker databaseEndpoint={databaseEndpoint} t={t} onClose={onClose} onInsert={onInsert} />
+              <ArticlePicker currentBoardId={currentBoardId} databaseEndpoint={databaseEndpoint} t={t} onClose={onClose} onInsert={onInsert} />
             </SignedIn>
           </>
         ) : (

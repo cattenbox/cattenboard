@@ -370,11 +370,17 @@ export function AssetLibrary({ authEnabled, databaseEndpoint, language, t, onBac
   return (
     <main className="board-home">
       <header className="board-home-header">
-        <div className="brand">
-          <div className="mark" />
-          <div>
-            <h1 className="board-home-title">{t.assetLibrary}</h1>
-            <p>{t.assetLibrarySubtitle}</p>
+        <div className="board-home-left">
+          <button type="button" className="nav-button" title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
+            <ArrowLeft size={16} />
+            <span>{t.backToBoards}</span>
+          </button>
+          <div className="brand">
+            <div className="mark" />
+            <div>
+              <h1 className="board-home-title">{t.assetLibrary}</h1>
+              <p>{t.assetLibrarySubtitle}</p>
+            </div>
           </div>
         </div>
         <div className="board-home-actions">
@@ -385,10 +391,6 @@ export function AssetLibrary({ authEnabled, databaseEndpoint, language, t, onBac
               <option value="en">English</option>
             </select>
           </label>
-          <button type="button" className="ghost-button" onClick={onBack}>
-            <ArrowLeft size={16} />
-            {t.backToBoards}
-          </button>
           {authEnabled ? <UserButton /> : null}
         </div>
       </header>

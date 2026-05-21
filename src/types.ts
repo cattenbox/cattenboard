@@ -6,8 +6,7 @@ export type Tool =
   | 'ellipse'
   | 'sticky'
   | 'text'
-  | 'connector'
-  | 'eraser';
+  | 'connector';
 
 export type Point = {
   x: number;
@@ -109,6 +108,7 @@ export type BoardSnapshot = {
 export type BoardSummary = {
   boardId: string;
   name: string;
+  referencedArticleIds?: string[];
   updatedAt: string;
   createdAt: string;
 };
@@ -131,6 +131,7 @@ export type ArticleSummary = {
   title: string;
   excerpt: string;
   boardId?: string | null;
+  embeddedBoardIds?: string[];
   createdAt: string;
   updatedAt: string;
 };

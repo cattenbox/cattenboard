@@ -96,6 +96,45 @@ function isArticleInput(value: unknown): value is ArticleInput {
   return typeof article.title === 'string' && article.title.trim().length > 0 && article.content !== undefined;
 }
 
+function extractReferencedArticleIds(snapshot: unknown) {
+  if (!snapshot || typeof snapshot !== 'object') return [];
+
+  const shapes = (snapshot as { shapes?: unknown }).shapes;
+  if (!Array.isArray(shapes)) return [];
+
+  return Array.from(
+    new Set(
+      shapes
+        .map((shape) => {
+          if (!shape || typeof shape !== 'object') return undefined;
+          const candidate = shape as { type?: unknown; articleId?: unknown };
+          return candidate.type === 'article' && typeof candidate.articleId === 'string' ? candidate.articleId : undefined;
+        })
+        .filter((articleId): articleId is string => Boolean(articleId)),
+    ),
+  );
+}
+
+function extractEmbeddedBoardIds(content: unknown): string[] {
+  const boardIds = new Set<string>();
+
+  const visit = (node: unknown) => {
+    if (!node || typeof node !== 'object') return;
+
+    const item = node as { type?: unknown; attrs?: { boardId?: unknown }; content?: unknown };
+    if (item.type === 'boardEmbed' && typeof item.attrs?.boardId === 'string') {
+      boardIds.add(item.attrs.boardId);
+    }
+
+    if (Array.isArray(item.content)) {
+      item.content.forEach(visit);
+    }
+  };
+
+  visit(content);
+  return Array.from(boardIds);
+}
+
 function getOpenRouterModalities() {
   const configured = process.env.OPENROUTER_IMAGE_MODALITIES?.split(',')
     .map((modality) => modality.trim())
@@ -155,6 +194,7 @@ app.get('/boards', async (context) => {
       .select({
         boardId: boards.boardId,
         name: boards.name,
+        snapshot: boards.snapshot,
         createdAt: boards.createdAt,
         updatedAt: boards.updatedAt,
       })
@@ -162,7 +202,13 @@ app.get('/boards', async (context) => {
       .where(eq(boards.userId, userId));
 
     return context.json({
-      boards: savedBoards,
+      boards: savedBoards.map((board) => ({
+        boardId: board.boardId,
+        name: board.name,
+        referencedArticleIds: extractReferencedArticleIds(board.snapshot),
+        createdAt: board.createdAt,
+        updatedAt: board.updatedAt,
+      })),
     });
   } catch (error) {
     console.error(error);
@@ -235,6 +281,23 @@ app.put('/boards/:boardId', async (context) => {
   }
 });
 
+app.delete('/boards/:boardId', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) {
+      return context.json({ error: 'Unauthorized' }, 401);
+    }
+
+    const boardId = normalizeBoardId(context.req.param('boardId'));
+    await db.delete(boards).where(and(eq(boards.userId, userId), eq(boards.boardId, boardId)));
+
+    return context.json({ ok: true });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to delete board' }, 500);
+  }
+});
+
 app.get('/articles', async (context) => {
   try {
     const userId = await getUserId(context.req.header('authorization'));
@@ -248,6 +311,7 @@ app.get('/articles', async (context) => {
         title: articles.title,
         excerpt: articles.excerpt,
         boardId: articles.boardId,
+        content: articles.content,
         createdAt: articles.createdAt,
         updatedAt: articles.updatedAt,
       })
@@ -255,7 +319,17 @@ app.get('/articles', async (context) => {
       .where(eq(articles.userId, userId))
       .orderBy(desc(articles.updatedAt));
 
-    return context.json({ articles: savedArticles });
+    return context.json({
+      articles: savedArticles.map((article) => ({
+        articleId: article.articleId,
+        title: article.title,
+        excerpt: article.excerpt,
+        boardId: article.boardId,
+        embeddedBoardIds: Array.from(new Set([...(article.boardId ? [article.boardId] : []), ...extractEmbeddedBoardIds(article.content)])),
+        createdAt: article.createdAt,
+        updatedAt: article.updatedAt,
+      })),
+    });
   } catch (error) {
     console.error(error);
     return context.json({ error: 'Failed to list articles' }, 500);
@@ -413,6 +487,70 @@ app.post('/articles/optimize-selection', async (context) => {
   } catch (error) {
     console.error(error);
     return context.json({ error: 'Failed to optimize selected text' }, 500);
+  }
+});
+
+app.post('/articles/generate-content', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) {
+      return context.json({ error: 'Unauthorized' }, 401);
+    }
+
+    if (!process.env.OPENROUTER_API_KEY) {
+      return context.json({ error: 'OpenRouter API key is not configured' }, 400);
+    }
+
+    const body = (await context.req.json()) as { instruction?: unknown; context?: unknown; language?: unknown };
+    const instruction = typeof body.instruction === 'string' ? body.instruction.trim() : '';
+    const articleContext = typeof body.context === 'string' ? body.context.trim().slice(0, 3000) : '';
+    const language = body.language === 'en' ? 'English' : body.language === 'zh' ? 'Chinese' : 'the same language as the surrounding article';
+
+    if (!instruction) {
+      return context.json({ error: 'Instruction is required' }, 400);
+    }
+
+    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+        'HTTP-Referer': process.env.OPENROUTER_SITE_URL || 'http://localhost:5173',
+        'X-Title': process.env.OPENROUTER_APP_NAME || 'Infinite Whiteboard',
+      },
+      body: JSON.stringify({
+        model: process.env.OPENROUTER_TEXT_MODEL || 'google/gemini-2.5-flash',
+        messages: [
+          {
+            role: 'system',
+            content: `You write content inside a modern long-form document editor. Follow the user's instruction, use ${language}, and return only Markdown content with no explanation. Use Markdown structure when helpful: #/##/### headings, bullet or numbered lists, blockquotes, code fences, and horizontal rules. Do not wrap the whole response in a markdown fence unless the requested content itself is code.`,
+          },
+          {
+            role: 'user',
+            content: articleContext ? `Article context:\n${articleContext}\n\nInstruction:\n${instruction}` : instruction,
+          },
+        ],
+        stream: false,
+      }),
+    });
+
+    if (!response.ok) {
+      const message = await response.text();
+      console.error(message);
+      return context.json({ error: 'Content generation failed' }, 502);
+    }
+
+    const data = (await response.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
+    const generatedText = readMessageContent(data.choices?.[0]?.message?.content);
+
+    if (!generatedText) {
+      return context.json({ error: 'Content generation returned no content' }, 502);
+    }
+
+    return context.json({ text: generatedText });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to generate article content' }, 500);
   }
 });
 

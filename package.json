@@ -16,6 +16,7 @@
     "@clerk/backend": "^3.4.11",
     "@clerk/clerk-react": "^5.61.6",
     "@hono/node-server": "^2.0.3",
+    "@tanstack/react-query": "^5.100.11",
     "@tiptap/extension-link": "^3.23.5",
     "@tiptap/extension-placeholder": "^3.23.5",
     "@tiptap/react": "^3.23.5",

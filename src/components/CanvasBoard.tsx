@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Arrow, Circle, Group, Image as KonvaImage, Layer, Line, Rect, Stage, Text, Transformer } from 'react-konva';
+import { Arrow, Ellipse, Group, Image as KonvaImage, Layer, Line, Rect, Stage, Text, Transformer } from 'react-konva';
 import type Konva from 'konva';
 import type { Messages } from '../i18n';
 import type { BoardShape, BoardStyle, Point, Tool } from '../types';
@@ -249,6 +249,26 @@ export function CanvasBoard({
     });
   }, [loadedImages, shapes]);
 
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const target = event.target;
+      const isEditingText =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        (target instanceof HTMLElement && target.isContentEditable);
+
+      if (isEditingText || !selectedId || (event.key !== 'Delete' && event.key !== 'Backspace')) return;
+
+      event.preventDefault();
+      onShapesChange(shapes.filter((shape) => shape.id !== selectedId));
+      onSelect(undefined);
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onSelect, onShapesChange, selectedId, shapes]);
+
   const gridLines = useMemo(() => {
     const lines = [];
     const buffer = 1200 / scale;
@@ -332,14 +352,6 @@ export function CanvasBoard({
     }
 
     const point = getPointer(stage);
-    if (activeTool === 'eraser') {
-      const targetId = event.target.id();
-      if (targetId) {
-        onShapesChange(shapes.filter((shape) => shape.id !== targetId));
-      }
-      return;
-    }
-
     if (clickedCanvas && activeTool !== 'select') {
       addShape(point);
     }
@@ -430,7 +442,7 @@ export function CanvasBoard({
     }
 
     if (shape.type === 'ellipse') {
-      return <Circle key={shape.id} {...common} x={shape.x + shape.width / 2} y={shape.y + shape.height / 2} radiusX={Math.abs(shape.width / 2)} radiusY={Math.abs(shape.height / 2)} fill={shape.fill} stroke={shape.stroke} strokeWidth={shape.strokeWidth} opacity={shape.opacity} />;
+      return <Ellipse key={shape.id} {...common} x={shape.x + shape.width / 2} y={shape.y + shape.height / 2} radiusX={Math.abs(shape.width / 2)} radiusY={Math.abs(shape.height / 2)} fill={shape.fill} stroke={shape.stroke} strokeWidth={shape.strokeWidth} opacity={shape.opacity} />;
     }
 
     if (shape.type === 'sticky') {

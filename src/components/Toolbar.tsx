@@ -1,7 +1,6 @@
 import {
   ArrowRight,
   Circle,
-  Eraser,
   FileText,
   Hand,
   ImagePlus,
@@ -32,7 +31,6 @@ const tools: Array<{ id: Tool; icon: ComponentType<{ size?: number }> }> = [
   { id: 'sticky', icon: StickyNote },
   { id: 'text', icon: Type },
   { id: 'connector', icon: ArrowRight },
-  { id: 'eraser', icon: Eraser },
 ];
 
 export function Toolbar({ activeTool, t, onToolChange, onImageInsert, onArticleInsert }: ToolbarProps) {
