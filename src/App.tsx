@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
+import { AssetLibrary } from './components/AssetLibrary';
 import { BoardHome } from './components/BoardHome';
 import { CanvasBoard } from './components/CanvasBoard';
 import { ClerkSaveControls, ClerkUserMenu } from './components/ClerkSaveControls';
+import { ImageInsertModal } from './components/ImageInsertModal';
 import { Inspector } from './components/Inspector';
 import { Toolbar } from './components/Toolbar';
 import { Topbar } from './components/Topbar';
@@ -32,6 +34,7 @@ type HomeRouteProps = {
   onLanguageChange: (language: Language) => void;
   onNewBoard: () => string;
   onImport: () => void;
+  onOpenAssets: () => void;
   onOpenBoard: (boardId: string, snapshot: BoardSnapshot) => void;
 };
 
@@ -56,6 +59,7 @@ type EditorRouteProps = {
   onExport: () => void;
   onImageInsert: () => void;
   onImport: () => void;
+  onOpenAssets: () => void;
   onLanguageChange: (language: Language) => void;
   onNewBoard: () => string;
   onRedo: () => void;
@@ -106,6 +110,7 @@ function EditorRoute({
   onExport,
   onImageInsert,
   onImport,
+  onOpenAssets,
   onLanguageChange,
   onNewBoard,
   onRedo,
@@ -151,6 +156,7 @@ function EditorRoute({
         onLanguageChange={onLanguageChange}
         onExport={onExport}
         onImport={onImport}
+        onOpenAssets={onOpenAssets}
         canUndo={canUndo}
         canRedo={canRedo}
         saveStatus={authEnabled && databaseEndpoint ? saveStatus : saveStatus || t.authSetupRequired}
@@ -201,7 +207,7 @@ function EditorRoute({
 }
 
 export function App({ authEnabled }: AppProps) {
-  const imageInputRef = useRef<HTMLInputElement>(null);
+  const navigate = useNavigate();
   const importInputRef = useRef<HTMLInputElement>(null);
   const databaseEndpoint = import.meta.env.VITE_BOARD_DATABASE_ENDPOINT as string | undefined;
   const [language, setLanguage] = useState<Language>(() => getInitialLanguage());
@@ -216,6 +222,7 @@ export function App({ authEnabled }: AppProps) {
   const [selectedId, setSelectedId] = useState<string>();
   const [style, setStyle] = useState<BoardStyle>(initialStyle);
   const [saveStatus, setSaveStatus] = useState('');
+  const [imageInsertOpen, setImageInsertOpen] = useState(false);
   const [scale, setScale] = useState(1);
   const [position, setPosition] = useState<Point>({ x: window.innerWidth / 2 - 60, y: window.innerHeight / 2 + 24 });
 
@@ -376,54 +383,39 @@ export function App({ authEnabled }: AppProps) {
     event.target.value = '';
   };
 
-  const insertImage = (file: File) => {
-    const reader = new FileReader();
+  const insertImageFromSource = (src: string, name: string) => {
+    const image = new Image();
 
-    reader.onload = () => {
-      const src = String(reader.result);
-      const image = new Image();
-
-      image.onload = () => {
-        const maxSize = 320;
-        const ratio = Math.min(maxSize / image.naturalWidth, maxSize / image.naturalHeight, 1);
-        const width = Math.max(80, image.naturalWidth * ratio);
-        const height = Math.max(80, image.naturalHeight * ratio);
-        const center = {
-          x: (window.innerWidth / 2 - position.x) / scale,
-          y: (window.innerHeight / 2 - position.y) / scale,
-        };
-        const id = `image-${Math.random().toString(36).slice(2, 9)}`;
-
-        commitShapes([
-          ...shapes,
-          {
-            id,
-            type: 'image',
-            x: center.x - width / 2,
-            y: center.y - height / 2,
-            width,
-            height,
-            src,
-            name: file.name,
-            opacity: 1,
-          },
-        ]);
-        setSelectedId(id);
-        setActiveTool('select');
+    image.onload = () => {
+      const maxSize = 320;
+      const ratio = Math.min(maxSize / image.naturalWidth, maxSize / image.naturalHeight, 1);
+      const width = Math.max(80, image.naturalWidth * ratio);
+      const height = Math.max(80, image.naturalHeight * ratio);
+      const center = {
+        x: (window.innerWidth / 2 - position.x) / scale,
+        y: (window.innerHeight / 2 - position.y) / scale,
       };
+      const id = `image-${Math.random().toString(36).slice(2, 9)}`;
 
-      image.src = src;
+      commitShapes([
+        ...shapes,
+        {
+          id,
+          type: 'image',
+          x: center.x - width / 2,
+          y: center.y - height / 2,
+          width,
+          height,
+          src,
+          name,
+          opacity: 1,
+        },
+      ]);
+      setSelectedId(id);
+      setActiveTool('select');
     };
 
-    reader.readAsDataURL(file);
-  };
-
-  const handleImageInputChange = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (file) {
-      insertImage(file);
-    }
-    event.target.value = '';
+    image.src = src;
   };
 
   const handleStyleChange = (nextStyle: BoardStyle) => {
@@ -519,7 +511,6 @@ export function App({ authEnabled }: AppProps) {
 
   return (
     <div className="app">
-      <input ref={imageInputRef} className="file-input" type="file" accept="image/*" onChange={handleImageInputChange} />
       <input ref={importInputRef} className="file-input" type="file" accept=".json,.whiteboard.json,application/json" onChange={handleImportInputChange} />
       <Routes>
         <Route
@@ -533,7 +524,21 @@ export function App({ authEnabled }: AppProps) {
               onLanguageChange={handleLanguageChange}
               onNewBoard={createNewBoard}
               onImport={() => importInputRef.current?.click()}
+              onOpenAssets={() => navigate('/assets')}
               onOpenBoard={(nextBoardId, nextSnapshot) => restoreSnapshot(nextSnapshot, nextBoardId)}
+            />
+          }
+        />
+        <Route
+          path="/assets"
+          element={
+            <AssetLibrary
+              authEnabled={authEnabled}
+              databaseEndpoint={databaseEndpoint}
+              language={language}
+              t={t}
+              onBack={() => navigate('/')}
+              onLanguageChange={handleLanguageChange}
             />
           }
         />
@@ -559,8 +564,9 @@ export function App({ authEnabled }: AppProps) {
               onBoardIdChange={setBoardId}
               onBoardNameChange={setBoardName}
               onExport={exportBoard}
-              onImageInsert={() => imageInputRef.current?.click()}
+              onImageInsert={() => setImageInsertOpen(true)}
               onImport={() => importInputRef.current?.click()}
+              onOpenAssets={() => navigate('/assets')}
               onLanguageChange={handleLanguageChange}
               onNewBoard={createNewBoard}
               onRedo={handleRedo}
@@ -578,6 +584,15 @@ export function App({ authEnabled }: AppProps) {
         />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+      {imageInsertOpen ? (
+        <ImageInsertModal
+          authEnabled={authEnabled}
+          databaseEndpoint={databaseEndpoint}
+          t={t}
+          onClose={() => setImageInsertOpen(false)}
+          onInsert={insertImageFromSource}
+        />
+      ) : null}
     </div>
   );
 }

@@ -1,11 +1,12 @@
 import 'dotenv/config';
+import { randomUUID } from 'node:crypto';
 import { verifyToken } from '@clerk/backend';
 import { serve } from '@hono/node-server';
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { db } from './db/client';
-import { boards } from './db/schema';
+import { assets, boards } from './db/schema';
 
 const app = new Hono();
 const port = Number(process.env.SERVER_PORT ?? 8787);
@@ -26,6 +27,17 @@ type BoardSnapshot = {
   };
 };
 
+type AssetKind = 'image' | 'video';
+
+type AssetInput = {
+  assetId?: string;
+  kind: AssetKind;
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+  prompt?: string;
+};
+
 function isBoardSnapshot(value: unknown): value is BoardSnapshot {
   if (!value || typeof value !== 'object') return false;
 
@@ -42,6 +54,48 @@ function isBoardSnapshot(value: unknown): value is BoardSnapshot {
 
 function normalizeBoardId(boardId: string) {
   return boardId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80) || 'default';
+}
+
+function normalizeAssetId(assetId: string) {
+  return assetId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80) || `asset-${Date.now()}`;
+}
+
+function isAssetInput(value: unknown): value is AssetInput {
+  if (!value || typeof value !== 'object') return false;
+
+  const asset = value as Partial<AssetInput>;
+  const expectedPrefix = asset.kind === 'image' ? 'data:image/' : asset.kind === 'video' ? 'data:video/' : undefined;
+
+  return (
+    (asset.kind === 'image' || asset.kind === 'video') &&
+    typeof asset.name === 'string' &&
+    asset.name.trim().length > 0 &&
+    typeof asset.mimeType === 'string' &&
+    typeof asset.dataUrl === 'string' &&
+    Boolean(expectedPrefix && asset.dataUrl.startsWith(expectedPrefix))
+  );
+}
+
+function getOpenRouterModalities() {
+  const configured = process.env.OPENROUTER_IMAGE_MODALITIES?.split(',')
+    .map((modality) => modality.trim())
+    .filter(Boolean);
+
+  return configured?.length ? configured : ['image'];
+}
+
+function readMessageContent(content: unknown) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+
+  return content
+    .map((part) => {
+      if (!part || typeof part !== 'object') return '';
+      const item = part as { text?: unknown; content?: unknown };
+      return typeof item.text === 'string' ? item.text : typeof item.content === 'string' ? item.content : '';
+    })
+    .join('\n')
+    .trim();
 }
 
 async function getUserId(authorization?: string) {
@@ -64,7 +118,7 @@ app.use(
     origin: ['http://localhost:5173', 'http://127.0.0.1:5173'],
     credentials: true,
     allowHeaders: ['Content-Type', 'Authorization'],
-    allowMethods: ['GET', 'PUT', 'OPTIONS'],
+    allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   }),
 );
 
@@ -158,6 +212,264 @@ app.put('/boards/:boardId', async (context) => {
   } catch (error) {
     console.error(error);
     return context.json({ error: 'Failed to save board' }, 500);
+  }
+});
+
+app.get('/assets', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) {
+      return context.json({ error: 'Unauthorized' }, 401);
+    }
+
+    const savedAssets = await db
+      .select({
+        assetId: assets.assetId,
+        kind: assets.kind,
+        name: assets.name,
+        mimeType: assets.mimeType,
+        dataUrl: assets.dataUrl,
+        prompt: assets.prompt,
+        createdAt: assets.createdAt,
+        updatedAt: assets.updatedAt,
+      })
+      .from(assets)
+      .where(eq(assets.userId, userId))
+      .orderBy(desc(assets.updatedAt));
+
+    return context.json({ assets: savedAssets });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to list assets' }, 500);
+  }
+});
+
+app.post('/assets', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) {
+      return context.json({ error: 'Unauthorized' }, 401);
+    }
+
+    const body = (await context.req.json()) as { asset?: unknown };
+    if (!isAssetInput(body.asset)) {
+      return context.json({ error: 'Invalid asset' }, 400);
+    }
+
+    const now = new Date();
+    const assetId = normalizeAssetId(body.asset.assetId || `asset-${randomUUID()}`);
+
+    await db
+      .insert(assets)
+      .values({
+        userId,
+        assetId,
+        kind: body.asset.kind,
+        name: body.asset.name.trim(),
+        mimeType: body.asset.mimeType,
+        dataUrl: body.asset.dataUrl,
+        prompt: body.asset.prompt?.trim() || null,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: [assets.userId, assets.assetId],
+        set: {
+          kind: body.asset.kind,
+          name: body.asset.name.trim(),
+          mimeType: body.asset.mimeType,
+          dataUrl: body.asset.dataUrl,
+          prompt: body.asset.prompt?.trim() || null,
+          updatedAt: now,
+        },
+      });
+
+    return context.json({ ok: true, assetId });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to save asset' }, 500);
+  }
+});
+
+app.delete('/assets/:assetId', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) {
+      return context.json({ error: 'Unauthorized' }, 401);
+    }
+
+    const assetId = normalizeAssetId(context.req.param('assetId'));
+    await db.delete(assets).where(and(eq(assets.userId, userId), eq(assets.assetId, assetId)));
+
+    return context.json({ ok: true });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to delete asset' }, 500);
+  }
+});
+
+app.post('/assets/optimize-prompt', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) {
+      return context.json({ error: 'Unauthorized' }, 401);
+    }
+
+    if (!process.env.OPENROUTER_API_KEY) {
+      return context.json({ error: 'OpenRouter API key is not configured' }, 400);
+    }
+
+    const body = (await context.req.json()) as { prompt?: unknown };
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+
+    if (!prompt) {
+      return context.json({ error: 'Prompt is required' }, 400);
+    }
+
+    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+        'HTTP-Referer': process.env.OPENROUTER_SITE_URL || 'http://localhost:5173',
+        'X-Title': process.env.OPENROUTER_APP_NAME || 'Infinite Whiteboard',
+      },
+      body: JSON.stringify({
+        model: process.env.OPENROUTER_TEXT_MODEL || 'google/gemini-2.5-flash',
+        messages: [
+          {
+            role: 'system',
+            content:
+              'Rewrite the user prompt into a concise, vivid image generation prompt. Preserve the original intent. Return only the improved prompt, no markdown, no explanation.',
+          },
+          {
+            role: 'user',
+            content: prompt,
+          },
+        ],
+        stream: false,
+      }),
+    });
+
+    if (!response.ok) {
+      const message = await response.text();
+      console.error(message);
+      return context.json({ error: 'Prompt optimization failed' }, 502);
+    }
+
+    const data = (await response.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
+    const optimizedPrompt = readMessageContent(data.choices?.[0]?.message?.content);
+
+    if (!optimizedPrompt) {
+      return context.json({ error: 'Prompt optimization returned no prompt' }, 502);
+    }
+
+    return context.json({ prompt: optimizedPrompt });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to optimize prompt' }, 500);
+  }
+});
+
+app.post('/assets/generate-image', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) {
+      return context.json({ error: 'Unauthorized' }, 401);
+    }
+
+    if (!process.env.OPENROUTER_API_KEY) {
+      return context.json({ error: 'OpenRouter API key is not configured' }, 400);
+    }
+
+    const body = (await context.req.json()) as { prompt?: unknown; size?: unknown };
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    const aspectRatio = body.size === '1024x1536' ? '2:3' : body.size === '1536x1024' ? '3:2' : '1:1';
+
+    if (!prompt) {
+      return context.json({ error: 'Prompt is required' }, 400);
+    }
+
+    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+        'HTTP-Referer': process.env.OPENROUTER_SITE_URL || 'http://localhost:5173',
+        'X-Title': process.env.OPENROUTER_APP_NAME || 'Infinite Whiteboard',
+      },
+      body: JSON.stringify({
+        model: process.env.OPENROUTER_IMAGE_MODEL || 'google/gemini-2.5-flash-image',
+        messages: [
+          {
+            role: 'user',
+            content: prompt,
+          },
+        ],
+        modalities: getOpenRouterModalities(),
+        image_config: {
+          aspect_ratio: aspectRatio,
+        },
+        stream: false,
+      }),
+    });
+
+    if (!response.ok) {
+      const message = await response.text();
+      console.error(message);
+      return context.json({ error: 'Image generation failed' }, 502);
+    }
+
+    const data = (await response.json()) as {
+      choices?: Array<{
+        message?: {
+          images?: Array<{
+            image_url?: {
+              url?: string;
+            };
+            imageUrl?: {
+              url?: string;
+            };
+          }>;
+        };
+      }>;
+    };
+    const dataUrl = data.choices?.[0]?.message?.images?.[0]?.image_url?.url || data.choices?.[0]?.message?.images?.[0]?.imageUrl?.url;
+
+    if (!dataUrl?.startsWith('data:image/')) {
+      return context.json({ error: 'Image generation returned no image' }, 502);
+    }
+
+    const now = new Date();
+    const assetId = normalizeAssetId(`generated-${randomUUID()}`);
+    const name = prompt.slice(0, 60) || 'Generated image';
+    const mimeType = dataUrl.slice(5, dataUrl.indexOf(';')) || 'image/png';
+
+    await db.insert(assets).values({
+      userId,
+      assetId,
+      kind: 'image',
+      name,
+      mimeType,
+      dataUrl,
+      prompt,
+      updatedAt: now,
+    });
+
+    return context.json({
+      asset: {
+        assetId,
+        kind: 'image',
+        name,
+        mimeType,
+        dataUrl,
+        prompt,
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+      },
+    });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to generate image' }, 500);
   }
 });
 

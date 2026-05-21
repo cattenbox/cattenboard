@@ -1,4 +1,4 @@
-import { ArrowLeft, Download, FilePlus2, FileUp, Minus, Plus, Share2, Redo2, Undo2 } from 'lucide-react';
+import { ArrowLeft, Download, FilePlus2, FileUp, Images, Minus, Plus, Share2, Redo2, Undo2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { Language } from '../types';
 import type { Messages } from '../i18n';
@@ -19,6 +19,7 @@ type TopbarProps = {
   onLanguageChange: (language: Language) => void;
   onExport: () => void;
   onImport: () => void;
+  onOpenAssets: () => void;
   canUndo: boolean;
   canRedo: boolean;
   authControls?: ReactNode;
@@ -42,6 +43,7 @@ export function Topbar({
   onLanguageChange,
   onExport,
   onImport,
+  onOpenAssets,
   canUndo,
   canRedo,
   authControls,
@@ -110,6 +112,9 @@ export function Topbar({
           </button>
           <button type="button" className="icon-button action-icon" title={t.import} aria-label={t.import} onClick={onImport}>
             <FileUp size={16} />
+          </button>
+          <button type="button" className="icon-button action-icon" title={t.assetLibrary} aria-label={t.assetLibrary} onClick={onOpenAssets}>
+            <Images size={16} />
           </button>
           {saveStatus ? <span className="save-status">{saveStatus}</span> : null}
           <button type="button" className="icon-button action-icon primary-icon" title={t.share} aria-label={t.share}>

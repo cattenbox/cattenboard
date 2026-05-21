@@ -101,3 +101,16 @@ export type BoardSummary = {
   updatedAt: string;
   createdAt: string;
 };
+
+export type AssetKind = 'image' | 'video';
+
+export type AssetItem = {
+  assetId: string;
+  kind: AssetKind;
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+  prompt?: string;
+  createdAt: string;
+  updatedAt: string;
+};

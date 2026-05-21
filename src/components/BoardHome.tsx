@@ -1,5 +1,5 @@
 import { SignInButton, SignUpButton, SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
-import { FilePlus2, FileUp, FolderOpen, RefreshCw } from 'lucide-react';
+import { FilePlus2, FileUp, FolderOpen, Images, RefreshCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { Messages } from '../i18n';
 import type { BoardSnapshot, BoardSummary, Language } from '../types';
@@ -12,6 +12,7 @@ type BoardHomeProps = {
   onLanguageChange: (language: Language) => void;
   onNewBoard: () => void;
   onImport: () => void;
+  onOpenAssets: () => void;
   onOpenBoard: (boardId: string, snapshot: BoardSnapshot) => void;
 };
 
@@ -128,6 +129,7 @@ export function BoardHome({
   onLanguageChange,
   onNewBoard,
   onImport,
+  onOpenAssets,
   onOpenBoard,
 }: BoardHomeProps) {
   return (
@@ -155,6 +157,10 @@ export function BoardHome({
           <button type="button" className="ghost-button" onClick={onImport}>
             <FileUp size={16} />
             {t.import}
+          </button>
+          <button type="button" className="ghost-button" onClick={onOpenAssets}>
+            <Images size={16} />
+            {t.assetLibrary}
           </button>
           {authEnabled ? <UserButton /> : null}
         </div>
