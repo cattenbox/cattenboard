@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Arrow, Circle, Group, Image as KonvaImage, Layer, Line, Rect, Stage, Text, Transformer } from 'react-konva';
+import { Arrow, Ellipse, Group, Image as KonvaImage, Layer, Line, Rect, Stage, Text, Transformer } from 'react-konva';
 import type Konva from 'konva';
 import type { Messages } from '../i18n';
 import type { BoardShape, BoardStyle, Point, Tool } from '../types';
@@ -15,6 +15,7 @@ type CanvasBoardProps = {
   scale: number;
   position: Point;
   onViewportChange: (viewport: { scale?: number; position?: Point }) => void;
+  onArticleOpen?: (articleId: string) => void;
 };
 
 const GRID_SIZE = 40;
@@ -211,6 +212,7 @@ export function CanvasBoard({
   scale,
   position,
   onViewportChange,
+  onArticleOpen,
 }: CanvasBoardProps) {
   const stageRef = useRef<Konva.Stage>(null);
   const transformerRef = useRef<Konva.Transformer>(null);
@@ -246,6 +248,26 @@ export function CanvasBoard({
       image.src = shape.src;
     });
   }, [loadedImages, shapes]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const target = event.target;
+      const isEditingText =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        (target instanceof HTMLElement && target.isContentEditable);
+
+      if (isEditingText || !selectedId || (event.key !== 'Delete' && event.key !== 'Backspace')) return;
+
+      event.preventDefault();
+      onShapesChange(shapes.filter((shape) => shape.id !== selectedId));
+      onSelect(undefined);
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onSelect, onShapesChange, selectedId, shapes]);
 
   const gridLines = useMemo(() => {
     const lines = [];
@@ -330,14 +352,6 @@ export function CanvasBoard({
     }
 
     const point = getPointer(stage);
-    if (activeTool === 'eraser') {
-      const targetId = event.target.id();
-      if (targetId) {
-        onShapesChange(shapes.filter((shape) => shape.id !== targetId));
-      }
-      return;
-    }
-
     if (clickedCanvas && activeTool !== 'select') {
       addShape(point);
     }
@@ -428,7 +442,7 @@ export function CanvasBoard({
     }
 
     if (shape.type === 'ellipse') {
-      return <Circle key={shape.id} {...common} x={shape.x + shape.width / 2} y={shape.y + shape.height / 2} radiusX={Math.abs(shape.width / 2)} radiusY={Math.abs(shape.height / 2)} fill={shape.fill} stroke={shape.stroke} strokeWidth={shape.strokeWidth} opacity={shape.opacity} />;
+      return <Ellipse key={shape.id} {...common} x={shape.x + shape.width / 2} y={shape.y + shape.height / 2} radiusX={Math.abs(shape.width / 2)} radiusY={Math.abs(shape.height / 2)} fill={shape.fill} stroke={shape.stroke} strokeWidth={shape.strokeWidth} opacity={shape.opacity} />;
     }
 
     if (shape.type === 'sticky') {
@@ -464,6 +478,19 @@ export function CanvasBoard({
             node.scaleY(1);
           }}
         />
+      );
+    }
+
+    if (shape.type === 'article') {
+      return (
+        <Group key={shape.id} {...common} x={shape.x} y={shape.y} onDblClick={() => onArticleOpen?.(shape.articleId)} onDblTap={() => onArticleOpen?.(shape.articleId)}>
+          <Rect width={shape.width} height={shape.height} fill="#ffffff" stroke="#c4b5fd" strokeWidth={2} cornerRadius={10} shadowColor="#94a3b8" shadowBlur={14} shadowOpacity={0.16} />
+          <Rect x={14} y={14} width={34} height={34} fill="#f5f3ff" stroke="#ddd6fe" strokeWidth={1} cornerRadius={8} />
+          <Text x={24} y={20} text="T" fontSize={20} fontStyle="bold" fill="#7c3aed" fontFamily="Inter, ui-sans-serif, system-ui" />
+          <Text x={58} y={14} width={shape.width - 76} text={shape.title} fontSize={16} fontStyle="bold" fill="#171717" fontFamily="Inter, ui-sans-serif, system-ui" ellipsis />
+          <Text x={58} y={39} width={shape.width - 76} height={42} text={shape.excerpt || t.emptyArticle} fontSize={12} fill="#6b7280" fontFamily="Inter, ui-sans-serif, system-ui" wrap="word" ellipsis />
+          <Text x={14} y={shape.height - 26} text={t.doubleClickOpenArticle} fontSize={11} fill="#7c3aed" fontFamily="Inter, ui-sans-serif, system-ui" />
+        </Group>
       );
     }
 

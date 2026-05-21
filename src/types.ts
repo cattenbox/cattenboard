@@ -6,8 +6,7 @@ export type Tool =
   | 'ellipse'
   | 'sticky'
   | 'text'
-  | 'connector'
-  | 'eraser';
+  | 'connector';
 
 export type Point = {
   x: number;
@@ -70,6 +69,17 @@ export type BoardShape =
       src: string;
       name: string;
       opacity: number;
+    }
+  | {
+      id: string;
+      type: 'article';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      articleId: string;
+      title: string;
+      excerpt: string;
     };
 
 export type BoardStyle = {
@@ -98,6 +108,35 @@ export type BoardSnapshot = {
 export type BoardSummary = {
   boardId: string;
   name: string;
+  referencedArticleIds?: string[];
   updatedAt: string;
   createdAt: string;
+};
+
+export type AssetKind = 'image' | 'video';
+
+export type AssetItem = {
+  assetId: string;
+  kind: AssetKind;
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+  prompt?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ArticleSummary = {
+  articleId: string;
+  title: string;
+  excerpt: string;
+  boardId?: string | null;
+  embeddedBoardIds?: string[];
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ArticleDocument = ArticleSummary & {
+  content: unknown;
+  html: string;
 };
