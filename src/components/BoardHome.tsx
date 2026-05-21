@@ -1,6 +1,7 @@
 import { SignInButton, SignUpButton, SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
 import { FilePlus2, FileUp, FolderOpen, Images, RefreshCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { ArticleList } from './ArticleLibrary';
 import type { Messages } from '../i18n';
 import type { BoardSnapshot, BoardSummary, Language } from '../types';
 
@@ -13,6 +14,7 @@ type BoardHomeProps = {
   onNewBoard: () => void;
   onImport: () => void;
   onOpenAssets: () => void;
+  onOpenArticle: (articleId: string) => void;
   onOpenBoard: (boardId: string, snapshot: BoardSnapshot) => void;
 };
 
@@ -23,7 +25,13 @@ function isBoardSnapshot(value: unknown): value is BoardSnapshot {
   return snapshot.version === 1 && Array.isArray(snapshot.shapes) && Boolean(snapshot.viewport?.position);
 }
 
-function SavedBoardList({ databaseEndpoint, t, onOpenBoard }: Pick<BoardHomeProps, 'databaseEndpoint' | 't' | 'onOpenBoard'>) {
+function SavedBoardList({
+  databaseEndpoint,
+  t,
+  onImport,
+  onNewBoard,
+  onOpenBoard,
+}: Pick<BoardHomeProps, 'databaseEndpoint' | 't' | 'onImport' | 'onNewBoard' | 'onOpenBoard'>) {
   const { getToken } = useAuth();
   const [boards, setBoards] = useState<BoardSummary[]>([]);
   const [status, setStatus] = useState('');
@@ -92,10 +100,20 @@ function SavedBoardList({ databaseEndpoint, t, onOpenBoard }: Pick<BoardHomeProp
     <section className="board-home-section">
       <div className="board-home-section-header">
         <h2>{t.savedBoards}</h2>
-        <button type="button" className="ghost-button" disabled={loading} onClick={loadBoards}>
-          <RefreshCw size={16} />
-          {t.refresh}
-        </button>
+        <div className="board-home-actions">
+          <button type="button" className="primary-button" onClick={onNewBoard}>
+            <FilePlus2 size={16} />
+            {t.newBoard}
+          </button>
+          <button type="button" className="ghost-button" onClick={onImport}>
+            <FileUp size={16} />
+            {t.import}
+          </button>
+          <button type="button" className="ghost-button" disabled={loading} onClick={loadBoards}>
+            <RefreshCw size={16} />
+            {t.refresh}
+          </button>
+        </div>
       </div>
 
       {status ? <p className="board-home-status">{status}</p> : null}
@@ -130,6 +148,7 @@ export function BoardHome({
   onNewBoard,
   onImport,
   onOpenAssets,
+  onOpenArticle,
   onOpenBoard,
 }: BoardHomeProps) {
   return (
@@ -150,14 +169,6 @@ export function BoardHome({
               <option value="en">English</option>
             </select>
           </label>
-          <button type="button" className="primary-button" onClick={onNewBoard}>
-            <FilePlus2 size={16} />
-            {t.newBoard}
-          </button>
-          <button type="button" className="ghost-button" onClick={onImport}>
-            <FileUp size={16} />
-            {t.import}
-          </button>
           <button type="button" className="ghost-button" onClick={onOpenAssets}>
             <Images size={16} />
             {t.assetLibrary}
@@ -188,7 +199,8 @@ export function BoardHome({
             </section>
           </SignedOut>
           <SignedIn>
-            <SavedBoardList databaseEndpoint={databaseEndpoint} t={t} onOpenBoard={onOpenBoard} />
+            <SavedBoardList databaseEndpoint={databaseEndpoint} t={t} onNewBoard={onNewBoard} onImport={onImport} onOpenBoard={onOpenBoard} />
+            <ArticleList databaseEndpoint={databaseEndpoint} t={t} onOpenArticle={onOpenArticle} />
           </SignedIn>
         </>
       ) : null}

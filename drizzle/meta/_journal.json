@@ -15,6 +15,13 @@
       "when": 1779310426608,
       "tag": "0001_damp_ozymandias",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1779323974107,
+      "tag": "0002_crazy_tarantula",
+      "breakpoints": true
     }
   ]
 }

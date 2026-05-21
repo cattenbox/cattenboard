@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
+import { ArticleInsertModal } from './components/ArticleInsertModal';
+import { ArticleLibrary } from './components/ArticleLibrary';
 import { AssetLibrary } from './components/AssetLibrary';
 import { BoardHome } from './components/BoardHome';
 import { CanvasBoard } from './components/CanvasBoard';
@@ -12,7 +14,7 @@ import { Topbar } from './components/Topbar';
 import { createSeedShapes } from './boardData';
 import { getInitialLanguage, messages } from './i18n';
 import type { Messages } from './i18n';
-import type { BoardShape, BoardSnapshot, BoardStyle, Language, Point, Tool } from './types';
+import type { ArticleSummary, BoardShape, BoardSnapshot, BoardStyle, Language, Point, Tool } from './types';
 
 const initialStyle: BoardStyle = {
   fill: '#e0f2fe',
@@ -35,6 +37,7 @@ type HomeRouteProps = {
   onNewBoard: () => string;
   onImport: () => void;
   onOpenAssets: () => void;
+  onOpenArticle: (articleId: string) => void;
   onOpenBoard: (boardId: string, snapshot: BoardSnapshot) => void;
 };
 
@@ -57,9 +60,12 @@ type EditorRouteProps = {
   onBoardIdChange: (boardId: string) => void;
   onBoardNameChange: (name: string) => void;
   onExport: () => void;
+  onArticleInsert: () => void;
+  onArticleOpen: (articleId: string) => void;
   onImageInsert: () => void;
   onImport: () => void;
   onOpenAssets: () => void;
+  onOpenArticles: () => void;
   onLanguageChange: (language: Language) => void;
   onNewBoard: () => string;
   onRedo: () => void;
@@ -108,9 +114,12 @@ function EditorRoute({
   onBoardIdChange,
   onBoardNameChange,
   onExport,
+  onArticleInsert,
+  onArticleOpen,
   onImageInsert,
   onImport,
   onOpenAssets,
+  onOpenArticles,
   onLanguageChange,
   onNewBoard,
   onRedo,
@@ -157,6 +166,7 @@ function EditorRoute({
         onExport={onExport}
         onImport={onImport}
         onOpenAssets={onOpenAssets}
+        onOpenArticles={onOpenArticles}
         canUndo={canUndo}
         canRedo={canRedo}
         saveStatus={authEnabled && databaseEndpoint ? saveStatus : saveStatus || t.authSetupRequired}
@@ -172,7 +182,7 @@ function EditorRoute({
         }
         userControls={authEnabled ? <ClerkUserMenu /> : null}
       />
-      <Toolbar activeTool={activeTool} t={t} onToolChange={onToolChange} onImageInsert={onImageInsert} />
+      <Toolbar activeTool={activeTool} t={t} onToolChange={onToolChange} onImageInsert={onImageInsert} onArticleInsert={onArticleInsert} />
       <CanvasBoard
         activeTool={activeTool}
         shapes={shapes}
@@ -184,6 +194,7 @@ function EditorRoute({
         scale={scale}
         position={position}
         onViewportChange={onViewportChange}
+        onArticleOpen={onArticleOpen}
       />
       <Inspector
         selectedShape={selectedShape}
@@ -206,6 +217,29 @@ function EditorRoute({
   );
 }
 
+type ArticleRouteProps = {
+  authEnabled: boolean;
+  databaseEndpoint?: string;
+  language: Language;
+  t: Messages;
+  onLanguageChange: (language: Language) => void;
+};
+
+function ArticleRoute(props: ArticleRouteProps) {
+  const navigate = useNavigate();
+  const params = useParams();
+
+  return (
+    <ArticleLibrary
+      {...props}
+      articleId={params.articleId}
+      onBack={() => navigate('/')}
+      onOpenArticle={(articleId) => navigate(`/articles/${encodeURIComponent(articleId)}`)}
+      onOpenBoard={(nextBoardId) => navigate(`/boards/${encodeURIComponent(nextBoardId)}`)}
+    />
+  );
+}
+
 export function App({ authEnabled }: AppProps) {
   const navigate = useNavigate();
   const importInputRef = useRef<HTMLInputElement>(null);
@@ -223,6 +257,7 @@ export function App({ authEnabled }: AppProps) {
   const [style, setStyle] = useState<BoardStyle>(initialStyle);
   const [saveStatus, setSaveStatus] = useState('');
   const [imageInsertOpen, setImageInsertOpen] = useState(false);
+  const [articleInsertOpen, setArticleInsertOpen] = useState(false);
   const [scale, setScale] = useState(1);
   const [position, setPosition] = useState<Point>({ x: window.innerWidth / 2 - 60, y: window.innerHeight / 2 + 24 });
 
@@ -418,6 +453,33 @@ export function App({ authEnabled }: AppProps) {
     image.src = src;
   };
 
+  const insertArticleReference = (article: ArticleSummary) => {
+    const width = 270;
+    const height = 126;
+    const center = {
+      x: (window.innerWidth / 2 - position.x) / scale,
+      y: (window.innerHeight / 2 - position.y) / scale,
+    };
+    const id = `article-${Math.random().toString(36).slice(2, 9)}`;
+
+    commitShapes([
+      ...shapes,
+      {
+        id,
+        type: 'article',
+        x: center.x - width / 2,
+        y: center.y - height / 2,
+        width,
+        height,
+        articleId: article.articleId,
+        title: article.title,
+        excerpt: article.excerpt,
+      },
+    ]);
+    setSelectedId(id);
+    setActiveTool('select');
+  };
+
   const handleStyleChange = (nextStyle: BoardStyle) => {
     setStyle(nextStyle);
 
@@ -525,6 +587,7 @@ export function App({ authEnabled }: AppProps) {
               onNewBoard={createNewBoard}
               onImport={() => importInputRef.current?.click()}
               onOpenAssets={() => navigate('/assets')}
+              onOpenArticle={(articleId) => navigate(`/articles/${encodeURIComponent(articleId)}`)}
               onOpenBoard={(nextBoardId, nextSnapshot) => restoreSnapshot(nextSnapshot, nextBoardId)}
             />
           }
@@ -538,6 +601,19 @@ export function App({ authEnabled }: AppProps) {
               language={language}
               t={t}
               onBack={() => navigate('/')}
+              onLanguageChange={handleLanguageChange}
+            />
+          }
+        />
+        <Route path="/articles" element={<Navigate to="/" replace />} />
+        <Route
+          path="/articles/:articleId"
+          element={
+            <ArticleRoute
+              authEnabled={authEnabled}
+              databaseEndpoint={databaseEndpoint}
+              language={language}
+              t={t}
               onLanguageChange={handleLanguageChange}
             />
           }
@@ -564,9 +640,12 @@ export function App({ authEnabled }: AppProps) {
               onBoardIdChange={setBoardId}
               onBoardNameChange={setBoardName}
               onExport={exportBoard}
+              onArticleInsert={() => setArticleInsertOpen(true)}
+              onArticleOpen={(articleId) => navigate(`/articles/${encodeURIComponent(articleId)}`)}
               onImageInsert={() => setImageInsertOpen(true)}
               onImport={() => importInputRef.current?.click()}
               onOpenAssets={() => navigate('/assets')}
+              onOpenArticles={() => navigate('/')}
               onLanguageChange={handleLanguageChange}
               onNewBoard={createNewBoard}
               onRedo={handleRedo}
@@ -591,6 +670,15 @@ export function App({ authEnabled }: AppProps) {
           t={t}
           onClose={() => setImageInsertOpen(false)}
           onInsert={insertImageFromSource}
+        />
+      ) : null}
+      {articleInsertOpen ? (
+        <ArticleInsertModal
+          authEnabled={authEnabled}
+          databaseEndpoint={databaseEndpoint}
+          t={t}
+          onClose={() => setArticleInsertOpen(false)}
+          onInsert={insertArticleReference}
         />
       ) : null}
     </div>

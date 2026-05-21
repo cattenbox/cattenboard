@@ -2,6 +2,7 @@ import {
   ArrowRight,
   Circle,
   Eraser,
+  FileText,
   Hand,
   ImagePlus,
   MousePointer2,
@@ -19,6 +20,7 @@ type ToolbarProps = {
   t: Messages;
   onToolChange: (tool: Tool) => void;
   onImageInsert: () => void;
+  onArticleInsert: () => void;
 };
 
 const tools: Array<{ id: Tool; icon: ComponentType<{ size?: number }> }> = [
@@ -33,7 +35,7 @@ const tools: Array<{ id: Tool; icon: ComponentType<{ size?: number }> }> = [
   { id: 'eraser', icon: Eraser },
 ];
 
-export function Toolbar({ activeTool, t, onToolChange, onImageInsert }: ToolbarProps) {
+export function Toolbar({ activeTool, t, onToolChange, onImageInsert, onArticleInsert }: ToolbarProps) {
   return (
     <aside className="toolbar" aria-label={t.drawingTools}>
       {tools.map((tool) => {
@@ -55,6 +57,9 @@ export function Toolbar({ activeTool, t, onToolChange, onImageInsert }: ToolbarP
       })}
       <button className="tool-button" type="button" title={t.insertImage} aria-label={t.insertImage} onClick={onImageInsert}>
         <ImagePlus size={19} />
+      </button>
+      <button className="tool-button" type="button" title={t.insertArticle} aria-label={t.insertArticle} onClick={onArticleInsert}>
+        <FileText size={19} />
       </button>
     </aside>
   );

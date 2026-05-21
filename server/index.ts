@@ -6,7 +6,7 @@ import { and, desc, eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { db } from './db/client';
-import { assets, boards } from './db/schema';
+import { articles, assets, boards } from './db/schema';
 
 const app = new Hono();
 const port = Number(process.env.SERVER_PORT ?? 8787);
@@ -38,6 +38,15 @@ type AssetInput = {
   prompt?: string;
 };
 
+type ArticleInput = {
+  articleId?: string;
+  title: string;
+  excerpt?: string;
+  content: unknown;
+  html?: string;
+  boardId?: string;
+};
+
 function isBoardSnapshot(value: unknown): value is BoardSnapshot {
   if (!value || typeof value !== 'object') return false;
 
@@ -60,6 +69,10 @@ function normalizeAssetId(assetId: string) {
   return assetId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80) || `asset-${Date.now()}`;
 }
 
+function normalizeArticleId(articleId: string) {
+  return articleId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80) || `article-${Date.now()}`;
+}
+
 function isAssetInput(value: unknown): value is AssetInput {
   if (!value || typeof value !== 'object') return false;
 
@@ -74,6 +87,13 @@ function isAssetInput(value: unknown): value is AssetInput {
     typeof asset.dataUrl === 'string' &&
     Boolean(expectedPrefix && asset.dataUrl.startsWith(expectedPrefix))
   );
+}
+
+function isArticleInput(value: unknown): value is ArticleInput {
+  if (!value || typeof value !== 'object') return false;
+
+  const article = value as Partial<ArticleInput>;
+  return typeof article.title === 'string' && article.title.trim().length > 0 && article.content !== undefined;
 }
 
 function getOpenRouterModalities() {
@@ -212,6 +232,187 @@ app.put('/boards/:boardId', async (context) => {
   } catch (error) {
     console.error(error);
     return context.json({ error: 'Failed to save board' }, 500);
+  }
+});
+
+app.get('/articles', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) {
+      return context.json({ error: 'Unauthorized' }, 401);
+    }
+
+    const savedArticles = await db
+      .select({
+        articleId: articles.articleId,
+        title: articles.title,
+        excerpt: articles.excerpt,
+        boardId: articles.boardId,
+        createdAt: articles.createdAt,
+        updatedAt: articles.updatedAt,
+      })
+      .from(articles)
+      .where(eq(articles.userId, userId))
+      .orderBy(desc(articles.updatedAt));
+
+    return context.json({ articles: savedArticles });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to list articles' }, 500);
+  }
+});
+
+app.get('/articles/:articleId', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) {
+      return context.json({ error: 'Unauthorized' }, 401);
+    }
+
+    const articleId = normalizeArticleId(context.req.param('articleId'));
+    const [article] = await db
+      .select()
+      .from(articles)
+      .where(and(eq(articles.userId, userId), eq(articles.articleId, articleId)))
+      .limit(1);
+
+    if (!article) {
+      return context.json({ error: 'No saved article' }, 404);
+    }
+
+    return context.json({ article });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to load article' }, 500);
+  }
+});
+
+app.put('/articles/:articleId', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) {
+      return context.json({ error: 'Unauthorized' }, 401);
+    }
+
+    const body = (await context.req.json()) as { article?: unknown };
+    if (!isArticleInput(body.article)) {
+      return context.json({ error: 'Invalid article' }, 400);
+    }
+
+    const now = new Date();
+    const articleId = normalizeArticleId(context.req.param('articleId'));
+    const title = body.article.title.trim();
+    const excerpt = body.article.excerpt?.trim().slice(0, 240) || '';
+    const boardId = body.article.boardId ? normalizeBoardId(body.article.boardId) : null;
+
+    await db
+      .insert(articles)
+      .values({
+        userId,
+        articleId,
+        title,
+        excerpt,
+        content: body.article.content,
+        html: body.article.html || '',
+        boardId,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: [articles.userId, articles.articleId],
+        set: {
+          title,
+          excerpt,
+          content: body.article.content,
+          html: body.article.html || '',
+          boardId,
+          updatedAt: now,
+        },
+      });
+
+    return context.json({ ok: true, articleId });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to save article' }, 500);
+  }
+});
+
+app.delete('/articles/:articleId', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) {
+      return context.json({ error: 'Unauthorized' }, 401);
+    }
+
+    const articleId = normalizeArticleId(context.req.param('articleId'));
+    await db.delete(articles).where(and(eq(articles.userId, userId), eq(articles.articleId, articleId)));
+
+    return context.json({ ok: true });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to delete article' }, 500);
+  }
+});
+
+app.post('/articles/optimize-selection', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) {
+      return context.json({ error: 'Unauthorized' }, 401);
+    }
+
+    if (!process.env.OPENROUTER_API_KEY) {
+      return context.json({ error: 'OpenRouter API key is not configured' }, 400);
+    }
+
+    const body = (await context.req.json()) as { text?: unknown; language?: unknown };
+    const text = typeof body.text === 'string' ? body.text.trim() : '';
+    const language = body.language === 'en' ? 'English' : body.language === 'zh' ? 'Chinese' : 'the same language as the input';
+
+    if (!text) {
+      return context.json({ error: 'Selected text is required' }, 400);
+    }
+
+    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+        'HTTP-Referer': process.env.OPENROUTER_SITE_URL || 'http://localhost:5173',
+        'X-Title': process.env.OPENROUTER_APP_NAME || 'Infinite Whiteboard',
+      },
+      body: JSON.stringify({
+        model: process.env.OPENROUTER_TEXT_MODEL || 'google/gemini-2.5-flash',
+        messages: [
+          {
+            role: 'system',
+            content: `You improve selected prose inside a long-form article. Rewrite for clarity, structure, flow, and precision. Preserve the original meaning, facts, formatting intent, and language. Use ${language}. Return only the improved replacement text, no markdown fences, no explanation.`,
+          },
+          {
+            role: 'user',
+            content: text,
+          },
+        ],
+        stream: false,
+      }),
+    });
+
+    if (!response.ok) {
+      const message = await response.text();
+      console.error(message);
+      return context.json({ error: 'Text optimization failed' }, 502);
+    }
+
+    const data = (await response.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
+    const optimizedText = readMessageContent(data.choices?.[0]?.message?.content);
+
+    if (!optimizedText) {
+      return context.json({ error: 'Text optimization returned no content' }, 502);
+    }
+
+    return context.json({ text: optimizedText });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to optimize selected text' }, 500);
   }
 });
 

@@ -70,6 +70,17 @@ export type BoardShape =
       src: string;
       name: string;
       opacity: number;
+    }
+  | {
+      id: string;
+      type: 'article';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      articleId: string;
+      title: string;
+      excerpt: string;
     };
 
 export type BoardStyle = {
@@ -113,4 +124,18 @@ export type AssetItem = {
   prompt?: string;
   createdAt: string;
   updatedAt: string;
+};
+
+export type ArticleSummary = {
+  articleId: string;
+  title: string;
+  excerpt: string;
+  boardId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ArticleDocument = ArticleSummary & {
+  content: unknown;
+  html: string;
 };
