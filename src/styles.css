@@ -34,6 +34,12 @@ body,
   overflow: hidden;
 }
 
+body {
+  background:
+    linear-gradient(rgba(247, 245, 255, 0.42), rgba(247, 245, 255, 0.58)),
+    url('/assets/cattenbox-brand-bg.png') center / cover fixed no-repeat;
+}
+
 button,
 input {
   font: inherit;
@@ -53,7 +59,7 @@ button {
   width: 100vw;
   height: 100vh;
   overflow: hidden;
-  background: #f7f5ff;
+  background: transparent;
 }
 
 .file-input {
@@ -67,7 +73,8 @@ button {
     radial-gradient(circle at 18% 16%, rgba(250, 204, 21, 0.16), transparent 22rem),
     radial-gradient(circle at 78% 18%, rgba(124, 58, 237, 0.11), transparent 26rem),
     radial-gradient(circle at 54% 76%, rgba(6, 182, 212, 0.1), transparent 28rem),
-    #f7f5ff;
+    rgba(247, 245, 255, 0.48);
+  backdrop-filter: blur(1px);
 }
 
 .canvas-shell.panning {
@@ -102,7 +109,7 @@ button {
     radial-gradient(circle at 14% 12%, rgba(250, 204, 21, 0.18), transparent 24rem),
     radial-gradient(circle at 84% 10%, rgba(124, 58, 237, 0.12), transparent 28rem),
     radial-gradient(circle at 50% 92%, rgba(6, 182, 212, 0.1), transparent 30rem),
-    #f7f5ff;
+    rgba(247, 245, 255, 0.34);
 }
 
 .board-home-header {
@@ -358,18 +365,112 @@ button {
 }
 
 .auth-panel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: calc(100vh - 112px);
+  padding: 0 16px 56px;
+}
+
+.auth-route-page {
   display: grid;
-  justify-items: center;
-  gap: 18px;
-  padding: 28px;
+  place-items: center;
+}
+
+.auth-route-page .auth-panel {
+  min-height: 0;
+  padding: 0;
+}
+
+.auth-home-actions {
+  display: flex;
+  justify-content: flex-end;
+  width: min(100%, 420px);
+  margin: 0 auto 14px;
+  position: relative;
+  z-index: 1;
+}
+
+.auth-config-panel {
+  display: grid;
+  place-items: center;
+  width: min(100%, 420px);
+  min-height: 180px;
+  margin: 80px auto 0;
+  padding: 24px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 18px 52px rgba(15, 23, 42, 0.1);
   text-align: center;
 }
 
-.auth-panel h2 {
-  margin: 0;
+.auth-clerk-root {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+
+.auth-clerk-card {
+  width: min(100%, 420px);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 18px 52px rgba(15, 23, 42, 0.1);
+}
+
+.auth-clerk-header {
+  padding-bottom: 10px;
+}
+
+.auth-clerk-title {
   color: #0f172a;
-  font-size: 20px;
+  font-size: 22px;
   font-weight: 850;
+  letter-spacing: 0;
+}
+
+.auth-clerk-subtitle,
+.auth-clerk-footer {
+  color: #64748b;
+  font-size: 13px;
+}
+
+.auth-clerk-input {
+  min-height: 42px;
+  border-color: rgba(148, 163, 184, 0.42);
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+.auth-clerk-input:focus {
+  border-color: #7c3aed;
+  box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.12);
+}
+
+.auth-clerk-primary {
+  min-height: 42px;
+  border-radius: 8px;
+  font-weight: 800;
+  box-shadow: 0 12px 26px rgba(124, 58, 237, 0.2);
+}
+
+.auth-clerk-primary:hover {
+  transform: none;
+  box-shadow: 0 12px 26px rgba(124, 58, 237, 0.2);
+}
+
+.auth-clerk-social {
+  min-height: 40px;
+  border-color: rgba(148, 163, 184, 0.34);
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+.auth-clerk-link {
+  color: #7c3aed;
+  font-weight: 800;
 }
 
 .board-home-section-header {
@@ -1864,9 +1965,7 @@ button {
   width: 32px;
   height: 32px;
   border-radius: 8px;
-  background:
-    linear-gradient(135deg, #0891b2 0 46%, transparent 47%),
-    linear-gradient(315deg, #f59e0b 0 44%, #ffffff 45%);
+  background: #ffffff url('/assets/cattenbox-icon.png') center / cover no-repeat;
   border: 1px solid rgba(15, 23, 42, 0.12);
 }
 
@@ -2397,11 +2496,8 @@ button {
 
 .mark {
   border: 0;
-  background:
-    linear-gradient(135deg, var(--purple) 0 45%, transparent 46%),
-    linear-gradient(45deg, var(--yellow) 0 44%, transparent 45%),
-    linear-gradient(315deg, var(--cyan) 0 42%, #ffffff 43%);
-  box-shadow: inset 0 0 0 1px rgba(23, 23, 23, 0.08);
+  background: #ffffff url('/assets/cattenbox-icon.png') center / cover no-repeat;
+  box-shadow: 0 8px 18px rgba(15, 23, 42, 0.12);
 }
 
 .board-home-title,

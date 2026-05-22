@@ -1,28 +1,52 @@
-import { StrictMode } from 'react';
+import { StrictMode, useEffect, useState } from 'react';
 import { ClerkProvider } from '@clerk/clerk-react';
+import { enUS, zhCN } from '@clerk/localizations';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import { App } from './App';
+import { getInitialLanguage } from './i18n';
 import './styles.css';
+import type { Language } from './types';
 
 const clerkPublishableKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY as string | undefined;
 const queryClient = new QueryClient();
 
-const app = clerkPublishableKey ? (
-  <ClerkProvider publishableKey={clerkPublishableKey}>
+function Root() {
+  const [language, setLanguage] = useState<Language>(() => getInitialLanguage());
+  const localization = language === 'zh' ? zhCN : enUS;
+
+  useEffect(() => {
+    document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en';
+    localStorage.setItem('whiteboard-language', language);
+  }, [language]);
+
+  const app = (
     <BrowserRouter>
-      <App authEnabled />
+      <App authEnabled={Boolean(clerkPublishableKey)} language={language} onLanguageChange={setLanguage} />
     </BrowserRouter>
-  </ClerkProvider>
-) : (
-  <BrowserRouter>
-    <App authEnabled={false} />
-  </BrowserRouter>
-);
+  );
+
+  if (!clerkPublishableKey) return app;
+
+  return (
+    <ClerkProvider
+      publishableKey={clerkPublishableKey}
+      localization={localization}
+      signInUrl="/sign-in"
+      signUpUrl="/sign-up"
+      signInFallbackRedirectUrl="/"
+      signUpFallbackRedirectUrl="/"
+    >
+      {app}
+    </ClerkProvider>
+  );
+}
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <QueryClientProvider client={queryClient}>{app}</QueryClientProvider>
+    <QueryClientProvider client={queryClient}>
+      <Root />
+    </QueryClientProvider>
   </StrictMode>,
 );

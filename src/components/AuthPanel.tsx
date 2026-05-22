@@ -3,22 +3,41 @@ import type { Messages } from '../i18n';
 
 type AuthPanelProps = {
   mode?: 'sign-in' | 'sign-up';
+  routed?: boolean;
   t: Messages;
 };
 
-export function AuthPanel({ mode = 'sign-in', t }: AuthPanelProps) {
+export function AuthPanel({ mode = 'sign-in', routed = false, t }: AuthPanelProps) {
   const isSignUp = mode === 'sign-up';
+  const routingProps = routed ? { routing: 'path' as const, path: isSignUp ? '/sign-up' : '/sign-in' } : { routing: 'hash' as const };
+  const appearance = {
+    variables: {
+      borderRadius: '10px',
+      colorPrimary: '#7c3aed',
+      colorText: '#0f172a',
+      colorTextSecondary: '#64748b',
+      fontFamily: 'Inter, ui-sans-serif, system-ui, sans-serif',
+    },
+    elements: {
+      card: 'auth-clerk-card',
+      footer: 'auth-clerk-footer',
+      footerActionLink: 'auth-clerk-link',
+      formButtonPrimary: 'auth-clerk-primary',
+      formFieldInput: 'auth-clerk-input',
+      header: 'auth-clerk-header',
+      headerSubtitle: 'auth-clerk-subtitle',
+      headerTitle: 'auth-clerk-title',
+      rootBox: 'auth-clerk-root',
+      socialButtonsBlockButton: 'auth-clerk-social',
+    },
+  };
 
   return (
-    <section className="board-home-section auth-panel">
-      <div>
-        <h2>{isSignUp ? t.signUp : t.signIn}</h2>
-        <p className="board-home-status">{t.authSetupRequired}</p>
-      </div>
+    <section className="auth-panel" aria-label={isSignUp ? t.signUp : t.signIn}>
       {isSignUp ? (
-        <SignUp routing="path" path="/sign-up" signInUrl="/sign-in" fallbackRedirectUrl="/" />
+        <SignUp {...routingProps} appearance={appearance} signInUrl="/sign-in" forceRedirectUrl="/" />
       ) : (
-        <SignIn routing="path" path="/sign-in" signUpUrl="/sign-up" fallbackRedirectUrl="/" />
+        <SignIn {...routingProps} appearance={appearance} signUpUrl="/sign-up" forceRedirectUrl="/" />
       )}
     </section>
   );

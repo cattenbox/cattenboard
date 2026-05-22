@@ -608,76 +608,85 @@ export function BoardHome({
   const [articleViewMode, setArticleViewMode] = useState<HomeViewMode>('cards');
   const [activeSection, setActiveSection] = useState<HomeSection>('generate');
 
+  if (!authEnabled) {
+    return (
+      <main className="board-home">
+        <div className="auth-home-actions">
+          <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
+        </div>
+        <section className="auth-config-panel">
+          <p className="board-home-status">{t.authSetupRequired}</p>
+        </section>
+      </main>
+    );
+  }
+
   return (
     <main className="board-home">
-      <header className="board-home-header">
-        <div className="brand">
-          <div className="mark" />
-          <div>
-            <h1 className="board-home-title">{t.boardLibrary}</h1>
-            <p>{t.boardLibrarySubtitle}</p>
+      <SignedOut>
+        <div className="auth-home-actions">
+          <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
+        </div>
+        <AuthPanel t={t} />
+      </SignedOut>
+      <SignedIn>
+        <header className="board-home-header">
+          <div className="brand">
+            <div className="mark" />
+            <div>
+              <h1 className="board-home-title">{t.boardLibrary}</h1>
+              <p>{t.boardLibrarySubtitle}</p>
+            </div>
+          </div>
+          <div className="board-home-actions">
+            <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
+            <button type="button" className="ghost-button" onClick={onOpenAssets}>
+              <Images size={16} />
+              {t.assetLibrary}
+            </button>
+            <UserButton />
+          </div>
+        </header>
+        <div className="board-home-layout">
+          <aside className="home-sidebar" aria-label={t.boardLibrary}>
+            <button type="button" className={activeSection === 'generate' ? 'active' : ''} onClick={() => setActiveSection('generate')}>
+              <Sparkles size={16} />
+              <span>{t.homeComposerNav}</span>
+            </button>
+            <button type="button" className={activeSection === 'boards' ? 'active' : ''} onClick={() => setActiveSection('boards')}>
+              <LayoutGrid size={16} />
+              <span>{t.boards}</span>
+            </button>
+            <button type="button" className={activeSection === 'articles' ? 'active' : ''} onClick={() => setActiveSection('articles')}>
+              <FileText size={16} />
+              <span>{t.articles}</span>
+            </button>
+          </aside>
+          <div className="home-content">
+            {activeSection === 'generate' ? (
+              <HomeGenerationBox apiEndpoint={apiEndpoint} language={language} t={t} onOpenArticle={onOpenArticle} onOpenBoard={onOpenBoard} />
+            ) : activeSection === 'boards' ? (
+              <SavedBoardList
+                apiEndpoint={apiEndpoint}
+                t={t}
+                onNewBoard={onNewBoard}
+                onImport={onImport}
+                onOpenBoard={onOpenBoard}
+                viewMode={boardViewMode}
+                viewToggle={<ViewModeToggle mode={boardViewMode} t={t} onChange={setBoardViewMode} />}
+              />
+            ) : (
+              <ArticleList
+                apiEndpoint={apiEndpoint}
+                t={t}
+                onOpenArticle={onOpenArticle}
+                viewMode={articleViewMode}
+                viewToggle={<ViewModeToggle mode={articleViewMode} t={t} onChange={setArticleViewMode} />}
+              />
+            )}
           </div>
         </div>
-        <div className="board-home-actions">
-          <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
-          <button type="button" className="ghost-button" onClick={onOpenAssets}>
-            <Images size={16} />
-            {t.assetLibrary}
-          </button>
-          {authEnabled ? <UserButton /> : null}
-        </div>
-      </header>
-
-      {!authEnabled ? <section className="board-home-section"><p className="board-home-status">{t.authSetupRequired}</p></section> : null}
-
-      {authEnabled ? (
-        <>
-          <SignedOut>
-            <AuthPanel t={t} />
-          </SignedOut>
-          <SignedIn>
-            <div className="board-home-layout">
-              <aside className="home-sidebar" aria-label={t.boardLibrary}>
-                <button type="button" className={activeSection === 'generate' ? 'active' : ''} onClick={() => setActiveSection('generate')}>
-                  <Sparkles size={16} />
-                  <span>{t.homeComposerNav}</span>
-                </button>
-                <button type="button" className={activeSection === 'boards' ? 'active' : ''} onClick={() => setActiveSection('boards')}>
-                  <LayoutGrid size={16} />
-                  <span>{t.boards}</span>
-                </button>
-                <button type="button" className={activeSection === 'articles' ? 'active' : ''} onClick={() => setActiveSection('articles')}>
-                  <FileText size={16} />
-                  <span>{t.articles}</span>
-                </button>
-              </aside>
-              <div className="home-content">
-                {activeSection === 'generate' ? (
-                  <HomeGenerationBox apiEndpoint={apiEndpoint} language={language} t={t} onOpenArticle={onOpenArticle} onOpenBoard={onOpenBoard} />
-                ) : activeSection === 'boards' ? (
-                  <SavedBoardList
-                    apiEndpoint={apiEndpoint}
-                    t={t}
-                    onNewBoard={onNewBoard}
-                    onImport={onImport}
-                    onOpenBoard={onOpenBoard}
-                    viewMode={boardViewMode}
-                    viewToggle={<ViewModeToggle mode={boardViewMode} t={t} onChange={setBoardViewMode} />}
-                  />
-                ) : (
-                  <ArticleList
-                    apiEndpoint={apiEndpoint}
-                    t={t}
-                    onOpenArticle={onOpenArticle}
-                    viewMode={articleViewMode}
-                    viewToggle={<ViewModeToggle mode={articleViewMode} t={t} onChange={setArticleViewMode} />}
-                  />
-                )}
-              </div>
-            </div>
-          </SignedIn>
-        </>
-      ) : null}
+      </SignedIn>
     </main>
   );
 }

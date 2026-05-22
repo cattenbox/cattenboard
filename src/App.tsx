@@ -14,7 +14,7 @@ import { Inspector } from './components/Inspector';
 import { Toolbar } from './components/Toolbar';
 import { Topbar } from './components/Topbar';
 import { createSeedShapes } from './boardData';
-import { getInitialLanguage, messages } from './i18n';
+import { messages } from './i18n';
 import type { Messages } from './i18n';
 import type { ArticleSummary, BoardShape, BoardSnapshot, BoardStyle, Language, Point, Tool } from './types';
 
@@ -34,6 +34,8 @@ const initialStyle: BoardStyle = {
 
 type AppProps = {
   authEnabled: boolean;
+  language: Language;
+  onLanguageChange: (language: Language) => void;
 };
 
 type GeneratedBoardResponse = {
@@ -53,8 +55,8 @@ type AuthRouteProps = {
 
 function AuthRoute({ mode, t }: AuthRouteProps) {
   return (
-    <main className="board-home">
-      <AuthPanel mode={mode} t={t} />
+    <main className="board-home auth-route-page">
+      <AuthPanel mode={mode} routed t={t} />
     </main>
   );
 }
@@ -275,13 +277,12 @@ function ArticleRoute(props: ArticleRouteProps) {
   );
 }
 
-export function App({ authEnabled }: AppProps) {
+export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   const navigate = useNavigate();
   const { getToken } = useAuth();
   const importInputRef = useRef<HTMLInputElement>(null);
   const configuredApiEndpoint = import.meta.env.VITE_API_ENDPOINT as string | undefined;
   const apiEndpoint = configuredApiEndpoint?.trim() || window.location.origin;
-  const [language, setLanguage] = useState<Language>(() => getInitialLanguage());
   const t = messages[language];
   const initialShapes = useMemo(() => createSeedShapes(t), []);
   const [boardId, setBoardId] = useState(() => createBoardId());
@@ -366,7 +367,7 @@ export function App({ authEnabled }: AppProps) {
     const nextShapes = translateSeedContent(shapes);
     setShapes(nextShapes);
     setHistory((current) => current.map((entry, index) => (index === historyIndex ? nextShapes : entry)));
-    setLanguage(nextLanguage);
+    onLanguageChange(nextLanguage);
   };
 
   const commitShapes = useCallback(
@@ -771,8 +772,8 @@ export function App({ authEnabled }: AppProps) {
     <div className="app">
       <input ref={importInputRef} className="file-input" type="file" accept=".json,.whiteboard.json,application/json" onChange={handleImportInputChange} />
       <Routes>
-        <Route path="/sign-in" element={<AuthRoute mode="sign-in" t={t} />} />
-        <Route path="/sign-up" element={<AuthRoute mode="sign-up" t={t} />} />
+        <Route path="/sign-in/*" element={<AuthRoute mode="sign-in" t={t} />} />
+        <Route path="/sign-up/*" element={<AuthRoute mode="sign-up" t={t} />} />
         <Route
           path="/"
           element={
