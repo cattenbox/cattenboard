@@ -34,11 +34,20 @@ export function AuthPanel({ mode = 'sign-in', routed = false, t }: AuthPanelProp
 
   return (
     <section className="auth-panel" aria-label={isSignUp ? t.signUp : t.signIn}>
-      {isSignUp ? (
-        <SignUp {...routingProps} appearance={appearance} signInUrl="/sign-in" forceRedirectUrl="/" />
-      ) : (
-        <SignIn {...routingProps} appearance={appearance} signUpUrl="/sign-up" forceRedirectUrl="/" />
-      )}
+      <div className="auth-brand-copy">
+        <img src="/assets/cattenbox-icon.png" alt="" aria-hidden="true" />
+        <div>
+          <h1>{t.authBrandTitle}</h1>
+          <p>{t.authBrandSubtitle}</p>
+        </div>
+      </div>
+      <div className="auth-form-panel">
+        {isSignUp ? (
+          <SignUp {...routingProps} appearance={appearance} signInUrl="/sign-in" forceRedirectUrl="/" />
+        ) : (
+          <SignIn {...routingProps} appearance={appearance} signUpUrl="/sign-up" forceRedirectUrl="/" />
+        )}
+      </div>
     </section>
   );
 }

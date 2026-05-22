@@ -1,9 +1,40 @@
 import { jsonb, pgTable, primaryKey, text, timestamp } from 'drizzle-orm/pg-core';
 
+export const workspaces = pgTable(
+  'workspaces',
+  {
+    userId: text('user_id').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    name: text('name').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.userId, table.workspaceId] }),
+  }),
+);
+
+export const projects = pgTable(
+  'projects',
+  {
+    userId: text('user_id').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    projectId: text('project_id').notNull(),
+    name: text('name').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.userId, table.projectId] }),
+  }),
+);
+
 export const boards = pgTable(
   'boards',
   {
     userId: text('user_id').notNull(),
+    workspaceId: text('workspace_id').notNull().default('default'),
+    projectId: text('project_id').notNull().default('default'),
     boardId: text('board_id').notNull().default('default'),
     name: text('name').notNull(),
     snapshot: jsonb('snapshot').notNull(),
@@ -37,6 +68,8 @@ export const articles = pgTable(
   'articles',
   {
     userId: text('user_id').notNull(),
+    workspaceId: text('workspace_id').notNull().default('default'),
+    projectId: text('project_id').notNull().default('default'),
     articleId: text('article_id').notNull(),
     title: text('title').notNull(),
     excerpt: text('excerpt').notNull().default(''),

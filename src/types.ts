@@ -127,6 +127,8 @@ export type Language = 'en' | 'zh';
 export type BoardSnapshot = {
   version: 1;
   boardId: string;
+  workspaceId?: string;
+  projectId?: string;
   name: string;
   savedAt: string;
   language: Language;
@@ -139,6 +141,8 @@ export type BoardSnapshot = {
 
 export type BoardSummary = {
   boardId: string;
+  workspaceId?: string;
+  projectId?: string;
   name: string;
   referencedArticleIds?: string[];
   updatedAt: string;
@@ -160,10 +164,27 @@ export type AssetItem = {
 
 export type ArticleSummary = {
   articleId: string;
+  workspaceId?: string;
+  projectId?: string;
   title: string;
   excerpt: string;
   boardId?: string | null;
   embeddedBoardIds?: string[];
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type WorkspaceSummary = {
+  workspaceId: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ProjectSummary = {
+  workspaceId: string;
+  projectId: string;
+  name: string;
   createdAt: string;
   updatedAt: string;
 };

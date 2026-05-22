@@ -67,7 +67,7 @@ type HomeRouteProps = {
   language: Language;
   t: Messages;
   onLanguageChange: (language: Language) => void;
-  onNewBoard: () => string;
+  onNewBoard: (scope?: { workspaceId: string; projectId: string }) => string;
   onImport: () => void;
   onOpenAssets: () => void;
   onOpenArticle: (articleId: string) => void;
@@ -120,7 +120,7 @@ function HomeRoute({ onNewBoard, onOpenBoard, ...props }: HomeRouteProps) {
   return (
     <BoardHome
       {...props}
-      onNewBoard={() => navigate(`/boards/${encodeURIComponent(onNewBoard())}`)}
+      onNewBoard={(scope) => navigate(`/boards/${encodeURIComponent(onNewBoard(scope))}`)}
       onOpenBoard={(boardId, snapshot) => {
         onOpenBoard(boardId, snapshot);
         navigate(`/boards/${encodeURIComponent(boardId)}`);
@@ -286,6 +286,8 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   const t = messages[language];
   const initialShapes = useMemo(() => createSeedShapes(t), []);
   const [boardId, setBoardId] = useState(() => createBoardId());
+  const [workspaceId, setWorkspaceId] = useState('default');
+  const [projectId, setProjectId] = useState('default');
   const [boardName, setBoardName] = useState<string>(() => t.appTitle);
   const [activeTool, setActiveTool] = useState<Tool>('select');
   const [shapes, setShapes] = useState<BoardShape[]>(initialShapes);
@@ -320,6 +322,8 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     () => ({
       version: 1,
       boardId,
+      workspaceId,
+      projectId,
       name: boardName.trim() || t.appTitle,
       savedAt: new Date().toISOString(),
       language,
@@ -329,11 +333,13 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
         position,
       },
     }),
-    [boardId, boardName, language, position, scale, shapes, t.appTitle],
+    [boardId, boardName, language, position, projectId, scale, shapes, t.appTitle, workspaceId],
   );
 
   const restoreSnapshot = (nextSnapshot: BoardSnapshot, nextBoardId = nextSnapshot.boardId || boardId) => {
     setBoardId(nextBoardId);
+    setWorkspaceId(nextSnapshot.workspaceId || 'default');
+    setProjectId(nextSnapshot.projectId || 'default');
     setBoardName(nextSnapshot.name || t.appTitle);
     setShapes(nextSnapshot.shapes);
     setHistory([nextSnapshot.shapes]);
@@ -414,10 +420,12 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     setSelectedId(undefined);
   };
 
-  const createNewBoard = () => {
+  const createNewBoard = (scope?: { workspaceId: string; projectId: string }) => {
     const emptyShapes: BoardShape[] = [];
     const emptyBoardId = createBoardId();
     setBoardId(emptyBoardId);
+    setWorkspaceId(scope?.workspaceId || 'default');
+    setProjectId(scope?.projectId || 'default');
     setShapes(emptyShapes);
     setHistory([emptyShapes]);
     setHistoryIndex(0);

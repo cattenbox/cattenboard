@@ -22,6 +22,13 @@
       "when": 1779323974107,
       "tag": "0002_crazy_tarantula",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1779487044655,
+      "tag": "0003_uneven_shriek",
+      "breakpoints": true
     }
   ]
 }

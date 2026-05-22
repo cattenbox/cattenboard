@@ -446,6 +446,8 @@ export function ArticleEditor({
   const titleInputRef = useRef<HTMLInputElement>(null);
   const endpoint = apiEndpoint?.replace(/\/$/, '');
   const [currentArticleId, setCurrentArticleId] = useState(articleId || createArticleId());
+  const [articleWorkspaceId, setArticleWorkspaceId] = useState('default');
+  const [articleProjectId, setArticleProjectId] = useState('default');
   const [title, setTitle] = useState<string>(t.untitledArticle);
   const [boards, setBoards] = useState<BoardSummary[]>([]);
   const [loading, setLoading] = useState(false);
@@ -821,6 +823,8 @@ export function ArticleEditor({
       if (!data.article) throw new Error('Missing article');
 
       setCurrentArticleId(data.article.articleId);
+      setArticleWorkspaceId(data.article.workspaceId || 'default');
+      setArticleProjectId(data.article.projectId || 'default');
       setTitle(data.article.title);
       editor.commands.setContent(data.article.content as JSONContent);
     } catch {
@@ -854,6 +858,8 @@ export function ArticleEditor({
             content,
             html: editor.getHTML(),
             boardId: embeddedBoardIds[0],
+            workspaceId: articleWorkspaceId,
+            projectId: articleProjectId,
           },
         }),
       });
@@ -1177,19 +1183,22 @@ export function ArticleList({
   onOpenArticle,
   viewMode = 'cards',
   viewToggle,
-}: Pick<ArticleLibraryProps, 'apiEndpoint' | 't' | 'onOpenArticle'> & { viewMode?: HomeViewMode; viewToggle?: ReactNode }) {
+  workspaceId = 'default',
+  projectId = 'default',
+}: Pick<ArticleLibraryProps, 'apiEndpoint' | 't' | 'onOpenArticle'> & { viewMode?: HomeViewMode; viewToggle?: ReactNode; workspaceId?: string; projectId?: string }) {
   const { getToken } = useAuth();
   const queryClient = useQueryClient();
   const endpoint = apiEndpoint?.replace(/\/$/, '');
   const [status, setStatus] = useState('');
 
   const articlesQuery = useQuery({
-    queryKey: ['articles', endpoint],
+    queryKey: ['articles', endpoint, workspaceId, projectId],
     enabled: Boolean(endpoint),
     queryFn: async () => {
       if (!endpoint) return [];
       const token = await getToken();
-      const response = await fetch(`${endpoint}/articles`, {
+      const query = `workspaceId=${encodeURIComponent(workspaceId)}&projectId=${encodeURIComponent(projectId)}`;
+      const response = await fetch(`${endpoint}/articles?${query}`, {
         headers: {
           Authorization: `Bearer ${token}`,
         },

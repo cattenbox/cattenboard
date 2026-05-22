@@ -6,7 +6,7 @@ import { Hono } from 'hono';
 import { serveStatic } from 'hono/bun';
 import { cors } from 'hono/cors';
 import { db } from './db/client';
-import { articles, assets, boards } from './db/schema';
+import { articles, assets, boards, projects, workspaces } from './db/schema';
 
 const app = new Hono();
 const port = Number(process.env.SERVER_PORT ?? 8787);
@@ -14,6 +14,8 @@ const port = Number(process.env.SERVER_PORT ?? 8787);
 type BoardSnapshot = {
   version: 1;
   boardId?: string;
+  workspaceId?: string;
+  projectId?: string;
   name: string;
   savedAt: string;
   language: 'en' | 'zh';
@@ -45,6 +47,8 @@ type ArticleInput = {
   content: unknown;
   html?: string;
   boardId?: string;
+  workspaceId?: string;
+  projectId?: string;
 };
 
 type GeneratedBoardArticle = {
@@ -92,6 +96,26 @@ function normalizeAssetId(assetId: string) {
 
 function normalizeArticleId(articleId: string) {
   return articleId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80) || `article-${Date.now()}`;
+}
+
+function normalizeWorkspaceId(workspaceId?: string | null) {
+  return (workspaceId || 'default').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80) || 'default';
+}
+
+function normalizeProjectId(projectId?: string | null) {
+  return (projectId || 'default').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80) || 'default';
+}
+
+async function ensureDefaultWorkspace(userId: string) {
+  const now = new Date();
+  await db
+    .insert(workspaces)
+    .values({ userId, workspaceId: 'default', name: 'Workspace', updatedAt: now })
+    .onConflictDoNothing();
+  await db
+    .insert(projects)
+    .values({ userId, workspaceId: 'default', projectId: 'default', name: 'General', updatedAt: now })
+    .onConflictDoNothing();
 }
 
 function isAssetInput(value: unknown): value is AssetInput {
@@ -400,6 +424,76 @@ app.use(
 
 app.get('/health', (context) => context.json({ ok: true }));
 
+app.get('/workspaces', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) return context.json({ error: 'Unauthorized' }, 401);
+
+    await ensureDefaultWorkspace(userId);
+    const savedWorkspaces = await db.select().from(workspaces).where(eq(workspaces.userId, userId)).orderBy(desc(workspaces.updatedAt));
+    return context.json({ workspaces: savedWorkspaces });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to list workspaces' }, 500);
+  }
+});
+
+app.post('/workspaces', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) return context.json({ error: 'Unauthorized' }, 401);
+
+    const body = (await context.req.json()) as { name?: unknown };
+    const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : 'Workspace';
+    const workspaceId = normalizeWorkspaceId(`workspace-${randomUUID()}`);
+    const now = new Date();
+    await db.insert(workspaces).values({ userId, workspaceId, name, updatedAt: now });
+    await db.insert(projects).values({ userId, workspaceId, projectId: normalizeProjectId(`project-${randomUUID()}`), name: 'General', updatedAt: now });
+    return context.json({ workspace: { userId, workspaceId, name, createdAt: now, updatedAt: now } });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to create workspace' }, 500);
+  }
+});
+
+app.get('/projects', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) return context.json({ error: 'Unauthorized' }, 401);
+
+    await ensureDefaultWorkspace(userId);
+    const workspaceId = normalizeWorkspaceId(context.req.query('workspaceId'));
+    const savedProjects = await db
+      .select()
+      .from(projects)
+      .where(and(eq(projects.userId, userId), eq(projects.workspaceId, workspaceId)))
+      .orderBy(desc(projects.updatedAt));
+    return context.json({ projects: savedProjects });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to list projects' }, 500);
+  }
+});
+
+app.post('/projects', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) return context.json({ error: 'Unauthorized' }, 401);
+
+    const body = (await context.req.json()) as { name?: unknown; workspaceId?: unknown };
+    const workspaceId = normalizeWorkspaceId(typeof body.workspaceId === 'string' ? body.workspaceId : undefined);
+    const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : 'Project';
+    const projectId = normalizeProjectId(`project-${randomUUID()}`);
+    const now = new Date();
+    await ensureDefaultWorkspace(userId);
+    await db.insert(projects).values({ userId, workspaceId, projectId, name, updatedAt: now });
+    return context.json({ project: { userId, workspaceId, projectId, name, createdAt: now, updatedAt: now } });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to create project' }, 500);
+  }
+});
+
 app.get('/boards', async (context) => {
   try {
     const userId = await getUserId(context.req.header('authorization'));
@@ -407,20 +501,27 @@ app.get('/boards', async (context) => {
       return context.json({ error: 'Unauthorized' }, 401);
     }
 
+    await ensureDefaultWorkspace(userId);
+    const workspaceId = normalizeWorkspaceId(context.req.query('workspaceId'));
+    const projectId = normalizeProjectId(context.req.query('projectId'));
     const savedBoards = await db
       .select({
         boardId: boards.boardId,
+        workspaceId: boards.workspaceId,
+        projectId: boards.projectId,
         name: boards.name,
         snapshot: boards.snapshot,
         createdAt: boards.createdAt,
         updatedAt: boards.updatedAt,
       })
       .from(boards)
-      .where(eq(boards.userId, userId));
+      .where(and(eq(boards.userId, userId), eq(boards.workspaceId, workspaceId), eq(boards.projectId, projectId)));
 
     return context.json({
       boards: savedBoards.map((board) => ({
         boardId: board.boardId,
+        workspaceId: board.workspaceId,
+        projectId: board.projectId,
         name: board.name,
         referencedArticleIds: extractReferencedArticleIds(board.snapshot),
         createdAt: board.createdAt,
@@ -451,7 +552,7 @@ app.get('/boards/:boardId', async (context) => {
       return context.json({ error: 'No saved board' }, 404);
     }
 
-    return context.json({ snapshot: board.snapshot });
+    return context.json({ snapshot: { ...(board.snapshot as object), workspaceId: board.workspaceId, projectId: board.projectId } });
   } catch (error) {
     console.error(error);
     return context.json({ error: 'Failed to load board' }, 500);
@@ -465,7 +566,7 @@ app.put('/boards/:boardId', async (context) => {
       return context.json({ error: 'Unauthorized' }, 401);
     }
 
-    const body = (await context.req.json()) as { snapshot?: unknown };
+    const body = (await context.req.json()) as { snapshot?: unknown; workspaceId?: unknown; projectId?: unknown };
     const snapshot = body.snapshot;
     const boardId = normalizeBoardId(context.req.param('boardId'));
 
@@ -473,20 +574,27 @@ app.put('/boards/:boardId', async (context) => {
       return context.json({ error: 'Invalid board snapshot' }, 400);
     }
 
+    const workspaceId = normalizeWorkspaceId(typeof body.workspaceId === 'string' ? body.workspaceId : snapshot.workspaceId);
+    const projectId = normalizeProjectId(typeof body.projectId === 'string' ? body.projectId : snapshot.projectId);
+
     await db
       .insert(boards)
       .values({
         userId,
+        workspaceId,
+        projectId,
         boardId,
         name: snapshot.name,
-        snapshot: { ...snapshot, boardId },
+        snapshot: { ...snapshot, boardId, workspaceId, projectId },
         updatedAt: new Date(),
       })
       .onConflictDoUpdate({
         target: [boards.userId, boards.boardId],
         set: {
           name: snapshot.name,
-          snapshot: { ...snapshot, boardId },
+          workspaceId,
+          projectId,
+          snapshot: { ...snapshot, boardId, workspaceId, projectId },
           updatedAt: new Date(),
         },
       });
@@ -526,9 +634,11 @@ app.post('/boards/generate-content', async (context) => {
       return context.json({ error: 'OpenRouter API key is not configured' }, 400);
     }
 
-    const body = (await context.req.json()) as { prompt?: unknown; language?: unknown; agent?: unknown };
+    const body = (await context.req.json()) as { prompt?: unknown; language?: unknown; agent?: unknown; workspaceId?: unknown; projectId?: unknown };
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
     const agent: BoardGenerationAgent = body.agent === 'architecture' ? 'architecture' : 'travel';
+    const workspaceId = normalizeWorkspaceId(typeof body.workspaceId === 'string' ? body.workspaceId : undefined);
+    const projectId = normalizeProjectId(typeof body.projectId === 'string' ? body.projectId : undefined);
     const language = body.language === 'en' ? 'English' : body.language === 'zh' ? 'Chinese' : 'the same language as the user request';
 
     if (!prompt) {
@@ -584,6 +694,8 @@ app.post('/boards/generate-content', async (context) => {
       const articleId = normalizeArticleId(`generated-${randomUUID()}`);
       return {
         userId,
+        workspaceId,
+        projectId,
         articleId,
         title: article.title,
         excerpt: article.excerpt,
@@ -622,9 +734,14 @@ app.get('/articles', async (context) => {
       return context.json({ error: 'Unauthorized' }, 401);
     }
 
+    await ensureDefaultWorkspace(userId);
+    const workspaceId = normalizeWorkspaceId(context.req.query('workspaceId'));
+    const projectId = normalizeProjectId(context.req.query('projectId'));
     const savedArticles = await db
       .select({
         articleId: articles.articleId,
+        workspaceId: articles.workspaceId,
+        projectId: articles.projectId,
         title: articles.title,
         excerpt: articles.excerpt,
         boardId: articles.boardId,
@@ -633,12 +750,14 @@ app.get('/articles', async (context) => {
         updatedAt: articles.updatedAt,
       })
       .from(articles)
-      .where(eq(articles.userId, userId))
+      .where(and(eq(articles.userId, userId), eq(articles.workspaceId, workspaceId), eq(articles.projectId, projectId)))
       .orderBy(desc(articles.updatedAt));
 
     return context.json({
       articles: savedArticles.map((article) => ({
         articleId: article.articleId,
+        workspaceId: article.workspaceId,
+        projectId: article.projectId,
         title: article.title,
         excerpt: article.excerpt,
         boardId: article.boardId,
@@ -695,11 +814,15 @@ app.put('/articles/:articleId', async (context) => {
     const title = body.article.title.trim();
     const excerpt = body.article.excerpt?.trim().slice(0, 240) || '';
     const boardId = body.article.boardId ? normalizeBoardId(body.article.boardId) : null;
+    const workspaceId = normalizeWorkspaceId(body.article.workspaceId);
+    const projectId = normalizeProjectId(body.article.projectId);
 
     await db
       .insert(articles)
       .values({
         userId,
+        workspaceId,
+        projectId,
         articleId,
         title,
         excerpt,
@@ -712,6 +835,8 @@ app.put('/articles/:articleId', async (context) => {
         target: [articles.userId, articles.articleId],
         set: {
           title,
+          workspaceId,
+          projectId,
           excerpt,
           content: body.article.content,
           html: body.article.html || '',
@@ -818,9 +943,11 @@ app.post('/articles/generate-document', async (context) => {
       return context.json({ error: 'OpenRouter API key is not configured' }, 400);
     }
 
-    const body = (await context.req.json()) as { prompt?: unknown; language?: unknown; agent?: unknown };
+    const body = (await context.req.json()) as { prompt?: unknown; language?: unknown; agent?: unknown; workspaceId?: unknown; projectId?: unknown };
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
     const agent: BoardGenerationAgent = body.agent === 'architecture' ? 'architecture' : 'travel';
+    const workspaceId = normalizeWorkspaceId(typeof body.workspaceId === 'string' ? body.workspaceId : undefined);
+    const projectId = normalizeProjectId(typeof body.projectId === 'string' ? body.projectId : undefined);
     const language = body.language === 'en' ? 'English' : body.language === 'zh' ? 'Chinese' : 'the same language as the user request';
 
     if (!prompt) {
@@ -873,6 +1000,8 @@ app.post('/articles/generate-document', async (context) => {
 
     await db.insert(articles).values({
       userId,
+      workspaceId,
+      projectId,
       articleId,
       title,
       excerpt,
