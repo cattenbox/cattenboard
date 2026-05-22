@@ -52,7 +52,7 @@ import type { ArticleDocument, ArticleSummary, BoardSummary, Language } from '..
 
 type ArticleLibraryProps = {
   authEnabled: boolean;
-  databaseEndpoint?: string;
+  apiEndpoint?: string;
   articleId?: string;
   language: Language;
   t: Messages;
@@ -435,15 +435,15 @@ const CalloutNode = Node.create({
 export function ArticleEditor({
   articleId,
   authEnabled,
-  databaseEndpoint,
+  apiEndpoint,
   language,
   onNotify,
   t,
   onOpenBoard,
-}: Pick<ArticleLibraryProps, 'articleId' | 'authEnabled' | 'databaseEndpoint' | 'language' | 'onNotify' | 't' | 'onOpenBoard'>) {
+}: Pick<ArticleLibraryProps, 'articleId' | 'authEnabled' | 'apiEndpoint' | 'language' | 'onNotify' | 't' | 'onOpenBoard'>) {
   const { getToken } = useAuth();
   const titleInputRef = useRef<HTMLInputElement>(null);
-  const endpoint = databaseEndpoint?.replace(/\/$/, '');
+  const endpoint = apiEndpoint?.replace(/\/$/, '');
   const [currentArticleId, setCurrentArticleId] = useState(articleId || createArticleId());
   const [title, setTitle] = useState<string>(t.untitledArticle);
   const [boards, setBoards] = useState<BoardSummary[]>([]);
@@ -1159,7 +1159,7 @@ export function ArticleEditor({
         {imageInsertOpen ? (
           <ImageInsertModal
             authEnabled={authEnabled}
-            databaseEndpoint={databaseEndpoint}
+            apiEndpoint={apiEndpoint}
             t={t}
             onClose={() => setImageInsertOpen(false)}
             onInsert={insertArticleImage}
@@ -1171,15 +1171,15 @@ export function ArticleEditor({
 }
 
 export function ArticleList({
-  databaseEndpoint,
+  apiEndpoint,
   t,
   onOpenArticle,
   viewMode = 'cards',
   viewToggle,
-}: Pick<ArticleLibraryProps, 'databaseEndpoint' | 't' | 'onOpenArticle'> & { viewMode?: HomeViewMode; viewToggle?: ReactNode }) {
+}: Pick<ArticleLibraryProps, 'apiEndpoint' | 't' | 'onOpenArticle'> & { viewMode?: HomeViewMode; viewToggle?: ReactNode }) {
   const { getToken } = useAuth();
   const queryClient = useQueryClient();
-  const endpoint = databaseEndpoint?.replace(/\/$/, '');
+  const endpoint = apiEndpoint?.replace(/\/$/, '');
   const [status, setStatus] = useState('');
 
   const articlesQuery = useQuery({
@@ -1379,7 +1379,7 @@ export function ArticleLibrary(props: ArticleLibraryProps) {
               <ArticleEditor
                 articleId={props.articleId || createArticleId()}
                 authEnabled={props.authEnabled}
-                databaseEndpoint={props.databaseEndpoint}
+                apiEndpoint={props.apiEndpoint}
                 language={props.language}
                 onNotify={props.onNotify}
                 t={props.t}

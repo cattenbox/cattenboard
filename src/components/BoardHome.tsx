@@ -47,7 +47,7 @@ type GenerationResult =
 
 type BoardHomeProps = {
   authEnabled: boolean;
-  databaseEndpoint?: string;
+  apiEndpoint?: string;
   language: Language;
   t: Messages;
   onLanguageChange: (language: Language) => void;
@@ -159,12 +159,12 @@ function BoardCardSkeleton({ viewMode }: { viewMode: HomeViewMode }) {
 }
 
 function HomeGenerationBox({
-  databaseEndpoint,
+  apiEndpoint,
   language,
   t,
   onOpenArticle,
   onOpenBoard,
-}: Pick<BoardHomeProps, 'databaseEndpoint' | 'language' | 't' | 'onOpenArticle' | 'onOpenBoard'>) {
+}: Pick<BoardHomeProps, 'apiEndpoint' | 'language' | 't' | 'onOpenArticle' | 'onOpenBoard'>) {
   const { getToken } = useAuth();
   const queryClient = useQueryClient();
   const [prompt, setPrompt] = useState('');
@@ -175,7 +175,7 @@ function HomeGenerationBox({
   const [results, setResults] = useState<GenerationResult[]>([]);
 
   const generate = async () => {
-    const endpoint = databaseEndpoint?.replace(/\/$/, '');
+    const endpoint = apiEndpoint?.replace(/\/$/, '');
     const trimmedPrompt = prompt.trim();
     if (!endpoint) {
       setStatus(t.noDatabase);
@@ -405,19 +405,19 @@ function HomeGenerationBox({
 }
 
 function SavedBoardList({
-  databaseEndpoint,
+  apiEndpoint,
   t,
   onImport,
   onNewBoard,
   onOpenBoard,
   viewMode,
   viewToggle,
-}: Pick<BoardHomeProps, 'databaseEndpoint' | 't' | 'onImport' | 'onNewBoard' | 'onOpenBoard'> & { viewMode: HomeViewMode; viewToggle: ReactNode }) {
+}: Pick<BoardHomeProps, 'apiEndpoint' | 't' | 'onImport' | 'onNewBoard' | 'onOpenBoard'> & { viewMode: HomeViewMode; viewToggle: ReactNode }) {
   const { getToken } = useAuth();
   const queryClient = useQueryClient();
   const [status, setStatus] = useState('');
   const [openingBoardId, setOpeningBoardId] = useState<string>();
-  const listUrl = databaseEndpoint ? `${databaseEndpoint.replace(/\/$/, '')}/boards` : undefined;
+  const listUrl = apiEndpoint ? `${apiEndpoint.replace(/\/$/, '')}/boards` : undefined;
 
   const boardsQuery = useQuery({
     queryKey: ['boards', listUrl],
@@ -449,12 +449,12 @@ function SavedBoardList({
   };
 
   const openBoard = async (boardId: string) => {
-    if (!databaseEndpoint) return;
+    if (!apiEndpoint) return;
 
     setOpeningBoardId(boardId);
     try {
       const token = await getToken();
-      const response = await fetch(`${databaseEndpoint.replace(/\/$/, '')}/boards/${encodeURIComponent(boardId)}`, {
+      const response = await fetch(`${apiEndpoint.replace(/\/$/, '')}/boards/${encodeURIComponent(boardId)}`, {
         headers: {
           Authorization: `Bearer ${token}`,
         },
@@ -476,9 +476,9 @@ function SavedBoardList({
 
   const deleteBoardMutation = useMutation({
     mutationFn: async (boardId: string) => {
-      if (!databaseEndpoint) throw new Error('Missing endpoint');
+      if (!apiEndpoint) throw new Error('Missing endpoint');
       const token = await getToken();
-      const response = await fetch(`${databaseEndpoint.replace(/\/$/, '')}/boards/${encodeURIComponent(boardId)}`, {
+      const response = await fetch(`${apiEndpoint.replace(/\/$/, '')}/boards/${encodeURIComponent(boardId)}`, {
         method: 'DELETE',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -594,7 +594,7 @@ function SavedBoardList({
 
 export function BoardHome({
   authEnabled,
-  databaseEndpoint,
+  apiEndpoint,
   language,
   t,
   onLanguageChange,
@@ -653,10 +653,10 @@ export function BoardHome({
               </aside>
               <div className="home-content">
                 {activeSection === 'generate' ? (
-                  <HomeGenerationBox databaseEndpoint={databaseEndpoint} language={language} t={t} onOpenArticle={onOpenArticle} onOpenBoard={onOpenBoard} />
+                  <HomeGenerationBox apiEndpoint={apiEndpoint} language={language} t={t} onOpenArticle={onOpenArticle} onOpenBoard={onOpenBoard} />
                 ) : activeSection === 'boards' ? (
                   <SavedBoardList
-                    databaseEndpoint={databaseEndpoint}
+                    apiEndpoint={apiEndpoint}
                     t={t}
                     onNewBoard={onNewBoard}
                     onImport={onImport}
@@ -666,7 +666,7 @@ export function BoardHome({
                   />
                 ) : (
                   <ArticleList
-                    databaseEndpoint={databaseEndpoint}
+                    apiEndpoint={apiEndpoint}
                     t={t}
                     onOpenArticle={onOpenArticle}
                     viewMode={articleViewMode}

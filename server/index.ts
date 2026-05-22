@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
 import { verifyToken } from '@clerk/backend';
 import { serve } from '@hono/node-server';
+import { serveStatic } from '@hono/node-server/serve-static';
 import { and, desc, eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
@@ -1274,6 +1275,10 @@ app.post('/assets/generate-image', async (context) => {
     return context.json({ error: 'Failed to generate image' }, 500);
   }
 });
+
+app.use('/assets/*', serveStatic({ root: './dist' }));
+app.use('/favicon.ico', serveStatic({ root: './dist' }));
+app.get('*', serveStatic({ path: './dist/index.html' }));
 
 serve(
   {

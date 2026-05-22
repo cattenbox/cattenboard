@@ -6,13 +6,13 @@ import type { AssetItem } from '../types';
 
 type ImageInsertModalProps = {
   authEnabled: boolean;
-  databaseEndpoint?: string;
+  apiEndpoint?: string;
   t: Messages;
   onClose: () => void;
   onInsert: (src: string, name: string) => void;
 };
 
-type AuthenticatedImageTabsProps = Pick<ImageInsertModalProps, 'databaseEndpoint' | 't' | 'onInsert' | 'onClose'> & {
+type AuthenticatedImageTabsProps = Pick<ImageInsertModalProps, 'apiEndpoint' | 't' | 'onInsert' | 'onClose'> & {
   activeTab: 'library' | 'upload' | 'generate';
   loading: boolean;
   prompt: string;
@@ -56,7 +56,7 @@ function AuthRequired({ showAuthActions = true, t }: { showAuthActions?: boolean
 
 function AuthenticatedImageTabs({
   activeTab,
-  databaseEndpoint,
+  apiEndpoint,
   loading,
   prompt,
   size,
@@ -70,7 +70,7 @@ function AuthenticatedImageTabs({
 }: AuthenticatedImageTabsProps) {
   const { getToken } = useAuth();
   const [assets, setAssets] = useState<AssetItem[]>([]);
-  const endpoint = databaseEndpoint?.replace(/\/$/, '');
+  const endpoint = apiEndpoint?.replace(/\/$/, '');
 
   const loadAssets = async () => {
     if (!endpoint) {
@@ -235,7 +235,7 @@ function AuthenticatedImageTabs({
   return null;
 }
 
-export function ImageInsertModal({ authEnabled, databaseEndpoint, t, onClose, onInsert }: ImageInsertModalProps) {
+export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInsert }: ImageInsertModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [activeTab, setActiveTab] = useState<'library' | 'upload' | 'generate'>('library');
   const [dragActive, setDragActive] = useState(false);
@@ -338,7 +338,7 @@ export function ImageInsertModal({ authEnabled, databaseEndpoint, t, onClose, on
             <SignedIn>
               <AuthenticatedImageTabs
                 activeTab={activeTab}
-                databaseEndpoint={databaseEndpoint}
+                apiEndpoint={apiEndpoint}
                 loading={loading}
                 prompt={prompt}
                 size={size}

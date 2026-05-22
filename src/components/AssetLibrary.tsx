@@ -8,7 +8,7 @@ import type { AssetItem, Language } from '../types';
 
 type AssetLibraryProps = {
   authEnabled: boolean;
-  databaseEndpoint?: string;
+  apiEndpoint?: string;
   language: Language;
   t: Messages;
   onBack: () => void;
@@ -32,7 +32,7 @@ function readFileAsDataUrl(file: File) {
   });
 }
 
-function AssetLibraryContent({ databaseEndpoint, t }: Pick<AssetLibraryProps, 'databaseEndpoint' | 't'>) {
+function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEndpoint' | 't'>) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { getToken } = useAuth();
   const [assets, setAssets] = useState<AssetItem[]>([]);
@@ -43,7 +43,7 @@ function AssetLibraryContent({ databaseEndpoint, t }: Pick<AssetLibraryProps, 'd
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'upload' | 'generate'>('upload');
   const [dragActive, setDragActive] = useState(false);
-  const endpoint = databaseEndpoint?.replace(/\/$/, '');
+  const endpoint = apiEndpoint?.replace(/\/$/, '');
 
   const loadAssets = async () => {
     if (!endpoint) {
@@ -368,7 +368,7 @@ function AssetLibraryContent({ databaseEndpoint, t }: Pick<AssetLibraryProps, 'd
   );
 }
 
-export function AssetLibrary({ authEnabled, databaseEndpoint, language, t, onBack, onLanguageChange }: AssetLibraryProps) {
+export function AssetLibrary({ authEnabled, apiEndpoint, language, t, onBack, onLanguageChange }: AssetLibraryProps) {
   return (
     <main className="board-home">
       <header className="board-home-header">
@@ -399,7 +399,7 @@ export function AssetLibrary({ authEnabled, databaseEndpoint, language, t, onBac
             <AuthPanel t={t} />
           </SignedOut>
           <SignedIn>
-            <AssetLibraryContent databaseEndpoint={databaseEndpoint} t={t} />
+            <AssetLibraryContent apiEndpoint={apiEndpoint} t={t} />
           </SignedIn>
         </>
       ) : null}

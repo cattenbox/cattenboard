@@ -10,7 +10,8 @@
     "db:migrate": "tsx server/db/migrate.ts",
     "db:studio": "drizzle-kit studio",
     "build": "tsc -b && vite build",
-    "preview": "vite preview --host 0.0.0.0"
+    "preview": "vite preview --host 0.0.0.0",
+    "start": "tsx server/index.ts"
   },
   "dependencies": {
     "@clerk/backend": "^3.4.11",

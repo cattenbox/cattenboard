@@ -47,7 +47,7 @@ type BoardGenerationAgent = 'travel' | 'architecture';
 
 type HomeRouteProps = {
   authEnabled: boolean;
-  databaseEndpoint?: string;
+  apiEndpoint?: string;
   language: Language;
   t: Messages;
   onLanguageChange: (language: Language) => void;
@@ -64,7 +64,7 @@ type EditorRouteProps = {
   boardName: string;
   canRedo: boolean;
   canUndo: boolean;
-  databaseEndpoint?: string;
+  apiEndpoint?: string;
   language: Language;
   position: Point;
   saveStatus: string;
@@ -119,7 +119,7 @@ function EditorRoute({
   boardName,
   canRedo,
   canUndo,
-  databaseEndpoint,
+  apiEndpoint,
   language,
   position,
   saveStatus,
@@ -189,12 +189,12 @@ function EditorRoute({
         onOpenArticles={onOpenArticles}
         canUndo={canUndo}
         canRedo={canRedo}
-        saveStatus={authEnabled && databaseEndpoint ? saveStatus : saveStatus || t.authSetupRequired}
+        saveStatus={authEnabled && apiEndpoint ? saveStatus : saveStatus || t.authSetupRequired}
         authControls={
           authEnabled ? (
             <ClerkSaveControls
               t={t}
-              databaseEndpoint={databaseEndpoint}
+              apiEndpoint={apiEndpoint}
               boardId={routeBoardId}
               snapshot={{ ...snapshot, boardId: routeBoardId }}
             />
@@ -239,7 +239,7 @@ function EditorRoute({
 
 type ArticleRouteProps = {
   authEnabled: boolean;
-  databaseEndpoint?: string;
+  apiEndpoint?: string;
   language: Language;
   t: Messages;
   onNotify: (message: string) => void;
@@ -265,7 +265,8 @@ export function App({ authEnabled }: AppProps) {
   const navigate = useNavigate();
   const { getToken } = useAuth();
   const importInputRef = useRef<HTMLInputElement>(null);
-  const databaseEndpoint = import.meta.env.VITE_BOARD_DATABASE_ENDPOINT as string | undefined;
+  const configuredApiEndpoint = import.meta.env.VITE_API_ENDPOINT as string | undefined;
+  const apiEndpoint = configuredApiEndpoint?.trim() || window.location.origin;
   const [language, setLanguage] = useState<Language>(() => getInitialLanguage());
   const t = messages[language];
   const initialShapes = useMemo(() => createSeedShapes(t), []);
@@ -577,7 +578,7 @@ export function App({ authEnabled }: AppProps) {
   };
 
   const generateBoardWithAI = async () => {
-    const endpoint = databaseEndpoint?.replace(/\/$/, '');
+    const endpoint = apiEndpoint?.replace(/\/$/, '');
     const prompt = aiBoardPrompt.trim();
 
     if (!endpoint) {
@@ -761,7 +762,7 @@ export function App({ authEnabled }: AppProps) {
           element={
             <HomeRoute
               authEnabled={authEnabled}
-              databaseEndpoint={databaseEndpoint}
+              apiEndpoint={apiEndpoint}
               language={language}
               t={t}
               onLanguageChange={handleLanguageChange}
@@ -778,7 +779,7 @@ export function App({ authEnabled }: AppProps) {
           element={
             <AssetLibrary
               authEnabled={authEnabled}
-              databaseEndpoint={databaseEndpoint}
+              apiEndpoint={apiEndpoint}
               language={language}
               t={t}
               onBack={() => navigate('/')}
@@ -792,7 +793,7 @@ export function App({ authEnabled }: AppProps) {
           element={
             <ArticleRoute
               authEnabled={authEnabled}
-              databaseEndpoint={databaseEndpoint}
+              apiEndpoint={apiEndpoint}
               language={language}
               onNotify={notify}
               t={t}
@@ -809,7 +810,7 @@ export function App({ authEnabled }: AppProps) {
               boardName={boardName}
               canRedo={historyIndex < history.length - 1}
               canUndo={historyIndex > 0}
-              databaseEndpoint={databaseEndpoint}
+              apiEndpoint={apiEndpoint}
               language={language}
               position={position}
               saveStatus={saveStatus}
@@ -849,7 +850,7 @@ export function App({ authEnabled }: AppProps) {
       {imageInsertOpen ? (
         <ImageInsertModal
           authEnabled={authEnabled}
-          databaseEndpoint={databaseEndpoint}
+          apiEndpoint={apiEndpoint}
           t={t}
           onClose={() => setImageInsertOpen(false)}
           onInsert={insertImageFromSource}
@@ -858,7 +859,7 @@ export function App({ authEnabled }: AppProps) {
       {articleInsertOpen ? (
         <ArticleInsertModal
           authEnabled={authEnabled}
-          databaseEndpoint={databaseEndpoint}
+          apiEndpoint={apiEndpoint}
           currentBoardId={boardId}
           t={t}
           onClose={() => setArticleInsertOpen(false)}
