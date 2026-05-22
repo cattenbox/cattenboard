@@ -5,16 +5,16 @@ import type { BoardSnapshot } from '../types';
 
 type ClerkSaveControlsProps = {
   t: Messages;
-  databaseEndpoint?: string;
+  apiEndpoint?: string;
   boardId: string;
   snapshot: BoardSnapshot;
 };
-function OnlineSaveButtons({ t, databaseEndpoint, boardId, snapshot }: ClerkSaveControlsProps) {
+function OnlineSaveButtons({ t, apiEndpoint, boardId, snapshot }: ClerkSaveControlsProps) {
   const { getToken } = useAuth();
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const boardUrl = buildBoardUrl(databaseEndpoint, boardId);
+  const boardUrl = buildBoardUrl(apiEndpoint, boardId);
 
   const saveBoard = async () => {
     if (!boardUrl) {

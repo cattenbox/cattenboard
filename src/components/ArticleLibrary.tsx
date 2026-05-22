@@ -1,7 +1,16 @@
-import { SignedIn, SignedOut, SignInButton, SignUpButton, UserButton, useAuth } from '@clerk/clerk-react';
+import { SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import Color from '@tiptap/extension-color';
+import FontFamily from '@tiptap/extension-font-family';
+import Highlight from '@tiptap/extension-highlight';
+import Image from '@tiptap/extension-image';
 import Link from '@tiptap/extension-link';
 import Placeholder from '@tiptap/extension-placeholder';
+import { Table } from '@tiptap/extension-table';
+import { TableCell } from '@tiptap/extension-table-cell';
+import { TableHeader } from '@tiptap/extension-table-header';
+import { TableRow } from '@tiptap/extension-table-row';
+import { TextStyle } from '@tiptap/extension-text-style';
 import { mergeAttributes, Node } from '@tiptap/core';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { BubbleMenu } from '@tiptap/react/menus';
@@ -10,6 +19,9 @@ import {
   ArrowLeft,
   Bold,
   Code2,
+  ImagePlus,
+  Link as LinkIcon,
+  Palette,
   FilePlus2,
   FolderOpen,
   Heading1,
@@ -25,17 +37,22 @@ import {
   RefreshCw,
   Save,
   Sparkles,
+  Table2,
   Trash2,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import type { HomeViewMode } from './BoardHome';
+import { AuthPanel } from './AuthPanel';
+import { ImageInsertModal } from './ImageInsertModal';
+import { LanguageToggle } from './LanguageToggle';
 import type { JSONContent } from '@tiptap/core';
 import type { Messages } from '../i18n';
 import type { ArticleDocument, ArticleSummary, BoardSummary, Language } from '../types';
 
 type ArticleLibraryProps = {
   authEnabled: boolean;
-  databaseEndpoint?: string;
+  apiEndpoint?: string;
   articleId?: string;
   language: Language;
   t: Messages;
@@ -55,7 +72,7 @@ const emptyContent: JSONContent = {
   ],
 };
 
-type SlashCommand = 'ai' | 'paragraph' | 'heading1' | 'heading2' | 'heading3' | 'bullet' | 'ordered' | 'quote' | 'code' | 'divider' | 'callout' | 'board';
+type SlashCommand = 'ai' | 'paragraph' | 'heading1' | 'heading2' | 'heading3' | 'bullet' | 'ordered' | 'quote' | 'code' | 'divider' | 'callout' | 'image' | 'table' | 'board';
 
 type SlashMenuState = {
   open: boolean;
@@ -64,6 +81,31 @@ type SlashMenuState = {
   x: number;
   y: number;
 };
+
+const slashMenuWidth = 280;
+const slashMenuMaxHeight = 360;
+
+const textColors = [
+  '#0f172a', '#334155', '#64748b', '#94a3b8',
+  '#991b1b', '#dc2626', '#f97316', '#d97706',
+  '#a16207', '#65a30d', '#16a34a', '#059669',
+  '#0891b2', '#0284c7', '#2563eb', '#4f46e5',
+  '#7c3aed', '#9333ea', '#c026d3', '#db2777',
+  '#111827', '#ffffff', '#f8fafc', '#e2e8f0',
+];
+const highlightColors = [
+  '#fef3c7', '#fde68a', '#fed7aa', '#fecaca',
+  '#fbcfe8', '#e9d5ff', '#ddd6fe', '#dbeafe',
+  '#bfdbfe', '#cffafe', '#ccfbf1', '#bbf7d0',
+  '#dcfce7', '#ecfccb', '#fef9c3', '#f1f5f9',
+  '#e2e8f0', '#cbd5e1', '#fee2e2', '#ffedd5',
+  '#fefce8', '#dcfce7', '#e0f2fe', '#ede9fe',
+];
+const fontFamilies = [
+  { label: 'Sans', value: 'Inter, ui-sans-serif, system-ui' },
+  { label: 'Serif', value: 'Georgia, ui-serif, serif' },
+  { label: 'Mono', value: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
+];
 
 const closedSlashMenu: SlashMenuState = {
   open: false,
@@ -82,6 +124,77 @@ function makeExcerpt(text: string) {
   return text.replace(/\s+/g, ' ').trim().slice(0, 180);
 }
 
+function applyMark(nodes: JSONContent[], mark: NonNullable<JSONContent['marks']>[number]): JSONContent[] {
+  return nodes.map((node) => {
+    if (node.type !== 'text') return node;
+    return {
+      ...node,
+      marks: [...(node.marks ?? []), mark],
+    };
+  });
+}
+
+function parseInlineMarkdown(value: string): JSONContent[] {
+  const nodes: JSONContent[] = [];
+  let index = 0;
+
+  const pushText = (text: string, marks?: JSONContent['marks']) => {
+    if (!text) return;
+    nodes.push(marks?.length ? { type: 'text', text, marks } : { type: 'text', text });
+  };
+
+  const findNext = (source: string) => {
+    const patterns = [
+      { type: 'link', regex: /\[([^\]]+)\]\((https?:\/\/[^)\s]+|mailto:[^)\s]+|#[^)\s]+|\/[^)\s]+)\)/ },
+      { type: 'code', regex: /`([^`]+)`/ },
+      { type: 'bold', regex: /\*\*([^*]+)\*\*/ },
+      { type: 'bold', regex: /__([^_]+)__/ },
+      { type: 'italic', regex: /(?<!\*)\*([^*\s][^*]*?)\*(?!\*)/ },
+      { type: 'italic', regex: /(?<!_)_([^_\s][^_]*?)_(?!_)/ },
+    ] as const;
+
+    return patterns
+      .map((pattern) => {
+        const match = pattern.regex.exec(source);
+        return match ? { ...pattern, match, at: match.index } : null;
+      })
+      .filter((match): match is NonNullable<typeof match> => Boolean(match))
+      .sort((a, b) => a.at - b.at || b.match[0].length - a.match[0].length)[0];
+  };
+
+  while (index < value.length) {
+    const next = findNext(value.slice(index));
+    if (!next) {
+      pushText(value.slice(index));
+      break;
+    }
+
+    pushText(value.slice(index, index + next.at));
+    const content = next.match[1];
+
+    if (next.type === 'link') {
+      nodes.push(
+        ...applyMark(parseInlineMarkdown(content), {
+          type: 'link',
+          attrs: { href: next.match[2] },
+        }),
+      );
+    } else if (next.type === 'code') {
+      pushText(content, [{ type: 'code' }]);
+    } else {
+      nodes.push(
+        ...applyMark(parseInlineMarkdown(content), {
+          type: next.type,
+        }),
+      );
+    }
+
+    index += next.at + next.match[0].length;
+  }
+
+  return nodes;
+}
+
 function textToArticleBlocks(text: string): JSONContent[] {
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   const blocks: JSONContent[] = [];
@@ -91,7 +204,8 @@ function textToArticleBlocks(text: string): JSONContent[] {
   let codeLines: string[] = [];
   let inCode = false;
 
-  const textNode = (value: string): JSONContent[] => (value ? [{ type: 'text', text: value }] : []);
+  const textNode = (value: string): JSONContent[] => (value ? parseInlineMarkdown(value) : []);
+  const rawTextNode = (value: string): JSONContent[] => (value ? [{ type: 'text', text: value }] : []);
   const flushParagraph = () => {
     if (!paragraph.length) return;
     blocks.push({
@@ -135,7 +249,7 @@ function textToArticleBlocks(text: string): JSONContent[] {
       if (inCode) {
         blocks.push({
           type: 'codeBlock',
-          content: textNode(codeLines.join('\n')),
+          content: rawTextNode(codeLines.join('\n')),
         });
         codeLines = [];
         inCode = false;
@@ -207,7 +321,7 @@ function textToArticleBlocks(text: string): JSONContent[] {
   if (inCode) {
     blocks.push({
       type: 'codeBlock',
-      content: textNode(codeLines.join('\n')),
+      content: rawTextNode(codeLines.join('\n')),
     });
   }
   flushLooseBlocks();
@@ -320,14 +434,16 @@ const CalloutNode = Node.create({
 
 export function ArticleEditor({
   articleId,
-  databaseEndpoint,
+  authEnabled,
+  apiEndpoint,
   language,
   onNotify,
   t,
   onOpenBoard,
-}: Pick<ArticleLibraryProps, 'articleId' | 'databaseEndpoint' | 'language' | 'onNotify' | 't' | 'onOpenBoard'>) {
+}: Pick<ArticleLibraryProps, 'articleId' | 'authEnabled' | 'apiEndpoint' | 'language' | 'onNotify' | 't' | 'onOpenBoard'>) {
   const { getToken } = useAuth();
-  const endpoint = databaseEndpoint?.replace(/\/$/, '');
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  const endpoint = apiEndpoint?.replace(/\/$/, '');
   const [currentArticleId, setCurrentArticleId] = useState(articleId || createArticleId());
   const [title, setTitle] = useState<string>(t.untitledArticle);
   const [boards, setBoards] = useState<BoardSummary[]>([]);
@@ -338,12 +454,30 @@ export function ArticleEditor({
   const [aiInstruction, setAiInstruction] = useState('');
   const [slashMenu, setSlashMenu] = useState<SlashMenuState>(closedSlashMenu);
   const [boardPickerOpen, setBoardPickerOpen] = useState(false);
+  const [imageInsertOpen, setImageInsertOpen] = useState(false);
+  const [colorMenuOpen, setColorMenuOpen] = useState<'text' | 'highlight' | null>(null);
   const editor = useEditor({
     extensions: [
       StarterKit,
       Link.configure({
         openOnClick: false,
       }),
+      TextStyle,
+      Color,
+      FontFamily,
+      Highlight.configure({
+        multicolor: true,
+      }),
+      Image.configure({
+        inline: false,
+        allowBase64: true,
+      }),
+      Table.configure({
+        resizable: true,
+      }),
+      TableRow,
+      TableHeader,
+      TableCell,
       Placeholder.configure({
         placeholder: t.articlePlaceholder,
       }),
@@ -360,7 +494,17 @@ export function ArticleEditor({
           setSlashMenu(closedSlashMenu);
           setBoardPickerOpen(false);
           setAiPromptOpen(false);
+          setColorMenuOpen(null);
           return true;
+        }
+        if (event.key === 'ArrowUp') {
+          const { empty, from } = _view.state.selection;
+          if (empty && from <= 1) {
+            event.preventDefault();
+            titleInputRef.current?.focus();
+            titleInputRef.current?.setSelectionRange(title.length, title.length);
+            return true;
+          }
         }
         return false;
       },
@@ -403,12 +547,17 @@ export function ArticleEditor({
     const query = match[1].toLowerCase();
     const slashFrom = from - query.length - 1;
     const coords = currentEditor.view.coordsAtPos(from);
+    const margin = 12;
+    const nextX = Math.min(Math.max(coords.left, margin), window.innerWidth - slashMenuWidth - margin);
+    const opensUp = coords.bottom + margin + slashMenuMaxHeight > window.innerHeight;
+    const nextY = opensUp ? Math.max(margin, coords.top - slashMenuMaxHeight - 8) : Math.min(coords.bottom + 8, window.innerHeight - margin);
+
     setSlashMenu({
       open: true,
       from: slashFrom,
       query,
-      x: coords.left,
-      y: coords.bottom + 8,
+      x: nextX,
+      y: nextY,
     });
   };
 
@@ -462,6 +611,15 @@ export function ArticleEditor({
         ],
       });
     }
+    if (command === 'image') {
+      chain.run();
+      setSlashMenu(closedSlashMenu);
+      setImageInsertOpen(true);
+      return;
+    }
+    if (command === 'table') {
+      chain.insertTable({ rows: 3, cols: 3, withHeaderRow: true });
+    }
     if (command === 'board') {
       chain.run();
       setSlashMenu(closedSlashMenu);
@@ -485,11 +643,36 @@ export function ArticleEditor({
     { id: 'code', label: t.commandCode, description: t.commandCodeDescription, icon: Code2 },
     { id: 'divider', label: t.commandDivider, description: t.commandDividerDescription, icon: Minus },
     { id: 'callout', label: t.commandCallout, description: t.commandCalloutDescription, icon: MessageSquare },
+    { id: 'image', label: t.commandImage, description: t.commandImageDescription, icon: ImagePlus },
+    { id: 'table', label: t.commandTable, description: t.commandTableDescription, icon: Table2 },
     { id: 'board', label: t.commandBoard, description: t.commandBoardDescription, icon: FolderOpen },
   ];
 
   const visibleSlashCommands = slashCommands.filter((command) => command.label.toLowerCase().includes(slashMenu.query) || command.description.toLowerCase().includes(slashMenu.query));
   const availableBoards = boards.filter((board) => !board.referencedArticleIds?.includes(currentArticleId));
+  const activeTextColor = (editor?.getAttributes('textStyle').color as string | undefined) ?? textColors[0];
+  const activeHighlightColor = (editor?.getAttributes('highlight').color as string | undefined) ?? highlightColors[0];
+
+  const insertArticleImage = (src: string, name: string) => {
+    if (!editor) return;
+
+    editor.chain().focus().setImage({ src, alt: name, title: name }).run();
+  };
+
+  const setSelectedLink = () => {
+    if (!editor) return;
+
+    const previousUrl = editor.getAttributes('link').href as string | undefined;
+    const url = window.prompt(t.linkPrompt, previousUrl ?? '');
+    if (url === null) return;
+
+    if (!url.trim()) {
+      editor.chain().focus().unsetLink().run();
+      return;
+    }
+
+    editor.chain().focus().extendMarkRange('link').setLink({ href: url.trim() }).run();
+  };
 
   const generateContent = async () => {
     if (!endpoint || !editor) {
@@ -520,11 +703,52 @@ export function ArticleEditor({
         }),
       });
       if (!response.ok) throw new Error('Failed to generate content');
+      let generatedText = '';
+      const insertFrom = editor.state.selection.from;
+      let renderedTo = insertFrom;
 
-      const data = (await response.json()) as { text?: string };
-      if (!data.text) throw new Error('Missing generated text');
+      const renderGeneratedText = () => {
+        if (!generatedText.trim()) return;
 
-      editor.chain().focus().insertContent(textToArticleBlocks(data.text)).run();
+        editor
+          .chain()
+          .focus()
+          .deleteRange({ from: insertFrom, to: renderedTo })
+          .insertContent(textToArticleBlocks(generatedText))
+          .run();
+        renderedTo = editor.state.selection.from;
+      };
+
+      const contentType = response.headers.get('content-type') ?? '';
+      if (contentType.includes('application/json')) {
+        const data = (await response.json()) as { text?: unknown };
+        generatedText = typeof data.text === 'string' ? data.text : '';
+        renderGeneratedText();
+      } else {
+        if (!response.body) throw new Error('Missing generated stream');
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          const chunk = decoder.decode(value, { stream: true });
+          if (!chunk) continue;
+
+          generatedText += chunk;
+          renderGeneratedText();
+        }
+
+        const remaining = decoder.decode();
+        if (remaining) {
+          generatedText += remaining;
+          renderGeneratedText();
+        }
+      }
+
+      if (!generatedText.trim()) throw new Error('Missing generated text');
       setAiInstruction('');
       setAiPromptOpen(false);
       onNotify?.(t.contentGenerated);
@@ -712,18 +936,49 @@ export function ArticleEditor({
       </div>
 
       <div className="article-page">
-        <input className="article-page-title" value={title} aria-label={t.articleTitle} placeholder={t.untitledArticle} onChange={(event) => setTitle(event.target.value)} />
+        <input
+          ref={titleInputRef}
+          className="article-page-title"
+          value={title}
+          aria-label={t.articleTitle}
+          placeholder={t.untitledArticle}
+          onChange={(event) => setTitle(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowDown') {
+              event.preventDefault();
+              editor?.commands.focus('start');
+            }
+          }}
+        />
         {editor ? (
           <BubbleMenu editor={editor} options={{ placement: 'top', offset: 8 }} className="article-bubble-menu">
+            <select value={editor.isActive('heading', { level: 1 }) ? 'h1' : editor.isActive('heading', { level: 2 }) ? 'h2' : editor.isActive('heading', { level: 3 }) ? 'h3' : 'paragraph'} disabled={toolbarDisabled} onChange={(event) => {
+              const value = event.target.value;
+              if (value === 'h1') editor.chain().focus().toggleHeading({ level: 1 }).run();
+              if (value === 'h2') editor.chain().focus().toggleHeading({ level: 2 }).run();
+              if (value === 'h3') editor.chain().focus().toggleHeading({ level: 3 }).run();
+              if (value === 'paragraph') editor.chain().focus().setParagraph().run();
+            }}>
+              <option value="paragraph">P</option>
+              <option value="h1">H1</option>
+              <option value="h2">H2</option>
+              <option value="h3">H3</option>
+            </select>
+            <select value={(editor.getAttributes('textStyle').fontFamily as string | undefined) ?? fontFamilies[0].value} disabled={toolbarDisabled} title={t.fontFamily} onChange={(event) => editor.chain().focus().setFontFamily(event.target.value).run()}>
+              {fontFamilies.map((font) => (
+                <option key={font.value} value={font.value}>
+                  {font.label}
+                </option>
+              ))}
+            </select>
+            <span className="article-toolbar-separator" />
             <button type="button" title="Bold" disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleBold().run()}>
               <Bold size={14} />
             </button>
             <button type="button" title="Italic" disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleItalic().run()}>
               <Italic size={14} />
             </button>
-            <button type="button" title="Heading" disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}>
-              <Heading2 size={14} />
-            </button>
+            <span className="article-toolbar-separator" />
             <button type="button" title="Bullet list" disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleBulletList().run()}>
               <ListIcon size={14} />
             </button>
@@ -733,9 +988,110 @@ export function ArticleEditor({
             <button type="button" title="Quote" disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleBlockquote().run()}>
               <Quote size={14} />
             </button>
+            <span className="article-toolbar-separator" />
+            <button type="button" title={t.setLink} disabled={toolbarDisabled} onClick={setSelectedLink}>
+              <LinkIcon size={14} />
+            </button>
+            <button type="button" title={t.removeLink} disabled={toolbarDisabled || !editor.isActive('link')} onClick={() => editor.chain().focus().unsetLink().run()}>
+              <Minus size={14} />
+            </button>
+            <button type="button" title={t.commandImage} disabled={toolbarDisabled} onClick={() => setImageInsertOpen(true)}>
+              <ImagePlus size={14} />
+            </button>
+            <button type="button" title={t.commandTable} disabled={toolbarDisabled} onClick={() => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()}>
+              <Table2 size={14} />
+            </button>
+            <span className="article-toolbar-separator" />
+            <div className="article-color-control">
+              <button
+                type="button"
+                className={colorMenuOpen === 'text' ? 'active' : ''}
+                title={t.textColor}
+                disabled={toolbarDisabled}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setColorMenuOpen((current) => (current === 'text' ? null : 'text'))}
+              >
+                <Palette size={14} />
+                <span className="article-current-color" style={{ background: activeTextColor }} />
+              </button>
+              {colorMenuOpen === 'text' ? (
+                <div className="article-color-popover" role="menu" aria-label={t.textColor}>
+                  {textColors.map((color) => (
+                    <button
+                      key={color}
+                      type="button"
+                      className={color === activeTextColor ? 'article-color-swatch selected' : 'article-color-swatch'}
+                      style={{ background: color }}
+                      disabled={toolbarDisabled}
+                      aria-label={`${t.textColor} ${color}`}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => {
+                        editor.chain().focus().setColor(color).run();
+                        setColorMenuOpen(null);
+                      }}
+                    />
+                  ))}
+                  <button
+                    type="button"
+                    className="article-color-clear"
+                    disabled={toolbarDisabled}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      editor.chain().focus().unsetColor().run();
+                      setColorMenuOpen(null);
+                    }}
+                  >
+                    {t.clearColor}
+                  </button>
+                </div>
+              ) : null}
+            </div>
+            <div className="article-color-control">
+              <button
+                type="button"
+                className={colorMenuOpen === 'highlight' ? 'active' : ''}
+                title={t.highlightColor}
+                disabled={toolbarDisabled}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setColorMenuOpen((current) => (current === 'highlight' ? null : 'highlight'))}
+              >
+                <span className="article-highlight-icon">A</span>
+                <span className="article-current-color" style={{ background: activeHighlightColor }} />
+              </button>
+              {colorMenuOpen === 'highlight' ? (
+                <div className="article-color-popover" role="menu" aria-label={t.highlightColor}>
+                  {highlightColors.map((color) => (
+                    <button
+                      key={color}
+                      type="button"
+                      className={color === activeHighlightColor ? 'article-color-swatch selected' : 'article-color-swatch'}
+                      style={{ background: color }}
+                      disabled={toolbarDisabled}
+                      aria-label={`${t.highlightColor} ${color}`}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => {
+                        editor.chain().focus().toggleHighlight({ color }).run();
+                        setColorMenuOpen(null);
+                      }}
+                    />
+                  ))}
+                  <button
+                    type="button"
+                    className="article-color-clear"
+                    disabled={toolbarDisabled}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      editor.chain().focus().unsetHighlight().run();
+                      setColorMenuOpen(null);
+                    }}
+                  >
+                    {t.clearColor}
+                  </button>
+                </div>
+              ) : null}
+            </div>
             <button type="button" className="article-ai-button" disabled={toolbarDisabled} onClick={optimizeSelection}>
               <Sparkles size={14} />
-              <span>{optimizing ? t.optimizingText : t.optimizeSelectedText}</span>
             </button>
           </BubbleMenu>
         ) : null}
@@ -800,20 +1156,30 @@ export function ArticleEditor({
             })}
           </div>
         ) : null}
+        {imageInsertOpen ? (
+          <ImageInsertModal
+            authEnabled={authEnabled}
+            apiEndpoint={apiEndpoint}
+            t={t}
+            onClose={() => setImageInsertOpen(false)}
+            onInsert={insertArticleImage}
+          />
+        ) : null}
       </div>
     </section>
   );
 }
 
 export function ArticleList({
-  databaseEndpoint,
+  apiEndpoint,
   t,
   onOpenArticle,
   viewMode = 'cards',
-}: Pick<ArticleLibraryProps, 'databaseEndpoint' | 't' | 'onOpenArticle'> & { viewMode?: HomeViewMode }) {
+  viewToggle,
+}: Pick<ArticleLibraryProps, 'apiEndpoint' | 't' | 'onOpenArticle'> & { viewMode?: HomeViewMode; viewToggle?: ReactNode }) {
   const { getToken } = useAuth();
   const queryClient = useQueryClient();
-  const endpoint = databaseEndpoint?.replace(/\/$/, '');
+  const endpoint = apiEndpoint?.replace(/\/$/, '');
   const [status, setStatus] = useState('');
 
   const articlesQuery = useQuery({
@@ -878,6 +1244,7 @@ export function ArticleList({
       <div className="board-home-section-header">
         <h2>{t.articles}</h2>
         <div className="board-home-actions">
+          {viewToggle}
           <button type="button" className="primary-button" onClick={() => onOpenArticle(createArticleId())}>
             <FilePlus2 size={16} />
             {t.newArticle}
@@ -995,13 +1362,7 @@ export function ArticleLibrary(props: ArticleLibraryProps) {
           </div>
         </div>
         <div className="board-home-actions">
-          <label className="language-select">
-            <span>{t.language}</span>
-            <select value={language} onChange={(event) => onLanguageChange(event.target.value as Language)}>
-              <option value="zh">中文</option>
-              <option value="en">English</option>
-            </select>
-          </label>
+          <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
           {authEnabled ? <UserButton /> : null}
         </div>
       </header>
@@ -1011,27 +1372,14 @@ export function ArticleLibrary(props: ArticleLibraryProps) {
       {authEnabled ? (
         <>
           <SignedOut>
-            <section className="board-home-section">
-              <p className="board-home-status">{t.authSetupRequired}</p>
-              <div className="board-home-actions left">
-                <SignInButton mode="modal">
-                  <button type="button" className="primary-button">
-                    {t.signIn}
-                  </button>
-                </SignInButton>
-                <SignUpButton mode="modal">
-                  <button type="button" className="ghost-button">
-                    {t.signUp}
-                  </button>
-                </SignUpButton>
-              </div>
-            </section>
+            <AuthPanel t={t} />
           </SignedOut>
           <SignedIn>
             <div className="article-editor-page">
               <ArticleEditor
                 articleId={props.articleId || createArticleId()}
-                databaseEndpoint={props.databaseEndpoint}
+                authEnabled={props.authEnabled}
+                apiEndpoint={props.apiEndpoint}
                 language={props.language}
                 onNotify={props.onNotify}
                 t={props.t}

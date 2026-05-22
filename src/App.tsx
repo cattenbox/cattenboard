@@ -1,3 +1,4 @@
+import { useAuth } from '@clerk/clerk-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
@@ -21,16 +22,32 @@ const initialStyle: BoardStyle = {
   stroke: '#0284c7',
   strokeWidth: 3,
   opacity: 1,
+  textColor: '#334155',
+  fontFamily: 'Inter, ui-sans-serif, system-ui',
   fontSize: 26,
+  connectorRouting: 'straight',
+  lineStyle: 'solid',
+  textAlign: 'left',
+  verticalAlign: 'top',
 };
 
 type AppProps = {
   authEnabled: boolean;
 };
 
+type GeneratedBoardResponse = {
+  board?: {
+    name?: string;
+    agent?: BoardGenerationAgent;
+    articles?: Array<Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>>;
+  };
+};
+
+type BoardGenerationAgent = 'travel' | 'architecture';
+
 type HomeRouteProps = {
   authEnabled: boolean;
-  databaseEndpoint?: string;
+  apiEndpoint?: string;
   language: Language;
   t: Messages;
   onLanguageChange: (language: Language) => void;
@@ -47,7 +64,7 @@ type EditorRouteProps = {
   boardName: string;
   canRedo: boolean;
   canUndo: boolean;
-  databaseEndpoint?: string;
+  apiEndpoint?: string;
   language: Language;
   position: Point;
   saveStatus: string;
@@ -64,6 +81,7 @@ type EditorRouteProps = {
   onArticleOpen: (articleId: string) => void;
   onImageInsert: () => void;
   onImport: () => void;
+  onAIGenerateBoard: () => void;
   onOpenAssets: () => void;
   onOpenArticles: () => void;
   onLanguageChange: (language: Language) => void;
@@ -101,7 +119,7 @@ function EditorRoute({
   boardName,
   canRedo,
   canUndo,
-  databaseEndpoint,
+  apiEndpoint,
   language,
   position,
   saveStatus,
@@ -116,6 +134,7 @@ function EditorRoute({
   onExport,
   onArticleInsert,
   onArticleOpen,
+  onAIGenerateBoard,
   onImageInsert,
   onImport,
   onOpenAssets,
@@ -165,16 +184,17 @@ function EditorRoute({
         onLanguageChange={onLanguageChange}
         onExport={onExport}
         onImport={onImport}
+        onAIGenerateBoard={onAIGenerateBoard}
         onOpenAssets={onOpenAssets}
         onOpenArticles={onOpenArticles}
         canUndo={canUndo}
         canRedo={canRedo}
-        saveStatus={authEnabled && databaseEndpoint ? saveStatus : saveStatus || t.authSetupRequired}
+        saveStatus={authEnabled && apiEndpoint ? saveStatus : saveStatus || t.authSetupRequired}
         authControls={
           authEnabled ? (
             <ClerkSaveControls
               t={t}
-              databaseEndpoint={databaseEndpoint}
+              apiEndpoint={apiEndpoint}
               boardId={routeBoardId}
               snapshot={{ ...snapshot, boardId: routeBoardId }}
             />
@@ -219,7 +239,7 @@ function EditorRoute({
 
 type ArticleRouteProps = {
   authEnabled: boolean;
-  databaseEndpoint?: string;
+  apiEndpoint?: string;
   language: Language;
   t: Messages;
   onNotify: (message: string) => void;
@@ -243,8 +263,10 @@ function ArticleRoute(props: ArticleRouteProps) {
 
 export function App({ authEnabled }: AppProps) {
   const navigate = useNavigate();
+  const { getToken } = useAuth();
   const importInputRef = useRef<HTMLInputElement>(null);
-  const databaseEndpoint = import.meta.env.VITE_BOARD_DATABASE_ENDPOINT as string | undefined;
+  const configuredApiEndpoint = import.meta.env.VITE_API_ENDPOINT as string | undefined;
+  const apiEndpoint = configuredApiEndpoint?.trim() || window.location.origin;
   const [language, setLanguage] = useState<Language>(() => getInitialLanguage());
   const t = messages[language];
   const initialShapes = useMemo(() => createSeedShapes(t), []);
@@ -260,6 +282,10 @@ export function App({ authEnabled }: AppProps) {
   const [toastMessage, setToastMessage] = useState('');
   const [imageInsertOpen, setImageInsertOpen] = useState(false);
   const [articleInsertOpen, setArticleInsertOpen] = useState(false);
+  const [aiBoardOpen, setAiBoardOpen] = useState(false);
+  const [aiBoardPrompt, setAiBoardPrompt] = useState('');
+  const [aiBoardAgent, setAiBoardAgent] = useState<BoardGenerationAgent>('travel');
+  const [aiBoardGenerating, setAiBoardGenerating] = useState(false);
   const [scale, setScale] = useState(1);
   const [position, setPosition] = useState<Point>({ x: window.innerWidth / 2 - 60, y: window.innerHeight / 2 + 24 });
 
@@ -293,16 +319,19 @@ export function App({ authEnabled }: AppProps) {
 
   const restoreSnapshot = (nextSnapshot: BoardSnapshot, nextBoardId = nextSnapshot.boardId || boardId) => {
     setBoardId(nextBoardId);
-    setLanguage(nextSnapshot.language);
-    setBoardName(nextSnapshot.name || messages[nextSnapshot.language].appTitle);
+    setBoardName(nextSnapshot.name || t.appTitle);
     setShapes(nextSnapshot.shapes);
     setHistory([nextSnapshot.shapes]);
     setHistoryIndex(0);
     setScale(nextSnapshot.viewport.scale);
     setPosition(nextSnapshot.viewport.position);
     setSelectedId(undefined);
-    document.documentElement.lang = nextSnapshot.language === 'zh' ? 'zh-CN' : 'en';
   };
+
+  useEffect(() => {
+    document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en';
+    localStorage.setItem('whiteboard-language', language);
+  }, [language]);
 
   const handleLanguageChange = (nextLanguage: Language) => {
     const currentMessages = messages[language];
@@ -324,7 +353,6 @@ export function App({ authEnabled }: AppProps) {
     setShapes(nextShapes);
     setHistory((current) => current.map((entry, index) => (index === historyIndex ? nextShapes : entry)));
     setLanguage(nextLanguage);
-    document.documentElement.lang = nextLanguage === 'zh' ? 'zh-CN' : 'en';
   };
 
   const commitShapes = useCallback(
@@ -493,6 +521,122 @@ export function App({ authEnabled }: AppProps) {
     setActiveTool('select');
   };
 
+  const buildGeneratedBoardShapes = (articles: Array<Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>>, name: string, agent: BoardGenerationAgent): BoardShape[] => {
+    const cardWidth = 282;
+    const cardHeight = 132;
+    const gapX = agent === 'travel' ? 92 : 72;
+    const gapY = agent === 'travel' ? 78 : 68;
+    const columns = agent === 'travel' ? Math.min(4, Math.max(1, articles.length)) : Math.min(3, Math.max(1, articles.length));
+    const rows = Math.ceil(articles.length / columns);
+    const totalWidth = columns * cardWidth + (columns - 1) * gapX;
+    const startX = -totalWidth / 2;
+    const startY = rows > 1 ? -rows * (cardHeight + gapY) / 2 : -cardHeight / 2;
+    const articleShapes = articles.map((article, index): Extract<BoardShape, { type: 'article' }> => {
+      const column = index % columns;
+      const row = Math.floor(index / columns);
+      const yOffset = agent === 'travel' && row % 2 === 1 ? 26 : 0;
+      return {
+        id: `article-${article.articleId}`,
+        type: 'article',
+        x: startX + column * (cardWidth + gapX),
+        y: startY + row * (cardHeight + gapY) + yOffset,
+        width: cardWidth,
+        height: cardHeight,
+        articleId: article.articleId,
+        title: article.title,
+        excerpt: article.excerpt,
+      };
+    });
+    const connectors = articleShapes.slice(0, -1).map((shape, index): BoardShape => {
+      const next = articleShapes[index + 1];
+      return {
+        id: `connector-generated-${index}`,
+        type: 'connector',
+        points: [shape.x + shape.width, shape.y + shape.height / 2, next.x, next.y + next.height / 2],
+        stroke: agent === 'travel' ? '#0891b2' : '#7c3aed',
+        strokeWidth: 3,
+        routing: agent === 'travel' ? 'elbow' : 'straight',
+        lineStyle: 'solid',
+      };
+    });
+
+    return [
+      {
+        id: `generated-title-${Date.now()}`,
+        type: 'text',
+        x: startX,
+        y: startY - 90,
+        text: name,
+        fill: '#0f172a',
+        textColor: '#0f172a',
+        fontFamily: initialStyle.fontFamily,
+        fontSize: 34,
+      },
+      ...connectors,
+      ...articleShapes,
+    ];
+  };
+
+  const generateBoardWithAI = async () => {
+    const endpoint = apiEndpoint?.replace(/\/$/, '');
+    const prompt = aiBoardPrompt.trim();
+
+    if (!endpoint) {
+      notify(t.noDatabase);
+      return;
+    }
+    if (!prompt) {
+      notify(t.promptRequired);
+      return;
+    }
+
+    setAiBoardGenerating(true);
+    notify(t.generatingBoard);
+    try {
+      const token = await getToken();
+      const response = await fetch(`${endpoint}/boards/generate-content`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          prompt,
+          language,
+          agent: aiBoardAgent,
+        }),
+      });
+      if (!response.ok) throw new Error('Failed to generate board');
+
+      const data = (await response.json()) as GeneratedBoardResponse;
+      const generatedArticles = data.board?.articles ?? [];
+      if (!generatedArticles.length) throw new Error('Missing generated articles');
+
+      const generatedName = data.board?.name?.trim() || t.appTitle;
+      const generatedAgent = data.board?.agent === 'architecture' ? 'architecture' : aiBoardAgent;
+      const nextBoardId = createBoardId();
+      const nextShapes = buildGeneratedBoardShapes(generatedArticles, generatedName, generatedAgent);
+      setBoardId(nextBoardId);
+      setBoardName(generatedName);
+      setShapes(nextShapes);
+      setHistory([nextShapes]);
+      setHistoryIndex(0);
+      setSelectedId(undefined);
+      setActiveTool('select');
+      setScale(1);
+      setPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 + 20 });
+      setSaveStatus('');
+      setAiBoardPrompt('');
+      setAiBoardOpen(false);
+      notify(t.boardGenerated);
+      navigate(`/boards/${encodeURIComponent(nextBoardId)}`);
+    } catch {
+      notify(t.boardGenerateFailed);
+    } finally {
+      setAiBoardGenerating(false);
+    }
+  };
+
   const handleStyleChange = (nextStyle: BoardStyle) => {
     setStyle(nextStyle);
 
@@ -508,6 +652,9 @@ export function App({ authEnabled }: AppProps) {
                 stroke: nextStyle.stroke,
                 strokeWidth: nextStyle.strokeWidth,
                 opacity: nextStyle.opacity,
+                textColor: nextStyle.textColor,
+                fontFamily: nextStyle.fontFamily,
+                fontSize: nextStyle.fontSize,
               }
             : shape,
         ),
@@ -522,6 +669,7 @@ export function App({ authEnabled }: AppProps) {
                 ...shape,
                 stroke: nextStyle.stroke,
                 strokeWidth: nextStyle.strokeWidth,
+                ...(shape.type === 'connector' ? { routing: nextStyle.connectorRouting, lineStyle: nextStyle.lineStyle } : {}),
               }
             : shape,
         ),
@@ -535,6 +683,9 @@ export function App({ authEnabled }: AppProps) {
             ? {
                 ...shape,
                 fill: nextStyle.fill,
+                textColor: nextStyle.textColor,
+                fontFamily: nextStyle.fontFamily,
+                fontSize: nextStyle.fontSize,
               }
             : shape,
         ),
@@ -548,7 +699,25 @@ export function App({ authEnabled }: AppProps) {
             ? {
                 ...shape,
                 fill: nextStyle.stroke,
+                textColor: nextStyle.textColor,
+                fontFamily: nextStyle.fontFamily,
                 fontSize: nextStyle.fontSize,
+                textAlign: nextStyle.textAlign,
+                verticalAlign: nextStyle.verticalAlign,
+              }
+            : shape,
+        ),
+      );
+    }
+
+    if (selectedShape.type === 'rectangle' || selectedShape.type === 'ellipse' || selectedShape.type === 'sticky') {
+      commitShapes(
+        shapes.map((shape) =>
+          shape.id === selectedShape.id && (shape.type === 'rectangle' || shape.type === 'ellipse' || shape.type === 'sticky')
+            ? {
+                ...shape,
+                textAlign: nextStyle.textAlign,
+                verticalAlign: nextStyle.verticalAlign,
               }
             : shape,
         ),
@@ -570,11 +739,11 @@ export function App({ authEnabled }: AppProps) {
   };
 
   const handleTextChange = (text: string) => {
-    if (!selectedShape || (selectedShape.type !== 'sticky' && selectedShape.type !== 'text')) return;
+    if (!selectedShape || (selectedShape.type !== 'sticky' && selectedShape.type !== 'text' && selectedShape.type !== 'rectangle' && selectedShape.type !== 'ellipse')) return;
 
     commitShapes(
       shapes.map((shape) =>
-        shape.id === selectedShape.id && (shape.type === 'sticky' || shape.type === 'text')
+        shape.id === selectedShape.id && (shape.type === 'sticky' || shape.type === 'text' || shape.type === 'rectangle' || shape.type === 'ellipse')
           ? {
               ...shape,
               text,
@@ -593,7 +762,7 @@ export function App({ authEnabled }: AppProps) {
           element={
             <HomeRoute
               authEnabled={authEnabled}
-              databaseEndpoint={databaseEndpoint}
+              apiEndpoint={apiEndpoint}
               language={language}
               t={t}
               onLanguageChange={handleLanguageChange}
@@ -610,7 +779,7 @@ export function App({ authEnabled }: AppProps) {
           element={
             <AssetLibrary
               authEnabled={authEnabled}
-              databaseEndpoint={databaseEndpoint}
+              apiEndpoint={apiEndpoint}
               language={language}
               t={t}
               onBack={() => navigate('/')}
@@ -624,7 +793,7 @@ export function App({ authEnabled }: AppProps) {
           element={
             <ArticleRoute
               authEnabled={authEnabled}
-              databaseEndpoint={databaseEndpoint}
+              apiEndpoint={apiEndpoint}
               language={language}
               onNotify={notify}
               t={t}
@@ -641,7 +810,7 @@ export function App({ authEnabled }: AppProps) {
               boardName={boardName}
               canRedo={historyIndex < history.length - 1}
               canUndo={historyIndex > 0}
-              databaseEndpoint={databaseEndpoint}
+              apiEndpoint={apiEndpoint}
               language={language}
               position={position}
               saveStatus={saveStatus}
@@ -658,6 +827,7 @@ export function App({ authEnabled }: AppProps) {
               onArticleOpen={(articleId) => navigate(`/articles/${encodeURIComponent(articleId)}`)}
               onImageInsert={() => setImageInsertOpen(true)}
               onImport={() => importInputRef.current?.click()}
+              onAIGenerateBoard={() => setAiBoardOpen(true)}
               onOpenAssets={() => navigate('/assets')}
               onOpenArticles={() => navigate('/')}
               onLanguageChange={handleLanguageChange}
@@ -680,7 +850,7 @@ export function App({ authEnabled }: AppProps) {
       {imageInsertOpen ? (
         <ImageInsertModal
           authEnabled={authEnabled}
-          databaseEndpoint={databaseEndpoint}
+          apiEndpoint={apiEndpoint}
           t={t}
           onClose={() => setImageInsertOpen(false)}
           onInsert={insertImageFromSource}
@@ -689,12 +859,58 @@ export function App({ authEnabled }: AppProps) {
       {articleInsertOpen ? (
         <ArticleInsertModal
           authEnabled={authEnabled}
-          databaseEndpoint={databaseEndpoint}
+          apiEndpoint={apiEndpoint}
           currentBoardId={boardId}
           t={t}
           onClose={() => setArticleInsertOpen(false)}
           onInsert={insertArticleReference}
         />
+      ) : null}
+      {aiBoardOpen ? (
+        <div className="modal-backdrop" role="presentation" onMouseDown={() => (aiBoardGenerating ? undefined : setAiBoardOpen(false))}>
+          <section className="asset-modal ai-board-modal" role="dialog" aria-modal="true" aria-labelledby="ai-board-title" onMouseDown={(event) => event.stopPropagation()}>
+            <div className="asset-modal-header">
+              <div>
+                <h2 id="ai-board-title">{t.aiGenerateBoardTitle}</h2>
+                <p>{t.aiGenerateBoardSubtitle}</p>
+              </div>
+              <button type="button" className="icon-button" title={t.close} aria-label={t.close} disabled={aiBoardGenerating} onClick={() => setAiBoardOpen(false)}>
+                X
+              </button>
+            </div>
+            <textarea
+              value={aiBoardPrompt}
+              autoFocus
+              placeholder={t.aiBoardPromptPlaceholder}
+              disabled={aiBoardGenerating}
+              onChange={(event) => setAiBoardPrompt(event.target.value)}
+              onKeyDown={(event) => {
+                if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                  event.preventDefault();
+                  void generateBoardWithAI();
+                }
+              }}
+            />
+            <div className="agent-picker" role="radiogroup" aria-label={t.aiAgent}>
+              <button type="button" className={aiBoardAgent === 'travel' ? 'active' : ''} disabled={aiBoardGenerating} onClick={() => setAiBoardAgent('travel')}>
+                <strong>{t.travelAgent}</strong>
+                <span>{t.travelAgentDescription}</span>
+              </button>
+              <button type="button" className={aiBoardAgent === 'architecture' ? 'active' : ''} disabled={aiBoardGenerating} onClick={() => setAiBoardAgent('architecture')}>
+                <strong>{t.architectureAgent}</strong>
+                <span>{t.architectureAgentDescription}</span>
+              </button>
+            </div>
+            <div className="article-ai-command-actions">
+              <button type="button" className="ghost-button" disabled={aiBoardGenerating} onClick={() => setAiBoardOpen(false)}>
+                {t.close}
+              </button>
+              <button type="button" className="primary-button" disabled={aiBoardGenerating} onClick={() => void generateBoardWithAI()}>
+                {aiBoardGenerating ? t.generatingBoard : t.generate}
+              </button>
+            </div>
+          </section>
+        </div>
       ) : null}
       {toastMessage ? (
         <div className="global-toast" role="status" aria-live="polite">

@@ -1,46 +1,221 @@
 # Infinite Whiteboard
 
-## Local Database
+An open-source infinite canvas and long-form writing workspace. It combines a visual whiteboard, a Notion-like article editor, reusable media assets, and AI-assisted generation for articles, diagrams, routes, and images.
 
-Start PostgreSQL with Docker:
+## Features
+
+- Infinite canvas built with React Konva.
+- Drag-to-create board elements: text, sticky notes, shapes, connectors, images, and article references.
+- Connector snapping, dashed/solid lines, elbow/straight routing, and keyboard deletion.
+- Rich article editor powered by TipTap with slash commands, Markdown import, tables, images, links, colors, highlights, and AI writing.
+- Bidirectional references between boards and articles with circular-reference protection.
+- Asset library for uploaded or AI-generated images and videos.
+- AI generation through OpenRouter:
+  - Generate articles.
+  - Generate boards with article nodes.
+  - Travel assistant and architecture assistant agents.
+  - Optimize selected article text.
+  - Optimize image prompts and generate images.
+- Account-backed save with Clerk, Hono, PostgreSQL, and Drizzle ORM.
+- File-based import/export for boards.
+- Chinese and English UI.
+
+## Tech Stack
+
+- Frontend: React 19, Vite, React Router, TanStack Query
+- Canvas: Konva + React Konva
+- Editor: TipTap
+- API: Hono on Node.js
+- Auth: Clerk
+- Database: PostgreSQL + Drizzle ORM
+- AI: OpenRouter
+- Deployment: Docker / Docker Compose / Dokploy
+
+## Requirements
+
+- Node.js 22 or newer
+- npm
+- Docker, for the local PostgreSQL database or production deployment
+- Clerk application
+- OpenRouter API key, for AI features
+
+## Local Development
+
+1. Install dependencies:
+
+```bash
+npm install
+```
+
+2. Create an environment file:
+
+```bash
+cp .env.example .env
+```
+
+3. Fill in the Clerk and OpenRouter values in `.env`.
+
+4. Start PostgreSQL:
 
 ```bash
 docker compose up -d postgres
 ```
 
-Create a local `.env` from `.env.example`, then run migrations:
+5. Run database migrations:
 
 ```bash
-cp .env.example .env
 npm run db:migrate
 ```
 
-Run the API and frontend in separate terminals:
+6. Start the API and frontend in separate terminals:
 
 ```bash
 npm run server
 npm run dev
 ```
 
-The Hono API listens on `http://localhost:8787` and exposes:
+The frontend runs at `http://localhost:5173`.
+The API runs at `http://localhost:8787`.
+
+## Environment Variables
+
+| Variable | Required | Used by | Description |
+| --- | --- | --- | --- |
+| `VITE_CLERK_PUBLISHABLE_KEY` | Yes | Frontend build | Clerk publishable key. |
+| `VITE_API_ENDPOINT` | Local dev only | Frontend build | API base URL when frontend and API are on different origins. Locally use `http://localhost:8787`. In production it defaults to the current origin. |
+| `CLERK_SECRET_KEY` | Yes | API runtime | Clerk secret key for token verification. |
+| `DATABASE_URL` | Yes | API runtime | PostgreSQL connection string. |
+| `SERVER_PORT` | No | API runtime | API/static server port. Defaults to `8787`. |
+| `OPENROUTER_API_KEY` | For AI | API runtime | OpenRouter API key. |
+| `OPENROUTER_TEXT_MODEL` | No | API runtime | Text model. Defaults to `google/gemini-2.5-flash`. |
+| `OPENROUTER_IMAGE_MODEL` | No | API runtime | Image model. Defaults to `google/gemini-2.5-flash-image`. |
+| `OPENROUTER_IMAGE_MODALITIES` | No | API runtime | Usually `image`. Use `image,text` only for models that support both output modalities. |
+| `OPENROUTER_SITE_URL` | No | API runtime | Public site URL sent to OpenRouter. |
+| `OPENROUTER_APP_NAME` | No | API runtime | App name sent to OpenRouter. |
+
+Do not commit `.env`. Use `.env.example` as the public template.
+
+## Scripts
+
+```bash
+npm run dev          # Start Vite dev server
+npm run server       # Start Hono API
+npm run build        # Type-check and build frontend
+npm run start        # Start production Hono server
+npm run db:generate  # Generate Drizzle migrations
+npm run db:migrate   # Apply Drizzle migrations
+npm run db:studio    # Open Drizzle Studio
+```
+
+## API
+
+The API serves JSON endpoints and, in production, also serves the built frontend from `dist`.
+
+Public:
 
 - `GET /health`
+
+Authenticated with a Clerk Bearer token:
+
 - `GET /boards`
 - `GET /boards/:boardId`
 - `PUT /boards/:boardId`
 - `DELETE /boards/:boardId`
-- `GET /assets`
-- `POST /assets`
-- `DELETE /assets/:assetId`
-- `POST /assets/optimize-prompt`
-- `POST /assets/generate-image`
+- `POST /boards/generate-content`
 - `GET /articles`
 - `GET /articles/:articleId`
 - `PUT /articles/:articleId`
 - `DELETE /articles/:articleId`
 - `POST /articles/optimize-selection`
+- `POST /articles/generate-document`
 - `POST /articles/generate-content`
+- `GET /assets`
+- `POST /assets`
+- `DELETE /assets/:assetId`
+- `POST /assets/optimize-prompt`
+- `POST /assets/generate-image`
 
-Board, asset, and article endpoints expect a Clerk Bearer token and store each user's data in PostgreSQL through Drizzle ORM. Board and article list responses include reference metadata so the UI can block circular board/article embeds.
+## Docker
 
-Image generation and prompt optimization use OpenRouter from the server. Set `OPENROUTER_API_KEY` in `.env`; `OPENROUTER_IMAGE_MODEL` defaults to `google/gemini-2.5-flash-image`, and `OPENROUTER_TEXT_MODEL` defaults to `google/gemini-2.5-flash`. `OPENROUTER_IMAGE_MODALITIES` defaults to `image`; use `image,text` only for models that support both output modalities.
+The default `docker-compose.yml` is for local PostgreSQL only:
+
+```bash
+docker compose up -d postgres
+```
+
+For a production-like full stack, use `docker-compose.dokploy.yml`:
+
+```bash
+docker compose -f docker-compose.dokploy.yml up -d --build
+```
+
+The production container:
+
+- Builds the Vite frontend.
+- Runs Drizzle migrations on startup.
+- Starts the Hono server.
+- Serves both API and static frontend on port `8787`.
+
+Because Vite environment variables are baked into the frontend build, `VITE_CLERK_PUBLISHABLE_KEY` must be set before the Docker image is built. `VITE_API_ENDPOINT` is only needed when the frontend and API are deployed on different origins.
+
+## Deploying to Dokploy
+
+Dokploy supports Docker Compose deployments from a Git repository. This repository includes `docker-compose.dokploy.yml` for the app service. Create PostgreSQL separately in Dokploy or use an external managed PostgreSQL instance, then pass its connection string through `DATABASE_URL`.
+
+1. Push this repository to GitHub, GitLab, Gitea, or another Git provider supported by Dokploy.
+
+2. In Dokploy, create a new Docker Compose project.
+
+3. Select this repository and set the compose path to:
+
+```text
+docker-compose.dokploy.yml
+```
+
+4. Create or attach a PostgreSQL database in Dokploy.
+
+5. Add environment variables in Dokploy:
+
+```env
+DATABASE_URL=postgres://user:password@host:5432/database
+
+VITE_CLERK_PUBLISHABLE_KEY=pk_live_xxx
+
+CLERK_SECRET_KEY=sk_live_xxx
+OPENROUTER_API_KEY=sk-or-xxx
+OPENROUTER_TEXT_MODEL=google/gemini-2.5-flash
+OPENROUTER_IMAGE_MODEL=google/gemini-2.5-flash-image
+OPENROUTER_IMAGE_MODALITIES=image
+OPENROUTER_SITE_URL=https://whiteboard.example.com
+OPENROUTER_APP_NAME=Infinite Whiteboard
+```
+
+If the database is created by Dokploy, use the internal connection string provided by Dokploy for services in the same project/network.
+
+6. Configure a domain in Dokploy for the `app` service on port `8787`.
+
+7. Deploy the compose project.
+
+8. In Clerk, add your production domain to the allowed origins and redirect URLs.
+
+9. Redeploy after changing any `VITE_*` variable, because those values are compiled into the frontend bundle.
+
+Useful Dokploy docs:
+
+- [Docker Compose deployments](https://docs.dokploy.com/docs/core/docker-compose)
+- [Applications and deployment methods](https://docs.dokploy.com/docs/core/applications)
+- [Auto deploy](https://docs.dokploy.com/docs/core/auto-deploy)
+
+## Production Notes
+
+- Use live Clerk keys in production.
+- Use a dedicated PostgreSQL database and a strong password.
+- Keep `CLERK_SECRET_KEY` and `OPENROUTER_API_KEY` out of Git.
+- If you change the public domain, update `OPENROUTER_SITE_URL` and Clerk allowed origins. Set `VITE_API_ENDPOINT` only if the API is not served from the same domain as the frontend.
+- The Dokploy compose file intentionally does not publish `ports`; route the `app` service through Dokploy Domains/Traefik on internal port `8787`.
+- AI image generation depends on the selected OpenRouter model supporting image output.
+- Large uploaded/generated media is currently stored in PostgreSQL as data URLs. For heavy production use, move media blobs to object storage.
+
+## License
+
+MIT. See [LICENSE](./LICENSE).

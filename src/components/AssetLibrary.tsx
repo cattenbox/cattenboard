@@ -1,12 +1,14 @@
-import { SignedIn, SignedOut, SignInButton, SignUpButton, UserButton, useAuth } from '@clerk/clerk-react';
+import { SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
 import { ArrowLeft, ImagePlus, Plus, RefreshCw, Sparkles, Trash2, Upload, WandSparkles, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { AuthPanel } from './AuthPanel';
+import { LanguageToggle } from './LanguageToggle';
 import type { Messages } from '../i18n';
 import type { AssetItem, Language } from '../types';
 
 type AssetLibraryProps = {
   authEnabled: boolean;
-  databaseEndpoint?: string;
+  apiEndpoint?: string;
   language: Language;
   t: Messages;
   onBack: () => void;
@@ -30,7 +32,7 @@ function readFileAsDataUrl(file: File) {
   });
 }
 
-function AssetLibraryContent({ databaseEndpoint, t }: Pick<AssetLibraryProps, 'databaseEndpoint' | 't'>) {
+function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEndpoint' | 't'>) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { getToken } = useAuth();
   const [assets, setAssets] = useState<AssetItem[]>([]);
@@ -41,7 +43,7 @@ function AssetLibraryContent({ databaseEndpoint, t }: Pick<AssetLibraryProps, 'd
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'upload' | 'generate'>('upload');
   const [dragActive, setDragActive] = useState(false);
-  const endpoint = databaseEndpoint?.replace(/\/$/, '');
+  const endpoint = apiEndpoint?.replace(/\/$/, '');
 
   const loadAssets = async () => {
     if (!endpoint) {
@@ -366,7 +368,7 @@ function AssetLibraryContent({ databaseEndpoint, t }: Pick<AssetLibraryProps, 'd
   );
 }
 
-export function AssetLibrary({ authEnabled, databaseEndpoint, language, t, onBack, onLanguageChange }: AssetLibraryProps) {
+export function AssetLibrary({ authEnabled, apiEndpoint, language, t, onBack, onLanguageChange }: AssetLibraryProps) {
   return (
     <main className="board-home">
       <header className="board-home-header">
@@ -384,13 +386,7 @@ export function AssetLibrary({ authEnabled, databaseEndpoint, language, t, onBac
           </div>
         </div>
         <div className="board-home-actions">
-          <label className="language-select">
-            <span>{t.language}</span>
-            <select value={language} onChange={(event) => onLanguageChange(event.target.value as Language)}>
-              <option value="zh">中文</option>
-              <option value="en">English</option>
-            </select>
-          </label>
+          <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
           {authEnabled ? <UserButton /> : null}
         </div>
       </header>
@@ -400,24 +396,10 @@ export function AssetLibrary({ authEnabled, databaseEndpoint, language, t, onBac
       {authEnabled ? (
         <>
           <SignedOut>
-            <section className="board-home-section">
-              <p className="board-home-status">{t.authSetupRequired}</p>
-              <div className="board-home-actions left">
-                <SignInButton mode="modal">
-                  <button type="button" className="primary-button">
-                    {t.signIn}
-                  </button>
-                </SignInButton>
-                <SignUpButton mode="modal">
-                  <button type="button" className="ghost-button">
-                    {t.signUp}
-                  </button>
-                </SignUpButton>
-              </div>
-            </section>
+            <AuthPanel t={t} />
           </SignedOut>
           <SignedIn>
-            <AssetLibraryContent databaseEndpoint={databaseEndpoint} t={t} />
+            <AssetLibraryContent apiEndpoint={apiEndpoint} t={t} />
           </SignedIn>
         </>
       ) : null}

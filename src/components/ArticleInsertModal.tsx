@@ -6,7 +6,7 @@ import type { ArticleSummary } from '../types';
 
 type ArticleInsertModalProps = {
   authEnabled: boolean;
-  databaseEndpoint?: string;
+  apiEndpoint?: string;
   currentBoardId?: string;
   t: Messages;
   onClose: () => void;
@@ -35,9 +35,9 @@ function AuthRequired({ showAuthActions = true, t }: { showAuthActions?: boolean
   );
 }
 
-function ArticlePicker({ currentBoardId, databaseEndpoint, t, onClose, onInsert }: Omit<ArticleInsertModalProps, 'authEnabled'>) {
+function ArticlePicker({ currentBoardId, apiEndpoint, t, onClose, onInsert }: Omit<ArticleInsertModalProps, 'authEnabled'>) {
   const { getToken } = useAuth();
-  const endpoint = databaseEndpoint?.replace(/\/$/, '');
+  const endpoint = apiEndpoint?.replace(/\/$/, '');
   const [articles, setArticles] = useState<ArticleSummary[]>([]);
   const [status, setStatus] = useState('');
   const [loading, setLoading] = useState(false);
@@ -109,7 +109,7 @@ function ArticlePicker({ currentBoardId, databaseEndpoint, t, onClose, onInsert 
   );
 }
 
-export function ArticleInsertModal({ authEnabled, currentBoardId, databaseEndpoint, t, onClose, onInsert }: ArticleInsertModalProps) {
+export function ArticleInsertModal({ authEnabled, currentBoardId, apiEndpoint, t, onClose, onInsert }: ArticleInsertModalProps) {
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
       <section className="asset-modal article-insert-modal" role="dialog" aria-modal="true" aria-labelledby="article-insert-title" onMouseDown={(event) => event.stopPropagation()}>
@@ -129,7 +129,7 @@ export function ArticleInsertModal({ authEnabled, currentBoardId, databaseEndpoi
               <AuthRequired t={t} />
             </SignedOut>
             <SignedIn>
-              <ArticlePicker currentBoardId={currentBoardId} databaseEndpoint={databaseEndpoint} t={t} onClose={onClose} onInsert={onInsert} />
+              <ArticlePicker currentBoardId={currentBoardId} apiEndpoint={apiEndpoint} t={t} onClose={onClose} onInsert={onInsert} />
             </SignedIn>
           </>
         ) : (

@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
 import { verifyToken } from '@clerk/backend';
 import { serve } from '@hono/node-server';
+import { serveStatic } from '@hono/node-server/serve-static';
 import { and, desc, eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
@@ -45,6 +46,27 @@ type ArticleInput = {
   content: unknown;
   html?: string;
   boardId?: string;
+};
+
+type GeneratedBoardArticle = {
+  title: string;
+  excerpt: string;
+  content: string;
+};
+
+type GeneratedBoardContent = {
+  name: string;
+  articles: GeneratedBoardArticle[];
+};
+
+type BoardGenerationAgent = 'travel' | 'architecture';
+
+type ArticleContentNode = {
+  type: string;
+  text?: string;
+  attrs?: Record<string, unknown>;
+  marks?: Array<{ type: string; attrs?: Record<string, unknown> }>;
+  content?: ArticleContentNode[];
 };
 
 function isBoardSnapshot(value: unknown): value is BoardSnapshot {
@@ -155,6 +177,202 @@ function readMessageContent(content: unknown) {
     })
     .join('\n')
     .trim();
+}
+
+function readStreamingDelta(payload: unknown) {
+  if (!payload || typeof payload !== 'object') return '';
+
+  const choice = (payload as { choices?: Array<{ delta?: { content?: unknown }; message?: { content?: unknown } }> }).choices?.[0];
+  return readMessageContent(choice?.delta?.content ?? choice?.message?.content);
+}
+
+function extractJsonObject(text: string) {
+  const cleaned = text.replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  return start >= 0 && end > start ? cleaned.slice(start, end + 1) : cleaned;
+}
+
+function makeExcerpt(text: string) {
+  return text.replace(/\s+/g, ' ').trim().slice(0, 180);
+}
+
+function applyInlineMark(nodes: ArticleContentNode[], mark: NonNullable<ArticleContentNode['marks']>[number]) {
+  return nodes.map((node) => {
+    if (node.type !== 'text') return node;
+    return {
+      ...node,
+      marks: [...(node.marks ?? []), mark],
+    };
+  });
+}
+
+function parseInlineMarkdown(value: string): ArticleContentNode[] {
+  const nodes: ArticleContentNode[] = [];
+  let index = 0;
+
+  const pushText = (text: string, marks?: ArticleContentNode['marks']) => {
+    if (!text) return;
+    nodes.push(marks?.length ? { type: 'text', text, marks } : { type: 'text', text });
+  };
+
+  const findNext = (source: string) => {
+    const patterns = [
+      { type: 'link', regex: /\[([^\]]+)\]\((https?:\/\/[^)\s]+|mailto:[^)\s]+|#[^)\s]+|\/[^)\s]+)\)/ },
+      { type: 'code', regex: /`([^`]+)`/ },
+      { type: 'bold', regex: /\*\*([^*]+)\*\*/ },
+      { type: 'bold', regex: /__([^_]+)__/ },
+      { type: 'italic', regex: /(?<!\*)\*([^*\s][^*]*?)\*(?!\*)/ },
+      { type: 'italic', regex: /(?<!_)_([^_\s][^_]*?)_(?!_)/ },
+    ] as const;
+
+    return patterns
+      .map((pattern) => {
+        const match = pattern.regex.exec(source);
+        return match ? { ...pattern, match, at: match.index } : null;
+      })
+      .filter((match): match is NonNullable<typeof match> => Boolean(match))
+      .sort((a, b) => a.at - b.at || b.match[0].length - a.match[0].length)[0];
+  };
+
+  while (index < value.length) {
+    const next = findNext(value.slice(index));
+    if (!next) {
+      pushText(value.slice(index));
+      break;
+    }
+
+    pushText(value.slice(index, index + next.at));
+    const content = next.match[1];
+
+    if (next.type === 'link') {
+      nodes.push(
+        ...applyInlineMark(parseInlineMarkdown(content), {
+          type: 'link',
+          attrs: { href: next.match[2] },
+        }),
+      );
+    } else if (next.type === 'code') {
+      pushText(content, [{ type: 'code' }]);
+    } else {
+      nodes.push(...applyInlineMark(parseInlineMarkdown(content), { type: next.type }));
+    }
+
+    index += next.at + next.match[0].length;
+  }
+
+  return nodes;
+}
+
+function textToArticleContent(text: string) {
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const content = lines
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const heading = line.match(/^(#{1,3})\s+(.+)$/);
+      if (heading) {
+        return {
+          type: 'heading',
+          attrs: { level: heading[1].length },
+          content: parseInlineMarkdown(heading[2]),
+        };
+      }
+
+      const bullet = line.match(/^[-*]\s+(.+)$/);
+      if (bullet) {
+        return {
+          type: 'bulletList',
+          content: [
+            {
+              type: 'listItem',
+              content: [{ type: 'paragraph', content: parseInlineMarkdown(bullet[1]) }],
+            },
+          ],
+        };
+      }
+
+      return {
+        type: 'paragraph',
+        content: parseInlineMarkdown(line.replace(/^>\s*/, '')),
+      };
+    });
+
+  return {
+    type: 'doc',
+    content: content.length ? content : [{ type: 'paragraph' }],
+  };
+}
+
+function articleContentToHtml(text: string) {
+  const escapeHtml = (value: string) =>
+    value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+
+  const renderInline = (value: string) =>
+    parseInlineMarkdown(value)
+      .map((node) => {
+        let html = escapeHtml(node.text ?? '');
+        for (const mark of node.marks ?? []) {
+          if (mark.type === 'bold') html = `<strong>${html}</strong>`;
+          if (mark.type === 'italic') html = `<em>${html}</em>`;
+          if (mark.type === 'code') html = `<code>${html}</code>`;
+          if (mark.type === 'link' && typeof mark.attrs?.href === 'string') {
+            html = `<a href="${escapeHtml(mark.attrs.href)}">${html}</a>`;
+          }
+        }
+        return html;
+      })
+      .join('');
+
+  return text
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const heading = line.match(/^(#{1,3})\s+(.+)$/);
+      if (heading) {
+        return `<h${heading[1].length}>${renderInline(heading[2])}</h${heading[1].length}>`;
+      }
+      return `<p>${renderInline(line.replace(/^[-*]\s+/, '').replace(/^>\s*/, ''))}</p>`;
+    })
+    .join('');
+}
+
+function normalizeGeneratedBoardContent(value: unknown): GeneratedBoardContent | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+
+  const board = value as { name?: unknown; articles?: unknown };
+  if (typeof board.name !== 'string' || !Array.isArray(board.articles)) return undefined;
+
+  const generatedArticles = board.articles
+    .map((item): GeneratedBoardArticle | undefined => {
+      if (!item || typeof item !== 'object') return undefined;
+      const article = item as { title?: unknown; excerpt?: unknown; content?: unknown };
+      if (typeof article.title !== 'string' || typeof article.content !== 'string') return undefined;
+      const title = article.title.trim();
+      const content = article.content.trim();
+      if (!title || !content) return undefined;
+      return {
+        title: title.slice(0, 120),
+        excerpt: typeof article.excerpt === 'string' && article.excerpt.trim() ? article.excerpt.trim().slice(0, 180) : makeExcerpt(content),
+        content,
+      };
+    })
+    .filter((item): item is GeneratedBoardArticle => Boolean(item))
+    .slice(0, 8);
+
+  if (!generatedArticles.length) return undefined;
+
+  return {
+    name: board.name.trim().slice(0, 120) || 'Generated board',
+    articles: generatedArticles,
+  };
 }
 
 async function getUserId(authorization?: string) {
@@ -295,6 +513,106 @@ app.delete('/boards/:boardId', async (context) => {
   } catch (error) {
     console.error(error);
     return context.json({ error: 'Failed to delete board' }, 500);
+  }
+});
+
+app.post('/boards/generate-content', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) {
+      return context.json({ error: 'Unauthorized' }, 401);
+    }
+
+    if (!process.env.OPENROUTER_API_KEY) {
+      return context.json({ error: 'OpenRouter API key is not configured' }, 400);
+    }
+
+    const body = (await context.req.json()) as { prompt?: unknown; language?: unknown; agent?: unknown };
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    const agent: BoardGenerationAgent = body.agent === 'architecture' ? 'architecture' : 'travel';
+    const language = body.language === 'en' ? 'English' : body.language === 'zh' ? 'Chinese' : 'the same language as the user request';
+
+    if (!prompt) {
+      return context.json({ error: 'Prompt is required' }, 400);
+    }
+
+    const agentInstruction =
+      agent === 'architecture'
+        ? 'You are an architecture design assistant. Generate framework-diagram content: context, goals, major layers/modules, data/control flow, interfaces, risks, and implementation steps. Node titles should read like architecture diagram nodes.'
+        : 'You are a travel planning assistant. Generate a clear route map: overview plus day-by-day itinerary nodes. Include route order, transport, attractions, meals, timing, budget, and practical tips. Node titles should make the daily sequence obvious, for example "Day 1 - Arrival + Bund".';
+
+    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+        'HTTP-Referer': process.env.OPENROUTER_SITE_URL || 'http://localhost:5173',
+        'X-Title': process.env.OPENROUTER_APP_NAME || 'Infinite Whiteboard',
+      },
+      body: JSON.stringify({
+        model: process.env.OPENROUTER_TEXT_MODEL || 'google/gemini-2.5-flash',
+        messages: [
+          {
+            role: 'system',
+            content: `${agentInstruction} Use ${language}. Return only valid JSON, no markdown fences, no commentary. Schema: {"name":"short board title","articles":[{"title":"node title","excerpt":"one sentence summary","content":"Markdown article content"}]}. Create 5 to 8 article nodes. Each article should be useful as a standalone document and also fit into a coherent visual board.`,
+          },
+          {
+            role: 'user',
+            content: prompt,
+          },
+        ],
+        response_format: { type: 'json_object' },
+        stream: false,
+      }),
+    });
+
+    if (!response.ok) {
+      const message = await response.text();
+      console.error(message);
+      return context.json({ error: 'Board generation failed' }, 502);
+    }
+
+    const data = (await response.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
+    const content = readMessageContent(data.choices?.[0]?.message?.content);
+    const generatedBoard = normalizeGeneratedBoardContent(JSON.parse(extractJsonObject(content)));
+
+    if (!generatedBoard) {
+      return context.json({ error: 'Board generation returned invalid content' }, 502);
+    }
+
+    const now = new Date();
+    const generatedArticles = generatedBoard.articles.map((article) => {
+      const articleId = normalizeArticleId(`generated-${randomUUID()}`);
+      return {
+        userId,
+        articleId,
+        title: article.title,
+        excerpt: article.excerpt,
+        content: textToArticleContent(article.content),
+        html: articleContentToHtml(article.content),
+        boardId: null,
+        updatedAt: now,
+      };
+    });
+
+    await db.insert(articles).values(generatedArticles);
+
+    return context.json({
+      board: {
+        name: generatedBoard.name,
+        agent,
+        articles: generatedArticles.map((article) => ({
+          articleId: article.articleId,
+          title: article.title,
+          excerpt: article.excerpt,
+          createdAt: now,
+          updatedAt: now,
+        })),
+      },
+    });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to generate board content' }, 500);
   }
 });
 
@@ -490,6 +808,96 @@ app.post('/articles/optimize-selection', async (context) => {
   }
 });
 
+app.post('/articles/generate-document', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) {
+      return context.json({ error: 'Unauthorized' }, 401);
+    }
+
+    if (!process.env.OPENROUTER_API_KEY) {
+      return context.json({ error: 'OpenRouter API key is not configured' }, 400);
+    }
+
+    const body = (await context.req.json()) as { prompt?: unknown; language?: unknown; agent?: unknown };
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    const agent: BoardGenerationAgent = body.agent === 'architecture' ? 'architecture' : 'travel';
+    const language = body.language === 'en' ? 'English' : body.language === 'zh' ? 'Chinese' : 'the same language as the user request';
+
+    if (!prompt) {
+      return context.json({ error: 'Prompt is required' }, 400);
+    }
+
+    const agentInstruction =
+      agent === 'architecture'
+        ? 'You are an architecture design assistant. Write a practical architecture document with goals, context, components, interfaces, data/control flow, risks, and implementation plan.'
+        : 'You are a travel planning assistant. Write a practical travel article with route overview, day-by-day plan, transport, food, budget, and tips.';
+
+    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+        'HTTP-Referer': process.env.OPENROUTER_SITE_URL || 'http://localhost:5173',
+        'X-Title': process.env.OPENROUTER_APP_NAME || 'Infinite Whiteboard',
+      },
+      body: JSON.stringify({
+        model: process.env.OPENROUTER_TEXT_MODEL || 'google/gemini-2.5-flash',
+        messages: [
+          {
+            role: 'system',
+            content: `${agentInstruction} Use ${language}. Return only valid JSON, no markdown fences, no commentary. Schema: {"title":"short title","excerpt":"one sentence summary","content":"Markdown article content"}.`,
+          },
+          {
+            role: 'user',
+            content: prompt,
+          },
+        ],
+        response_format: { type: 'json_object' },
+        stream: false,
+      }),
+    });
+
+    if (!response.ok) {
+      const message = await response.text();
+      console.error(message);
+      return context.json({ error: 'Article generation failed' }, 502);
+    }
+
+    const data = (await response.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
+    const generated = JSON.parse(extractJsonObject(readMessageContent(data.choices?.[0]?.message?.content))) as { title?: unknown; excerpt?: unknown; content?: unknown };
+    const title = typeof generated.title === 'string' && generated.title.trim() ? generated.title.trim().slice(0, 120) : 'Generated article';
+    const content = typeof generated.content === 'string' && generated.content.trim() ? generated.content.trim() : prompt;
+    const excerpt = typeof generated.excerpt === 'string' && generated.excerpt.trim() ? generated.excerpt.trim().slice(0, 180) : makeExcerpt(content);
+    const articleId = normalizeArticleId(`generated-${randomUUID()}`);
+    const now = new Date();
+
+    await db.insert(articles).values({
+      userId,
+      articleId,
+      title,
+      excerpt,
+      content: textToArticleContent(content),
+      html: articleContentToHtml(content),
+      boardId: null,
+      updatedAt: now,
+    });
+
+    return context.json({
+      article: {
+        articleId,
+        title,
+        excerpt,
+        createdAt: now,
+        updatedAt: now,
+      },
+    });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to generate article' }, 500);
+  }
+});
+
 app.post('/articles/generate-content', async (context) => {
   try {
     const userId = await getUserId(context.req.header('authorization'));
@@ -523,14 +931,14 @@ app.post('/articles/generate-content', async (context) => {
         messages: [
           {
             role: 'system',
-            content: `You write content inside a modern long-form document editor. Follow the user's instruction, use ${language}, and return only Markdown content with no explanation. Use Markdown structure when helpful: #/##/### headings, bullet or numbered lists, blockquotes, code fences, and horizontal rules. Do not wrap the whole response in a markdown fence unless the requested content itself is code.`,
+            content: `You write content inside a modern long-form document editor. Follow the user's instruction and use ${language}. Return raw Markdown only. Do not return JSON. Do not use keys such as "text", "title", or "content". Do not wrap the response in quotes. Do not add explanations. Use Markdown structure when helpful: #/##/### headings, bullet or numbered lists, blockquotes, code fences, and horizontal rules. Do not wrap the whole response in a markdown fence unless the requested content itself is code.`,
           },
           {
             role: 'user',
             content: articleContext ? `Article context:\n${articleContext}\n\nInstruction:\n${instruction}` : instruction,
           },
         ],
-        stream: false,
+        stream: true,
       }),
     });
 
@@ -540,14 +948,70 @@ app.post('/articles/generate-content', async (context) => {
       return context.json({ error: 'Content generation failed' }, 502);
     }
 
-    const data = (await response.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
-    const generatedText = readMessageContent(data.choices?.[0]?.message?.content);
-
-    if (!generatedText) {
-      return context.json({ error: 'Content generation returned no content' }, 502);
+    if (!response.body) {
+      return context.json({ error: 'Content generation returned no stream' }, 502);
     }
 
-    return context.json({ text: generatedText });
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const upstreamReader = response.body.getReader();
+
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        let buffer = '';
+
+        const flushEvent = (event: string) => {
+          const lines = event
+            .split('\n')
+            .map((line) => line.trim())
+            .filter((line) => line.startsWith('data:'))
+            .map((line) => line.replace(/^data:\s*/, ''));
+
+          for (const line of lines) {
+            if (!line || line === '[DONE]') continue;
+
+            try {
+              const delta = readStreamingDelta(JSON.parse(line));
+              if (delta) controller.enqueue(encoder.encode(delta));
+            } catch (error) {
+              console.error(error);
+            }
+          }
+        };
+
+        try {
+          while (true) {
+            const { done, value } = await upstreamReader.read();
+            if (done) break;
+
+            buffer += decoder.decode(value, { stream: true });
+            const events = buffer.split('\n\n');
+            buffer = events.pop() ?? '';
+            events.forEach(flushEvent);
+          }
+
+          const remaining = buffer + decoder.decode();
+          if (remaining.trim()) flushEvent(remaining);
+          controller.close();
+        } catch (error) {
+          console.error(error);
+          controller.error(error);
+        } finally {
+          upstreamReader.releaseLock();
+        }
+      },
+      cancel() {
+        void upstreamReader.cancel();
+      },
+    });
+
+    return new Response(stream, {
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        'X-Accel-Buffering': 'no',
+      },
+    });
   } catch (error) {
     console.error(error);
     return context.json({ error: 'Failed to generate article content' }, 500);
@@ -811,6 +1275,10 @@ app.post('/assets/generate-image', async (context) => {
     return context.json({ error: 'Failed to generate image' }, 500);
   }
 });
+
+app.use('/assets/*', serveStatic({ root: './dist' }));
+app.use('/favicon.ico', serveStatic({ root: './dist' }));
+app.get('*', serveStatic({ path: './dist/index.html' }));
 
 serve(
   {
