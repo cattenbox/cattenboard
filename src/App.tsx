@@ -5,6 +5,7 @@ import { Navigate, Route, Routes, useNavigate, useParams } from 'react-router-do
 import { ArticleInsertModal } from './components/ArticleInsertModal';
 import { ArticleLibrary } from './components/ArticleLibrary';
 import { AssetLibrary } from './components/AssetLibrary';
+import { AuthPanel } from './components/AuthPanel';
 import { BoardHome } from './components/BoardHome';
 import { CanvasBoard } from './components/CanvasBoard';
 import { ClerkSaveControls, ClerkUserMenu } from './components/ClerkSaveControls';
@@ -44,6 +45,19 @@ type GeneratedBoardResponse = {
 };
 
 type BoardGenerationAgent = 'travel' | 'architecture';
+
+type AuthRouteProps = {
+  mode: 'sign-in' | 'sign-up';
+  t: Messages;
+};
+
+function AuthRoute({ mode, t }: AuthRouteProps) {
+  return (
+    <main className="board-home">
+      <AuthPanel mode={mode} t={t} />
+    </main>
+  );
+}
 
 type HomeRouteProps = {
   authEnabled: boolean;
@@ -757,6 +771,8 @@ export function App({ authEnabled }: AppProps) {
     <div className="app">
       <input ref={importInputRef} className="file-input" type="file" accept=".json,.whiteboard.json,application/json" onChange={handleImportInputChange} />
       <Routes>
+        <Route path="/sign-in" element={<AuthRoute mode="sign-in" t={t} />} />
+        <Route path="/sign-up" element={<AuthRoute mode="sign-up" t={t} />} />
         <Route
           path="/"
           element={

@@ -17,4 +17,4 @@ ENV SERVER_PORT=8787
 
 EXPOSE 8787
 
-CMD ["sh", "-c", "npm run db:migrate && npm run start"]
+CMD ["sh", "scripts/start.sh"]

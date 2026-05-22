@@ -86,6 +86,8 @@ The API runs at `http://localhost:8787`.
 | `CLERK_SECRET_KEY` | Yes | API runtime | Clerk secret key for token verification. |
 | `DATABASE_URL` | Yes | API runtime | PostgreSQL connection string. |
 | `SERVER_PORT` | No | API runtime | API/static server port. Defaults to `8787`. |
+| `DB_MIGRATION_MAX_ATTEMPTS` | No | API runtime | Startup migration retry count. Defaults to `30`. |
+| `DB_MIGRATION_RETRY_SECONDS` | No | API runtime | Seconds between migration retries. Defaults to `5`. |
 | `OPENROUTER_API_KEY` | For AI | API runtime | OpenRouter API key. |
 | `OPENROUTER_TEXT_MODEL` | No | API runtime | Text model. Defaults to `google/gemini-2.5-flash`. |
 | `OPENROUTER_IMAGE_MODEL` | No | API runtime | Image model. Defaults to `google/gemini-2.5-flash-image`. |
@@ -152,7 +154,7 @@ docker compose -f docker-compose.dokploy.yml up -d --build
 The production container:
 
 - Builds the Vite frontend.
-- Runs Drizzle migrations on startup.
+- Runs Drizzle migrations on startup, with retries while PostgreSQL/DNS becomes available.
 - Starts the Hono server.
 - Serves both API and static frontend on port `8787`.
 
@@ -190,7 +192,7 @@ OPENROUTER_SITE_URL=https://whiteboard.example.com
 OPENROUTER_APP_NAME=Infinite Whiteboard
 ```
 
-If the database is created by Dokploy, use the internal connection string provided by Dokploy for services in the same project/network.
+If the database is created by Dokploy, use the internal connection string provided by Dokploy for services in the same project/network. The hostname in `DATABASE_URL` must be resolvable from the app container. If PostgreSQL is created in a separate Dokploy project/network, either attach the services to the same network or use a reachable public/private database endpoint.
 
 6. Configure a domain in Dokploy for the `app` service on port `8787`.
 
@@ -215,6 +217,21 @@ Useful Dokploy docs:
 - The Dokploy compose file intentionally does not publish `ports`; route the `app` service through Dokploy Domains/Traefik on internal port `8787`.
 - AI image generation depends on the selected OpenRouter model supporting image output.
 - Large uploaded/generated media is currently stored in PostgreSQL as data URLs. For heavy production use, move media blobs to object storage.
+
+## Troubleshooting
+
+### `getaddrinfo EAI_AGAIN <database-host>`
+
+The app container cannot resolve the database hostname in `DATABASE_URL`.
+
+Check:
+
+- The database service is running.
+- The hostname in `DATABASE_URL` is the internal hostname Dokploy exposes to the app service.
+- The app and database are on the same Docker network if you use an internal hostname.
+- If the database is external, use its reachable host name instead of a Dokploy-internal service name.
+
+The Docker startup script retries migrations for a short period, but a permanently unreachable hostname must be fixed in Dokploy networking or `DATABASE_URL`.
 
 ## License
 
