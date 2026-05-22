@@ -13,6 +13,11 @@ export type Point = {
   y: number;
 };
 
+export type ConnectorRouting = 'straight' | 'elbow';
+export type LineStyle = 'solid' | 'dashed';
+export type TextHorizontalAlign = 'left' | 'center' | 'right';
+export type TextVerticalAlign = 'top' | 'middle' | 'bottom';
+
 export type BoardShape =
   | {
       id: string;
@@ -32,6 +37,12 @@ export type BoardShape =
       stroke: string;
       strokeWidth: number;
       opacity: number;
+      text?: string;
+      textColor?: string;
+      fontFamily?: string;
+      fontSize?: number;
+      textAlign?: TextHorizontalAlign;
+      verticalAlign?: TextVerticalAlign;
     }
   | {
       id: string;
@@ -42,6 +53,11 @@ export type BoardShape =
       height: number;
       fill: string;
       text: string;
+      textColor?: string;
+      fontFamily?: string;
+      fontSize?: number;
+      textAlign?: TextHorizontalAlign;
+      verticalAlign?: TextVerticalAlign;
     }
   | {
       id: string;
@@ -50,7 +66,11 @@ export type BoardShape =
       y: number;
       text: string;
       fill: string;
+      textColor?: string;
       fontSize: number;
+      fontFamily?: string;
+      textAlign?: TextHorizontalAlign;
+      verticalAlign?: TextVerticalAlign;
     }
   | {
       id: string;
@@ -58,6 +78,10 @@ export type BoardShape =
       points: number[];
       stroke: string;
       strokeWidth: number;
+      routing?: ConnectorRouting;
+      lineStyle?: LineStyle;
+      startBindingId?: string;
+      endBindingId?: string;
     }
   | {
       id: string;
@@ -87,7 +111,13 @@ export type BoardStyle = {
   stroke: string;
   strokeWidth: number;
   opacity: number;
+  textColor: string;
+  fontFamily: string;
   fontSize: number;
+  connectorRouting: ConnectorRouting;
+  lineStyle: LineStyle;
+  textAlign: TextHorizontalAlign;
+  verticalAlign: TextVerticalAlign;
 };
 
 export type Language = 'en' | 'zh';

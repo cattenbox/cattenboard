@@ -1,12 +1,30 @@
-import { SignInButton, SignUpButton, SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
+import { SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FilePlus2, FileUp, FolderOpen, Images, LayoutGrid, List, RefreshCw, Trash2 } from 'lucide-react';
+import { FilePlus2, FileText, FileUp, FolderOpen, Images, LayoutGrid, List, RefreshCw, Send, Sparkles, Trash2 } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { useState } from 'react';
 import { ArticleList } from './ArticleLibrary';
+import { AuthPanel } from './AuthPanel';
+import { LanguageToggle } from './LanguageToggle';
 import type { Messages } from '../i18n';
-import type { BoardSnapshot, BoardSummary, Language } from '../types';
+import type { ArticleSummary, BoardShape, BoardSnapshot, BoardSummary, Language } from '../types';
 
 export type HomeViewMode = 'cards' | 'list';
+type HomeSection = 'generate' | 'boards' | 'articles';
+type GenerationKind = 'article' | 'board';
+type GenerationAgent = 'travel' | 'architecture';
+
+type GeneratedBoardResponse = {
+  board?: {
+    name?: string;
+    agent?: GenerationAgent;
+    articles?: Array<Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>>;
+  };
+};
+
+type GeneratedArticleResponse = {
+  article?: Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>;
+};
 
 type BoardHomeProps = {
   authEnabled: boolean;
@@ -41,6 +59,66 @@ function isBoardSnapshot(value: unknown): value is BoardSnapshot {
   return snapshot.version === 1 && Array.isArray(snapshot.shapes) && Boolean(snapshot.viewport?.position);
 }
 
+function createBoardId() {
+  if ('randomUUID' in crypto) return crypto.randomUUID();
+  return `board-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function buildGeneratedBoardShapes(articles: Array<Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>>, name: string, agent: GenerationAgent): BoardShape[] {
+  const cardWidth = 282;
+  const cardHeight = 132;
+  const gapX = agent === 'travel' ? 92 : 72;
+  const gapY = agent === 'travel' ? 78 : 68;
+  const columns = agent === 'travel' ? Math.min(4, Math.max(1, articles.length)) : Math.min(3, Math.max(1, articles.length));
+  const rows = Math.ceil(articles.length / columns);
+  const totalWidth = columns * cardWidth + (columns - 1) * gapX;
+  const startX = -totalWidth / 2;
+  const startY = rows > 1 ? -rows * (cardHeight + gapY) / 2 : -cardHeight / 2;
+  const articleShapes = articles.map((article, index): Extract<BoardShape, { type: 'article' }> => {
+    const column = index % columns;
+    const row = Math.floor(index / columns);
+    return {
+      id: `article-${article.articleId}`,
+      type: 'article',
+      x: startX + column * (cardWidth + gapX),
+      y: startY + row * (cardHeight + gapY) + (agent === 'travel' && row % 2 === 1 ? 26 : 0),
+      width: cardWidth,
+      height: cardHeight,
+      articleId: article.articleId,
+      title: article.title,
+      excerpt: article.excerpt,
+    };
+  });
+  const connectors = articleShapes.slice(0, -1).map((shape, index): BoardShape => {
+    const next = articleShapes[index + 1];
+    return {
+      id: `connector-home-generated-${index}`,
+      type: 'connector',
+      points: [shape.x + shape.width, shape.y + shape.height / 2, next.x, next.y + next.height / 2],
+      stroke: agent === 'travel' ? '#0891b2' : '#7c3aed',
+      strokeWidth: 3,
+      routing: agent === 'travel' ? 'elbow' : 'straight',
+      lineStyle: 'solid',
+    };
+  });
+
+  return [
+    {
+      id: `generated-title-${Date.now()}`,
+      type: 'text',
+      x: startX,
+      y: startY - 90,
+      text: name,
+      fill: '#0f172a',
+      textColor: '#0f172a',
+      fontFamily: 'Inter, ui-sans-serif, system-ui',
+      fontSize: 34,
+    },
+    ...connectors,
+    ...articleShapes,
+  ];
+}
+
 function BoardCardSkeleton({ viewMode }: { viewMode: HomeViewMode }) {
   return (
     <>
@@ -61,6 +139,134 @@ function BoardCardSkeleton({ viewMode }: { viewMode: HomeViewMode }) {
   );
 }
 
+function HomeGenerationBox({
+  databaseEndpoint,
+  language,
+  t,
+  onOpenArticle,
+  onOpenBoard,
+}: Pick<BoardHomeProps, 'databaseEndpoint' | 'language' | 't' | 'onOpenArticle' | 'onOpenBoard'>) {
+  const { getToken } = useAuth();
+  const [prompt, setPrompt] = useState('');
+  const [kind, setKind] = useState<GenerationKind>('board');
+  const [agent, setAgent] = useState<GenerationAgent>('travel');
+  const [status, setStatus] = useState('');
+  const [generating, setGenerating] = useState(false);
+
+  const generate = async () => {
+    const endpoint = databaseEndpoint?.replace(/\/$/, '');
+    const trimmedPrompt = prompt.trim();
+    if (!endpoint) {
+      setStatus(t.noDatabase);
+      return;
+    }
+    if (!trimmedPrompt) {
+      setStatus(t.promptRequired);
+      return;
+    }
+
+    setGenerating(true);
+    setStatus(kind === 'board' ? t.generatingBoard : t.generatingContent);
+    try {
+      const token = await getToken();
+      const response = await fetch(`${endpoint}/${kind === 'board' ? 'boards/generate-content' : 'articles/generate-document'}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          prompt: trimmedPrompt,
+          language,
+          agent,
+        }),
+      });
+      if (!response.ok) throw new Error('Generation failed');
+
+      if (kind === 'article') {
+        const data = (await response.json()) as GeneratedArticleResponse;
+        if (!data.article?.articleId) throw new Error('Missing generated article');
+        setPrompt('');
+        setStatus(t.contentGenerated);
+        onOpenArticle(data.article.articleId);
+        return;
+      }
+
+      const data = (await response.json()) as GeneratedBoardResponse;
+      const generatedArticles = data.board?.articles ?? [];
+      if (!generatedArticles.length) throw new Error('Missing generated board');
+      const boardId = createBoardId();
+      onOpenBoard(boardId, {
+        version: 1,
+        boardId,
+        name: data.board?.name?.trim() || t.appTitle,
+        savedAt: new Date().toISOString(),
+        language,
+        shapes: buildGeneratedBoardShapes(generatedArticles, data.board?.name?.trim() || t.appTitle, data.board?.agent === 'architecture' ? 'architecture' : agent),
+        viewport: {
+          scale: 1,
+          position: { x: window.innerWidth / 2, y: window.innerHeight / 2 + 20 },
+        },
+      });
+      setPrompt('');
+      setStatus(t.boardGenerated);
+    } catch {
+      setStatus(kind === 'board' ? t.boardGenerateFailed : t.contentGenerateFailed);
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  return (
+    <section className="board-home-section home-generation-box">
+      <div className="home-generation-title">
+        <Sparkles size={18} />
+        <div>
+          <h2>{t.homeComposerTitle}</h2>
+          <p>{t.homeComposerSubtitle}</p>
+        </div>
+      </div>
+      <textarea
+        value={prompt}
+        placeholder={t.homeComposerPlaceholder}
+        disabled={generating}
+        onChange={(event) => setPrompt(event.target.value)}
+        onKeyDown={(event) => {
+          if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+            event.preventDefault();
+            void generate();
+          }
+        }}
+      />
+      <div className="home-generation-controls">
+        <div className="generation-pill-group" aria-label={t.generateTarget}>
+          <button type="button" className={kind === 'article' ? 'active' : ''} disabled={generating} onClick={() => setKind('article')}>
+            <FileText size={15} />
+            {t.generateArticle}
+          </button>
+          <button type="button" className={kind === 'board' ? 'active' : ''} disabled={generating} onClick={() => setKind('board')}>
+            <LayoutGrid size={15} />
+            {t.generateBoard}
+          </button>
+        </div>
+        <div className="generation-pill-group" aria-label={t.aiAgent}>
+          <button type="button" className={agent === 'travel' ? 'active' : ''} disabled={generating} onClick={() => setAgent('travel')}>
+            {t.travelAgent}
+          </button>
+          <button type="button" className={agent === 'architecture' ? 'active' : ''} disabled={generating} onClick={() => setAgent('architecture')}>
+            {t.architectureAgent}
+          </button>
+        </div>
+        <button type="button" className="primary-button" disabled={generating} onClick={() => void generate()}>
+          <Send size={16} />
+          {generating ? t.loading : t.generate}
+        </button>
+      </div>
+      {status ? <p className="board-home-status">{status}</p> : null}
+    </section>
+  );
+}
+
 function SavedBoardList({
   databaseEndpoint,
   t,
@@ -68,7 +274,8 @@ function SavedBoardList({
   onNewBoard,
   onOpenBoard,
   viewMode,
-}: Pick<BoardHomeProps, 'databaseEndpoint' | 't' | 'onImport' | 'onNewBoard' | 'onOpenBoard'> & { viewMode: HomeViewMode }) {
+  viewToggle,
+}: Pick<BoardHomeProps, 'databaseEndpoint' | 't' | 'onImport' | 'onNewBoard' | 'onOpenBoard'> & { viewMode: HomeViewMode; viewToggle: ReactNode }) {
   const { getToken } = useAuth();
   const queryClient = useQueryClient();
   const [status, setStatus] = useState('');
@@ -163,6 +370,7 @@ function SavedBoardList({
       <div className="board-home-section-header">
         <h2>{t.savedBoards}</h2>
         <div className="board-home-actions">
+          {viewToggle}
           <button type="button" className="primary-button" onClick={onNewBoard}>
             <FilePlus2 size={16} />
             {t.newBoard}
@@ -259,7 +467,9 @@ export function BoardHome({
   onOpenArticle,
   onOpenBoard,
 }: BoardHomeProps) {
-  const [viewMode, setViewMode] = useState<HomeViewMode>('cards');
+  const [boardViewMode, setBoardViewMode] = useState<HomeViewMode>('cards');
+  const [articleViewMode, setArticleViewMode] = useState<HomeViewMode>('cards');
+  const [activeSection, setActiveSection] = useState<HomeSection>('generate');
 
   return (
     <main className="board-home">
@@ -272,18 +482,11 @@ export function BoardHome({
           </div>
         </div>
         <div className="board-home-actions">
-          <label className="language-select">
-            <span>{t.language}</span>
-            <select value={language} onChange={(event) => onLanguageChange(event.target.value as Language)}>
-              <option value="zh">中文</option>
-              <option value="en">English</option>
-            </select>
-          </label>
+          <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
           <button type="button" className="ghost-button" onClick={onOpenAssets}>
             <Images size={16} />
             {t.assetLibrary}
           </button>
-          <ViewModeToggle mode={viewMode} t={t} onChange={setViewMode} />
           {authEnabled ? <UserButton /> : null}
         </div>
       </header>
@@ -293,25 +496,48 @@ export function BoardHome({
       {authEnabled ? (
         <>
           <SignedOut>
-            <section className="board-home-section">
-              <p className="board-home-status">{t.authSetupRequired}</p>
-              <div className="board-home-actions left">
-                <SignInButton mode="modal">
-                  <button type="button" className="primary-button">
-                    {t.signIn}
-                  </button>
-                </SignInButton>
-                <SignUpButton mode="modal">
-                  <button type="button" className="ghost-button">
-                    {t.signUp}
-                  </button>
-                </SignUpButton>
-              </div>
-            </section>
+            <AuthPanel t={t} />
           </SignedOut>
           <SignedIn>
-            <SavedBoardList databaseEndpoint={databaseEndpoint} t={t} onNewBoard={onNewBoard} onImport={onImport} onOpenBoard={onOpenBoard} viewMode={viewMode} />
-            <ArticleList databaseEndpoint={databaseEndpoint} t={t} onOpenArticle={onOpenArticle} viewMode={viewMode} />
+            <div className="board-home-layout">
+              <aside className="home-sidebar" aria-label={t.boardLibrary}>
+                <button type="button" className={activeSection === 'generate' ? 'active' : ''} onClick={() => setActiveSection('generate')}>
+                  <Sparkles size={16} />
+                  <span>{t.homeComposerNav}</span>
+                </button>
+                <button type="button" className={activeSection === 'boards' ? 'active' : ''} onClick={() => setActiveSection('boards')}>
+                  <LayoutGrid size={16} />
+                  <span>{t.boards}</span>
+                </button>
+                <button type="button" className={activeSection === 'articles' ? 'active' : ''} onClick={() => setActiveSection('articles')}>
+                  <FileText size={16} />
+                  <span>{t.articles}</span>
+                </button>
+              </aside>
+              <div className="home-content">
+                {activeSection === 'generate' ? (
+                  <HomeGenerationBox databaseEndpoint={databaseEndpoint} language={language} t={t} onOpenArticle={onOpenArticle} onOpenBoard={onOpenBoard} />
+                ) : activeSection === 'boards' ? (
+                  <SavedBoardList
+                    databaseEndpoint={databaseEndpoint}
+                    t={t}
+                    onNewBoard={onNewBoard}
+                    onImport={onImport}
+                    onOpenBoard={onOpenBoard}
+                    viewMode={boardViewMode}
+                    viewToggle={<ViewModeToggle mode={boardViewMode} t={t} onChange={setBoardViewMode} />}
+                  />
+                ) : (
+                  <ArticleList
+                    databaseEndpoint={databaseEndpoint}
+                    t={t}
+                    onOpenArticle={onOpenArticle}
+                    viewMode={articleViewMode}
+                    viewToggle={<ViewModeToggle mode={articleViewMode} t={t} onChange={setArticleViewMode} />}
+                  />
+                )}
+              </div>
+            </div>
           </SignedIn>
         </>
       ) : null}

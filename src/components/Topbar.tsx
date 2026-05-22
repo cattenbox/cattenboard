@@ -1,5 +1,6 @@
-import { ArrowLeft, Download, FilePlus2, FileText, FileUp, Images, Minus, Plus, Share2, Redo2, Undo2 } from 'lucide-react';
+import { ArrowLeft, Download, FilePlus2, FileText, FileUp, Images, Minus, Plus, Share2, Redo2, Sparkles, Undo2 } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { LanguageToggle } from './LanguageToggle';
 import type { Language } from '../types';
 import type { Messages } from '../i18n';
 
@@ -19,6 +20,7 @@ type TopbarProps = {
   onLanguageChange: (language: Language) => void;
   onExport: () => void;
   onImport: () => void;
+  onAIGenerateBoard: () => void;
   onOpenAssets: () => void;
   onOpenArticles: () => void;
   canUndo: boolean;
@@ -44,6 +46,7 @@ export function Topbar({
   onLanguageChange,
   onExport,
   onImport,
+  onAIGenerateBoard,
   onOpenAssets,
   onOpenArticles,
   canUndo,
@@ -98,13 +101,7 @@ export function Topbar({
 
       <div className="topbar-actions">
         <div className="topbar-action-scroll">
-          <label className="language-select">
-            <span>{t.language}</span>
-            <select value={language} onChange={(event) => onLanguageChange(event.target.value as Language)}>
-              <option value="zh">中文</option>
-              <option value="en">English</option>
-            </select>
-          </label>
+          <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
           {authControls}
           <button type="button" className="icon-button action-icon" title={t.newBoard} aria-label={t.newBoard} onClick={onNewBoard}>
             <FilePlus2 size={16} />
@@ -114,6 +111,9 @@ export function Topbar({
           </button>
           <button type="button" className="icon-button action-icon" title={t.import} aria-label={t.import} onClick={onImport}>
             <FileUp size={16} />
+          </button>
+          <button type="button" className="icon-button action-icon" title={t.aiGenerateBoard} aria-label={t.aiGenerateBoard} onClick={onAIGenerateBoard}>
+            <Sparkles size={16} />
           </button>
           <button type="button" className="icon-button action-icon" title={t.assetLibrary} aria-label={t.assetLibrary} onClick={onOpenAssets}>
             <Images size={16} />

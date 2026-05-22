@@ -45,9 +45,14 @@ export function Toolbar({ activeTool, t, onToolChange, onImageInsert, onArticleI
             key={tool.id}
             className={activeTool === tool.id ? 'tool-button active' : 'tool-button'}
             type="button"
+            draggable={tool.id !== 'select' && tool.id !== 'hand'}
             title={label}
             aria-label={label}
             onClick={() => onToolChange(tool.id)}
+            onDragStart={(event) => {
+              event.dataTransfer.effectAllowed = 'copy';
+              event.dataTransfer.setData('application/x-whiteboard-tool', tool.id);
+            }}
           >
             <Icon size={19} />
           </button>
