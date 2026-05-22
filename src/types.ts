@@ -8,6 +8,8 @@ export type Tool =
   | 'text'
   | 'connector';
 
+export type ThemeColor = 'purple' | 'cyan' | 'emerald' | 'rose' | 'amber' | 'slate';
+
 export type Point = {
   x: number;
   y: number;

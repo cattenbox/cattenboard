@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import { App } from './App';
+import { applyThemeColor, getInitialThemeColor } from './components/ThemeToggle';
 import { getInitialLanguage } from './i18n';
 import './styles.css';
 import type { Language } from './types';
@@ -15,6 +16,10 @@ const queryClient = new QueryClient();
 function Root() {
   const [language, setLanguage] = useState<Language>(() => getInitialLanguage());
   const localization = language === 'zh' ? zhCN : enUS;
+
+  useEffect(() => {
+    applyThemeColor(getInitialThemeColor());
+  }, []);
 
   useEffect(() => {
     document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en';

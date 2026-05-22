@@ -3,6 +3,7 @@ import { ArrowLeft, ImagePlus, Plus, RefreshCw, Sparkles, Trash2, Upload, WandSp
 import { useEffect, useRef, useState } from 'react';
 import { AuthPanel } from './AuthPanel';
 import { LanguageToggle } from './LanguageToggle';
+import { ThemeToggle } from './ThemeToggle';
 import type { Messages } from '../i18n';
 import type { AssetItem, Language } from '../types';
 
@@ -387,6 +388,7 @@ export function AssetLibrary({ authEnabled, apiEndpoint, language, t, onBack, on
         </div>
         <div className="board-home-actions">
           <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
+          <ThemeToggle t={t} />
           {authEnabled ? <UserButton /> : null}
         </div>
       </header>

@@ -46,6 +46,7 @@ import type { HomeViewMode } from './BoardHome';
 import { AuthPanel } from './AuthPanel';
 import { ImageInsertModal } from './ImageInsertModal';
 import { LanguageToggle } from './LanguageToggle';
+import { ThemeToggle } from './ThemeToggle';
 import type { JSONContent } from '@tiptap/core';
 import type { Messages } from '../i18n';
 import type { ArticleDocument, ArticleSummary, BoardSummary, Language } from '../types';
@@ -1363,6 +1364,7 @@ export function ArticleLibrary(props: ArticleLibraryProps) {
         </div>
         <div className="board-home-actions">
           <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
+          <ThemeToggle t={t} />
           {authEnabled ? <UserButton /> : null}
         </div>
       </header>

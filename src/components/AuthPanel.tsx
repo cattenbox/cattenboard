@@ -13,7 +13,7 @@ export function AuthPanel({ mode = 'sign-in', routed = false, t }: AuthPanelProp
   const appearance = {
     variables: {
       borderRadius: '10px',
-      colorPrimary: '#7c3aed',
+      colorPrimary: 'var(--theme)',
       colorText: '#0f172a',
       colorTextSecondary: '#64748b',
       fontFamily: 'Inter, ui-sans-serif, system-ui, sans-serif',

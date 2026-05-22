@@ -1,6 +1,7 @@
 import { ArrowLeft, Download, FilePlus2, FileText, FileUp, Images, Minus, Plus, Share2, Redo2, Sparkles, Undo2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { LanguageToggle } from './LanguageToggle';
+import { ThemeToggle } from './ThemeToggle';
 import type { Language } from '../types';
 import type { Messages } from '../i18n';
 
@@ -100,6 +101,7 @@ export function Topbar({
       </div>
 
       <div className="topbar-actions">
+        <ThemeToggle t={t} />
         <div className="topbar-action-scroll">
           <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
           {authControls}

@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { ArticleList } from './ArticleLibrary';
 import { AuthPanel } from './AuthPanel';
 import { LanguageToggle } from './LanguageToggle';
+import { ThemeToggle } from './ThemeToggle';
 import type { Messages } from '../i18n';
 import type { ArticleSummary, BoardShape, BoardSnapshot, BoardSummary, Language } from '../types';
 
@@ -613,6 +614,7 @@ export function BoardHome({
       <main className="board-home">
         <div className="auth-home-actions">
           <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
+          <ThemeToggle t={t} />
         </div>
         <section className="auth-config-panel">
           <p className="board-home-status">{t.authSetupRequired}</p>
@@ -640,6 +642,7 @@ export function BoardHome({
           </div>
           <div className="board-home-actions">
             <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
+            <ThemeToggle t={t} />
             <button type="button" className="ghost-button" onClick={onOpenAssets}>
               <Images size={16} />
               {t.assetLibrary}
