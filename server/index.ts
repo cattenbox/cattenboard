@@ -1,10 +1,9 @@
 import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
 import { verifyToken } from '@clerk/backend';
-import { serve } from '@hono/node-server';
-import { serveStatic } from '@hono/node-server/serve-static';
 import { and, desc, eq } from 'drizzle-orm';
 import { Hono } from 'hono';
+import { serveStatic } from 'hono/bun';
 import { cors } from 'hono/cors';
 import { db } from './db/client';
 import { articles, assets, boards } from './db/schema';
@@ -1280,12 +1279,10 @@ app.use('/assets/*', serveStatic({ root: './dist' }));
 app.use('/favicon.ico', serveStatic({ root: './dist' }));
 app.get('*', serveStatic({ path: './dist/index.html' }));
 
-serve(
-  {
-    fetch: app.fetch,
-    port,
-  },
-  (info) => {
-    console.log(`Whiteboard API listening on http://localhost:${info.port}`);
-  },
-);
+Bun.serve({
+  fetch: app.fetch,
+  hostname: '0.0.0.0',
+  port,
+});
+
+console.log(`Whiteboard API listening on http://localhost:${port}`);

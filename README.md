@@ -25,7 +25,7 @@ An open-source infinite canvas and long-form writing workspace. It combines a vi
 - Frontend: React 19, Vite, React Router, TanStack Query
 - Canvas: Konva + React Konva
 - Editor: TipTap
-- API: Hono on Node.js
+- API: Hono on Bun
 - Auth: Clerk
 - Database: PostgreSQL + Drizzle ORM
 - AI: OpenRouter
@@ -33,8 +33,7 @@ An open-source infinite canvas and long-form writing workspace. It combines a vi
 
 ## Requirements
 
-- Node.js 22 or newer
-- npm
+- Bun 1.2 or newer
 - Docker, for the local PostgreSQL database or production deployment
 - Clerk application
 - OpenRouter API key, for AI features
@@ -44,7 +43,7 @@ An open-source infinite canvas and long-form writing workspace. It combines a vi
 1. Install dependencies:
 
 ```bash
-npm install
+bun install
 ```
 
 2. Create an environment file:
@@ -64,14 +63,14 @@ docker compose up -d postgres
 5. Run database migrations:
 
 ```bash
-npm run db:migrate
+bun run db:migrate
 ```
 
 6. Start the API and frontend in separate terminals:
 
 ```bash
-npm run server
-npm run dev
+bun run server
+bun run dev
 ```
 
 The frontend runs at `http://localhost:5173`.
@@ -100,13 +99,13 @@ Do not commit `.env`. Use `.env.example` as the public template.
 ## Scripts
 
 ```bash
-npm run dev          # Start Vite dev server
-npm run server       # Start Hono API
-npm run build        # Type-check and build frontend
-npm run start        # Start production Hono server
-npm run db:generate  # Generate Drizzle migrations
-npm run db:migrate   # Apply Drizzle migrations
-npm run db:studio    # Open Drizzle Studio
+bun run dev          # Start Vite dev server
+bun run server       # Start Hono API
+bun run build        # Type-check and build frontend
+bun run start        # Start production Hono server
+bun run db:generate  # Generate Drizzle migrations
+bun run db:migrate   # Apply Drizzle migrations
+bun run db:studio    # Open Drizzle Studio
 ```
 
 ## API

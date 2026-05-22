@@ -5,4 +5,5 @@ dist
 .env.*
 *.tsbuildinfo
 npm-debug.log*
+bun.lockb
 pet-runs

@@ -3,21 +3,21 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "packageManager": "bun@1.2.4",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
-    "server": "tsx server/index.ts",
+    "server": "bun server/index.ts",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "tsx server/db/migrate.ts",
+    "db:migrate": "bun server/db/migrate.ts",
     "db:studio": "drizzle-kit studio",
     "build": "tsc -b && vite build",
     "preview": "vite preview --host 0.0.0.0",
-    "start": "tsx server/index.ts"
+    "start": "bun server/index.ts"
   },
   "dependencies": {
     "@clerk/backend": "^3.4.11",
     "@clerk/clerk-react": "^5.61.6",
     "@clerk/localizations": "^4.6.7",
-    "@hono/node-server": "^2.0.3",
     "@tanstack/react-query": "^5.100.11",
     "@tiptap/extension-color": "^3.23.5",
     "@tiptap/extension-font-family": "^3.23.5",
