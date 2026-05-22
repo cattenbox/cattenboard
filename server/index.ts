@@ -60,6 +60,14 @@ type GeneratedBoardContent = {
 
 type BoardGenerationAgent = 'travel' | 'architecture';
 
+type ArticleContentNode = {
+  type: string;
+  text?: string;
+  attrs?: Record<string, unknown>;
+  marks?: Array<{ type: string; attrs?: Record<string, unknown> }>;
+  content?: ArticleContentNode[];
+};
+
 function isBoardSnapshot(value: unknown): value is BoardSnapshot {
   if (!value || typeof value !== 'object') return false;
 
@@ -188,6 +196,73 @@ function makeExcerpt(text: string) {
   return text.replace(/\s+/g, ' ').trim().slice(0, 180);
 }
 
+function applyInlineMark(nodes: ArticleContentNode[], mark: NonNullable<ArticleContentNode['marks']>[number]) {
+  return nodes.map((node) => {
+    if (node.type !== 'text') return node;
+    return {
+      ...node,
+      marks: [...(node.marks ?? []), mark],
+    };
+  });
+}
+
+function parseInlineMarkdown(value: string): ArticleContentNode[] {
+  const nodes: ArticleContentNode[] = [];
+  let index = 0;
+
+  const pushText = (text: string, marks?: ArticleContentNode['marks']) => {
+    if (!text) return;
+    nodes.push(marks?.length ? { type: 'text', text, marks } : { type: 'text', text });
+  };
+
+  const findNext = (source: string) => {
+    const patterns = [
+      { type: 'link', regex: /\[([^\]]+)\]\((https?:\/\/[^)\s]+|mailto:[^)\s]+|#[^)\s]+|\/[^)\s]+)\)/ },
+      { type: 'code', regex: /`([^`]+)`/ },
+      { type: 'bold', regex: /\*\*([^*]+)\*\*/ },
+      { type: 'bold', regex: /__([^_]+)__/ },
+      { type: 'italic', regex: /(?<!\*)\*([^*\s][^*]*?)\*(?!\*)/ },
+      { type: 'italic', regex: /(?<!_)_([^_\s][^_]*?)_(?!_)/ },
+    ] as const;
+
+    return patterns
+      .map((pattern) => {
+        const match = pattern.regex.exec(source);
+        return match ? { ...pattern, match, at: match.index } : null;
+      })
+      .filter((match): match is NonNullable<typeof match> => Boolean(match))
+      .sort((a, b) => a.at - b.at || b.match[0].length - a.match[0].length)[0];
+  };
+
+  while (index < value.length) {
+    const next = findNext(value.slice(index));
+    if (!next) {
+      pushText(value.slice(index));
+      break;
+    }
+
+    pushText(value.slice(index, index + next.at));
+    const content = next.match[1];
+
+    if (next.type === 'link') {
+      nodes.push(
+        ...applyInlineMark(parseInlineMarkdown(content), {
+          type: 'link',
+          attrs: { href: next.match[2] },
+        }),
+      );
+    } else if (next.type === 'code') {
+      pushText(content, [{ type: 'code' }]);
+    } else {
+      nodes.push(...applyInlineMark(parseInlineMarkdown(content), { type: next.type }));
+    }
+
+    index += next.at + next.match[0].length;
+  }
+
+  return nodes;
+}
+
 function textToArticleContent(text: string) {
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   const content = lines
@@ -199,7 +274,7 @@ function textToArticleContent(text: string) {
         return {
           type: 'heading',
           attrs: { level: heading[1].length },
-          content: [{ type: 'text', text: heading[2] }],
+          content: parseInlineMarkdown(heading[2]),
         };
       }
 
@@ -210,7 +285,7 @@ function textToArticleContent(text: string) {
           content: [
             {
               type: 'listItem',
-              content: [{ type: 'paragraph', content: [{ type: 'text', text: bullet[1] }] }],
+              content: [{ type: 'paragraph', content: parseInlineMarkdown(bullet[1]) }],
             },
           ],
         };
@@ -218,7 +293,7 @@ function textToArticleContent(text: string) {
 
       return {
         type: 'paragraph',
-        content: [{ type: 'text', text: line.replace(/^>\s*/, '') }],
+        content: parseInlineMarkdown(line.replace(/^>\s*/, '')),
       };
     });
 
@@ -237,6 +312,22 @@ function articleContentToHtml(text: string) {
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#039;');
 
+  const renderInline = (value: string) =>
+    parseInlineMarkdown(value)
+      .map((node) => {
+        let html = escapeHtml(node.text ?? '');
+        for (const mark of node.marks ?? []) {
+          if (mark.type === 'bold') html = `<strong>${html}</strong>`;
+          if (mark.type === 'italic') html = `<em>${html}</em>`;
+          if (mark.type === 'code') html = `<code>${html}</code>`;
+          if (mark.type === 'link' && typeof mark.attrs?.href === 'string') {
+            html = `<a href="${escapeHtml(mark.attrs.href)}">${html}</a>`;
+          }
+        }
+        return html;
+      })
+      .join('');
+
   return text
     .replace(/\r\n/g, '\n')
     .split('\n')
@@ -245,9 +336,9 @@ function articleContentToHtml(text: string) {
     .map((line) => {
       const heading = line.match(/^(#{1,3})\s+(.+)$/);
       if (heading) {
-        return `<h${heading[1].length}>${escapeHtml(heading[2])}</h${heading[1].length}>`;
+        return `<h${heading[1].length}>${renderInline(heading[2])}</h${heading[1].length}>`;
       }
-      return `<p>${escapeHtml(line.replace(/^[-*]\s+/, '').replace(/^>\s*/, ''))}</p>`;
+      return `<p>${renderInline(line.replace(/^[-*]\s+/, '').replace(/^>\s*/, ''))}</p>`;
     })
     .join('');
 }

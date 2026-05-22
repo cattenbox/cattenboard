@@ -253,11 +253,17 @@ button {
   gap: 16px;
 }
 
+.home-generation-page {
+  display: grid;
+  gap: 16px;
+  width: min(100%, 920px);
+  margin: 0 auto;
+}
+
 .home-generation-box {
   display: grid;
   gap: 12px;
-  max-width: 920px;
-  margin: 0 auto;
+  width: 100%;
 }
 
 .home-generation-title {
@@ -310,6 +316,10 @@ button {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.generation-results-section {
+  width: 100%;
 }
 
 .generation-pill-group {

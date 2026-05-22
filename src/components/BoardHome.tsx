@@ -26,6 +26,25 @@ type GeneratedArticleResponse = {
   article?: Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>;
 };
 
+type GenerationResult =
+  | {
+      id: string;
+      kind: 'article';
+      title: string;
+      excerpt: string;
+      articleId: string;
+      createdAt: string;
+    }
+  | {
+      id: string;
+      kind: 'board';
+      title: string;
+      excerpt: string;
+      boardId: string;
+      snapshot: BoardSnapshot;
+      createdAt: string;
+    };
+
 type BoardHomeProps = {
   authEnabled: boolean;
   databaseEndpoint?: string;
@@ -147,11 +166,13 @@ function HomeGenerationBox({
   onOpenBoard,
 }: Pick<BoardHomeProps, 'databaseEndpoint' | 'language' | 't' | 'onOpenArticle' | 'onOpenBoard'>) {
   const { getToken } = useAuth();
+  const queryClient = useQueryClient();
   const [prompt, setPrompt] = useState('');
   const [kind, setKind] = useState<GenerationKind>('board');
   const [agent, setAgent] = useState<GenerationAgent>('travel');
   const [status, setStatus] = useState('');
   const [generating, setGenerating] = useState(false);
+  const [results, setResults] = useState<GenerationResult[]>([]);
 
   const generate = async () => {
     const endpoint = databaseEndpoint?.replace(/\/$/, '');
@@ -186,9 +207,21 @@ function HomeGenerationBox({
       if (kind === 'article') {
         const data = (await response.json()) as GeneratedArticleResponse;
         if (!data.article?.articleId) throw new Error('Missing generated article');
+        const article = data.article;
+        setResults((current) => [
+          {
+            id: `article-${article.articleId}`,
+            kind: 'article',
+            title: article.title || t.untitledArticle,
+            excerpt: article.excerpt || t.emptyArticle,
+            articleId: article.articleId,
+            createdAt: new Date().toISOString(),
+          },
+          ...current,
+        ]);
+        void queryClient.invalidateQueries({ queryKey: ['articles'] });
         setPrompt('');
         setStatus(t.contentGenerated);
-        onOpenArticle(data.article.articleId);
         return;
       }
 
@@ -196,18 +229,32 @@ function HomeGenerationBox({
       const generatedArticles = data.board?.articles ?? [];
       if (!generatedArticles.length) throw new Error('Missing generated board');
       const boardId = createBoardId();
-      onOpenBoard(boardId, {
+      const boardName = data.board?.name?.trim() || t.appTitle;
+      const snapshot: BoardSnapshot = {
         version: 1,
         boardId,
-        name: data.board?.name?.trim() || t.appTitle,
+        name: boardName,
         savedAt: new Date().toISOString(),
         language,
-        shapes: buildGeneratedBoardShapes(generatedArticles, data.board?.name?.trim() || t.appTitle, data.board?.agent === 'architecture' ? 'architecture' : agent),
+        shapes: buildGeneratedBoardShapes(generatedArticles, boardName, data.board?.agent === 'architecture' ? 'architecture' : agent),
         viewport: {
           scale: 1,
           position: { x: window.innerWidth / 2, y: window.innerHeight / 2 + 20 },
         },
-      });
+      };
+      setResults((current) => [
+        {
+          id: `board-${boardId}`,
+          kind: 'board',
+          title: boardName,
+          excerpt: `${generatedArticles.length} ${t.articles}`,
+          boardId,
+          snapshot,
+          createdAt: new Date().toISOString(),
+        },
+        ...current,
+      ]);
+      void queryClient.invalidateQueries({ queryKey: ['articles'] });
       setPrompt('');
       setStatus(t.boardGenerated);
     } catch {
@@ -218,52 +265,142 @@ function HomeGenerationBox({
   };
 
   return (
-    <section className="board-home-section home-generation-box">
-      <div className="home-generation-title">
-        <Sparkles size={18} />
-        <div>
-          <h2>{t.homeComposerTitle}</h2>
-          <p>{t.homeComposerSubtitle}</p>
+    <div className="home-generation-page">
+      <section className="board-home-section home-generation-box">
+        <div className="home-generation-title">
+          <Sparkles size={18} />
+          <div>
+            <h2>{t.homeComposerTitle}</h2>
+            <p>{t.homeComposerSubtitle}</p>
+          </div>
         </div>
-      </div>
-      <textarea
-        value={prompt}
-        placeholder={t.homeComposerPlaceholder}
-        disabled={generating}
-        onChange={(event) => setPrompt(event.target.value)}
-        onKeyDown={(event) => {
-          if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-            event.preventDefault();
-            void generate();
-          }
-        }}
-      />
-      <div className="home-generation-controls">
-        <div className="generation-pill-group" aria-label={t.generateTarget}>
-          <button type="button" className={kind === 'article' ? 'active' : ''} disabled={generating} onClick={() => setKind('article')}>
-            <FileText size={15} />
-            {t.generateArticle}
-          </button>
-          <button type="button" className={kind === 'board' ? 'active' : ''} disabled={generating} onClick={() => setKind('board')}>
-            <LayoutGrid size={15} />
-            {t.generateBoard}
+        <textarea
+          value={prompt}
+          placeholder={t.homeComposerPlaceholder}
+          disabled={generating}
+          onChange={(event) => setPrompt(event.target.value)}
+          onKeyDown={(event) => {
+            if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+              event.preventDefault();
+              void generate();
+            }
+          }}
+        />
+        <div className="home-generation-controls">
+          <div className="generation-pill-group" aria-label={t.generateTarget}>
+            <button type="button" className={kind === 'article' ? 'active' : ''} disabled={generating} onClick={() => setKind('article')}>
+              <FileText size={15} />
+              {t.generateArticle}
+            </button>
+            <button type="button" className={kind === 'board' ? 'active' : ''} disabled={generating} onClick={() => setKind('board')}>
+              <LayoutGrid size={15} />
+              {t.generateBoard}
+            </button>
+          </div>
+          <div className="generation-pill-group" aria-label={t.aiAgent}>
+            <button type="button" className={agent === 'travel' ? 'active' : ''} disabled={generating} onClick={() => setAgent('travel')}>
+              {t.travelAgent}
+            </button>
+            <button type="button" className={agent === 'architecture' ? 'active' : ''} disabled={generating} onClick={() => setAgent('architecture')}>
+              {t.architectureAgent}
+            </button>
+          </div>
+          <button type="button" className="primary-button" disabled={generating} onClick={() => void generate()}>
+            <Send size={16} />
+            {generating ? t.loading : t.generate}
           </button>
         </div>
-        <div className="generation-pill-group" aria-label={t.aiAgent}>
-          <button type="button" className={agent === 'travel' ? 'active' : ''} disabled={generating} onClick={() => setAgent('travel')}>
-            {t.travelAgent}
-          </button>
-          <button type="button" className={agent === 'architecture' ? 'active' : ''} disabled={generating} onClick={() => setAgent('architecture')}>
-            {t.architectureAgent}
-          </button>
+        {status ? <p className="board-home-status">{status}</p> : null}
+      </section>
+
+      <section className="board-home-section generation-results-section">
+        <div className="board-home-section-header">
+          <h2>{t.generatedResults}</h2>
         </div>
-        <button type="button" className="primary-button" disabled={generating} onClick={() => void generate()}>
-          <Send size={16} />
-          {generating ? t.loading : t.generate}
-        </button>
-      </div>
-      {status ? <p className="board-home-status">{status}</p> : null}
-    </section>
+        <div className="board-list article-list cards generated-results-list">
+          {generating ? <BoardCardSkeleton viewMode="cards" /> : null}
+          {!generating && results.length === 0 ? <div className="empty-state">{t.noGeneratedResults}</div> : null}
+          {results.map((result) =>
+            result.kind === 'board' ? (
+              <article
+                key={result.id}
+                className="board-card"
+                role="button"
+                tabIndex={0}
+                onClick={() => onOpenBoard(result.boardId, result.snapshot)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    onOpenBoard(result.boardId, result.snapshot);
+                  }
+                }}
+              >
+                <div className="board-card-preview" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                </div>
+                <div>
+                  <h3>{result.title}</h3>
+                  <p>{result.excerpt}</p>
+                </div>
+                <div className="card-actions single">
+                  <button
+                    type="button"
+                    className="primary-button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onOpenBoard(result.boardId, result.snapshot);
+                    }}
+                  >
+                    <FolderOpen size={16} />
+                    {t.openBoard}
+                  </button>
+                </div>
+              </article>
+            ) : (
+              <article
+                key={result.id}
+                className="article-card"
+                role="button"
+                tabIndex={0}
+                onClick={() => onOpenArticle(result.articleId)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    onOpenArticle(result.articleId);
+                  }
+                }}
+              >
+                <div className="article-card-preview" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                  <span />
+                </div>
+                <div className="article-card-content">
+                  <strong>{result.title}</strong>
+                  <span>{result.excerpt}</span>
+                </div>
+                <div className="card-actions single">
+                  <button
+                    type="button"
+                    className="primary-button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onOpenArticle(result.articleId);
+                    }}
+                  >
+                    <FolderOpen size={16} />
+                    {t.openArticle}
+                  </button>
+                </div>
+              </article>
+            ),
+          )}
+        </div>
+      </section>
+    </div>
   );
 }
 
