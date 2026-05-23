@@ -21,6 +21,14 @@ type CanvasBoardProps = {
 const GRID_SIZE = 40;
 const MIN_SCALE = 0.2;
 const MAX_SCALE = 3;
+const ARTICLE_CARD_PADDING = 14;
+const ARTICLE_ICON_SIZE = 34;
+const ARTICLE_TITLE_X = 58;
+const ARTICLE_TITLE_FONT_SIZE = 16;
+const ARTICLE_TITLE_LINE_HEIGHT = 1.15;
+const ARTICLE_TITLE_GAP = 6;
+const ARTICLE_EXCERPT_FONT_SIZE = 12;
+const ARTICLE_FOOTER_OFFSET = 26;
 
 type MarkdownBlock = {
   text: string;
@@ -205,6 +213,20 @@ function estimateBlockHeight(block: MarkdownBlock, width: number) {
   const availableWidth = Math.max(40, width - block.indent);
   const estimatedLines = Math.max(1, Math.ceil((block.text.length * averageCharWidth) / availableWidth));
   return estimatedLines * block.fontSize * block.lineHeight + 4;
+}
+
+function estimateCanvasTextLines(text: string, width: number, fontSize: number) {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (!normalized) return 1;
+
+  const weightedLength = Array.from(normalized).reduce((sum, char) => {
+    if (/\s/.test(char)) return sum + 0.35;
+    if (/[\u2E80-\u9FFF\uF900-\uFAFF]/.test(char)) return sum + 1;
+    if (/[A-Z0-9]/.test(char)) return sum + 0.66;
+    return sum + 0.56;
+  }, 0);
+
+  return Math.max(1, Math.ceil((weightedLength * fontSize) / Math.max(1, width)));
 }
 
 function MarkdownText({
@@ -799,14 +821,54 @@ export function CanvasBoard({
     }
 
     if (shape.type === 'article') {
+      const articleWidth = Math.abs(shape.width);
+      const articleHeight = Math.abs(shape.height);
+      const articleContentWidth = Math.max(56, articleWidth - ARTICLE_TITLE_X - 18);
+      const titleLineLimit = Math.max(
+        1,
+        Math.min(3, Math.floor((articleHeight - 78) / (ARTICLE_TITLE_FONT_SIZE * ARTICLE_TITLE_LINE_HEIGHT))),
+      );
+      const titleLines = Math.min(titleLineLimit, estimateCanvasTextLines(shape.title, articleContentWidth, ARTICLE_TITLE_FONT_SIZE));
+      const titleHeight = Math.ceil(titleLines * ARTICLE_TITLE_FONT_SIZE * ARTICLE_TITLE_LINE_HEIGHT);
+      const excerptY = ARTICLE_CARD_PADDING + titleHeight + ARTICLE_TITLE_GAP;
+      const footerY = Math.max(ARTICLE_CARD_PADDING + titleHeight + 8, articleHeight - ARTICLE_FOOTER_OFFSET);
+      const excerptHeight = Math.max(0, footerY - excerptY - 8);
+
       return (
         <Group key={shape.id} {...common} x={shape.x} y={shape.y} onDblClick={() => onArticleOpen?.(shape.articleId)} onDblTap={() => onArticleOpen?.(shape.articleId)}>
-          <Rect width={shape.width} height={shape.height} fill="#ffffff" stroke="#c4b5fd" strokeWidth={2} cornerRadius={10} shadowColor="#94a3b8" shadowBlur={14} shadowOpacity={0.16} />
-          <Rect x={14} y={14} width={34} height={34} fill="#f5f3ff" stroke="#ddd6fe" strokeWidth={1} cornerRadius={8} />
+          <Rect width={articleWidth} height={articleHeight} fill="#ffffff" stroke="#c4b5fd" strokeWidth={2} cornerRadius={10} shadowColor="#94a3b8" shadowBlur={14} shadowOpacity={0.16} />
+          <Rect x={ARTICLE_CARD_PADDING} y={ARTICLE_CARD_PADDING} width={ARTICLE_ICON_SIZE} height={ARTICLE_ICON_SIZE} fill="#f5f3ff" stroke="#ddd6fe" strokeWidth={1} cornerRadius={8} />
           <Text x={24} y={20} text="T" fontSize={20} fontStyle="bold" fill="#7c3aed" fontFamily="Inter, ui-sans-serif, system-ui" />
-          <Text x={58} y={14} width={shape.width - 76} text={shape.title} fontSize={16} fontStyle="bold" fill="#171717" fontFamily="Inter, ui-sans-serif, system-ui" ellipsis />
-          <Text x={58} y={39} width={shape.width - 76} height={42} text={shape.excerpt || t.emptyArticle} fontSize={12} fill="#6b7280" fontFamily="Inter, ui-sans-serif, system-ui" wrap="word" ellipsis />
-          <Text x={14} y={shape.height - 26} text={t.doubleClickOpenArticle} fontSize={11} fill="#7c3aed" fontFamily="Inter, ui-sans-serif, system-ui" />
+          <Text
+            x={ARTICLE_TITLE_X}
+            y={ARTICLE_CARD_PADDING}
+            width={articleContentWidth}
+            height={titleHeight}
+            text={shape.title}
+            fontSize={ARTICLE_TITLE_FONT_SIZE}
+            fontStyle="bold"
+            lineHeight={ARTICLE_TITLE_LINE_HEIGHT}
+            fill="#171717"
+            fontFamily="Inter, ui-sans-serif, system-ui"
+            wrap="word"
+            ellipsis
+          />
+          {excerptHeight >= ARTICLE_EXCERPT_FONT_SIZE ? (
+            <Text
+              x={ARTICLE_TITLE_X}
+              y={excerptY}
+              width={articleContentWidth}
+              height={excerptHeight}
+              text={shape.excerpt || t.emptyArticle}
+              fontSize={ARTICLE_EXCERPT_FONT_SIZE}
+              lineHeight={1.18}
+              fill="#6b7280"
+              fontFamily="Inter, ui-sans-serif, system-ui"
+              wrap="word"
+              ellipsis
+            />
+          ) : null}
+          <Text x={ARTICLE_CARD_PADDING} y={footerY} text={t.doubleClickOpenArticle} fontSize={11} fill="#7c3aed" fontFamily="Inter, ui-sans-serif, system-ui" />
         </Group>
       );
     }

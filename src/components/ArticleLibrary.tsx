@@ -350,6 +350,28 @@ function ArticleCardSkeleton({ viewMode }: { viewMode: HomeViewMode }) {
   );
 }
 
+function ArticleEditorSkeleton() {
+  return (
+    <div className="article-document-skeleton" aria-hidden="true">
+      <span className="article-skeleton-title" />
+      <div className="article-skeleton-block">
+        <span className="article-skeleton-line wide" />
+        <span className="article-skeleton-line" />
+        <span className="article-skeleton-line short" />
+      </div>
+      <div className="article-skeleton-block compact">
+        <span className="article-skeleton-line medium" />
+        <span className="article-skeleton-line wide" />
+        <span className="article-skeleton-line" />
+      </div>
+      <div className="article-skeleton-block">
+        <span className="article-skeleton-line short" />
+        <span className="article-skeleton-line wide" />
+      </div>
+    </div>
+  );
+}
+
 function extractEmbeddedBoardIds(content: JSONContent) {
   const boardIds = new Set<string>();
 
@@ -450,7 +472,8 @@ export function ArticleEditor({
   const [articleProjectId, setArticleProjectId] = useState('default');
   const [title, setTitle] = useState<string>(t.untitledArticle);
   const [boards, setBoards] = useState<BoardSummary[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [articleLoading, setArticleLoading] = useState(Boolean(articleId));
+  const [saving, setSaving] = useState(false);
   const [optimizing, setOptimizing] = useState(false);
   const [generatingContent, setGeneratingContent] = useState(false);
   const [aiPromptOpen, setAiPromptOpen] = useState(false);
@@ -801,9 +824,12 @@ export function ArticleEditor({
   };
 
   const loadArticle = async (nextArticleId: string) => {
-    if (!endpoint || !editor) return;
+    if (!endpoint || !editor) {
+      setArticleLoading(false);
+      return;
+    }
 
-    setLoading(true);
+    setArticleLoading(true);
     try {
       const token = await getToken();
       const response = await fetch(`${endpoint}/articles/${encodeURIComponent(nextArticleId)}`, {
@@ -828,9 +854,12 @@ export function ArticleEditor({
       setTitle(data.article.title);
       editor.commands.setContent(data.article.content as JSONContent);
     } catch {
+      setCurrentArticleId(nextArticleId);
+      setTitle(t.untitledArticle);
+      editor.commands.setContent(emptyContent);
       onNotify?.(t.articleLoadFailed);
     } finally {
-      setLoading(false);
+      setArticleLoading(false);
     }
   };
 
@@ -840,7 +869,7 @@ export function ArticleEditor({
       return;
     }
 
-    setLoading(true);
+    setSaving(true);
     try {
       const token = await getToken();
       const content = editor.getJSON();
@@ -868,7 +897,7 @@ export function ArticleEditor({
     } catch {
       onNotify?.(t.articleSaveFailed);
     } finally {
-      setLoading(false);
+      setSaving(false);
     }
   };
 
@@ -923,41 +952,49 @@ export function ArticleEditor({
     if (articleId && editor) {
       void loadArticle(articleId);
     } else if (editor) {
+      setArticleLoading(false);
       setCurrentArticleId(createArticleId());
       setTitle(t.untitledArticle);
       editor.commands.setContent(emptyContent);
     }
   }, [articleId, editor]);
 
-  const toolbarDisabled = !editor || loading || optimizing || generatingContent;
+  const toolbarDisabled = !editor || articleLoading || saving || optimizing || generatingContent;
 
   return (
     <section className="article-workspace">
       <div className="article-page-chrome">
         <div className="article-page-actions">
-          <button type="button" className="primary-button" disabled={loading} onClick={saveArticle}>
+          <button type="button" className="primary-button" disabled={articleLoading || saving} onClick={saveArticle}>
             <Save size={16} />
-            {loading ? t.loading : t.save}
+            {articleLoading || saving ? t.loading : t.save}
           </button>
         </div>
       </div>
 
-      <div className="article-page">
-        <input
-          ref={titleInputRef}
-          className="article-page-title"
-          value={title}
-          aria-label={t.articleTitle}
-          placeholder={t.untitledArticle}
-          onChange={(event) => setTitle(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'ArrowDown') {
-              event.preventDefault();
-              editor?.commands.focus('start');
-            }
-          }}
-        />
-        {editor ? (
+      <div className="article-page" aria-busy={articleLoading}>
+        {articleLoading ? (
+          <ArticleEditorSkeleton />
+        ) : (
+          <>
+            <input
+              ref={titleInputRef}
+              className="article-page-title"
+              value={title}
+              aria-label={t.articleTitle}
+              placeholder={t.untitledArticle}
+              onChange={(event) => setTitle(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'ArrowDown') {
+                  event.preventDefault();
+                  editor?.commands.focus('start');
+                }
+              }}
+            />
+            {editor ? <EditorContent editor={editor} /> : null}
+          </>
+        )}
+        {editor && !articleLoading ? (
           <BubbleMenu editor={editor} options={{ placement: 'top', offset: 8 }} className="article-bubble-menu">
             <select value={editor.isActive('heading', { level: 1 }) ? 'h1' : editor.isActive('heading', { level: 2 }) ? 'h2' : editor.isActive('heading', { level: 3 }) ? 'h3' : 'paragraph'} disabled={toolbarDisabled} onChange={(event) => {
               const value = event.target.value;
@@ -1102,8 +1139,7 @@ export function ArticleEditor({
             </button>
           </BubbleMenu>
         ) : null}
-        <EditorContent editor={editor} />
-        {aiPromptOpen ? (
+        {aiPromptOpen && !articleLoading ? (
           <div className="article-ai-command" role="dialog" aria-label={t.commandAiWrite}>
             <div>
               <Sparkles size={16} />
@@ -1132,7 +1168,7 @@ export function ArticleEditor({
             </div>
           </div>
         ) : null}
-        {boardPickerOpen ? (
+        {boardPickerOpen && !articleLoading ? (
           <div className="article-board-picker floating">
             {availableBoards.length === 0 ? <div className="empty-state compact">{t.noAvailableBoards}</div> : null}
             {availableBoards.map((board) => (
@@ -1146,7 +1182,7 @@ export function ArticleEditor({
             ))}
           </div>
         ) : null}
-        {slashMenu.open ? (
+        {slashMenu.open && !articleLoading ? (
           <div className="slash-command-menu" style={{ left: slashMenu.x, top: slashMenu.y }}>
             <div className="slash-command-menu-title">{t.slashCommands}</div>
             {(visibleSlashCommands.length ? visibleSlashCommands : slashCommands).map((command) => {
@@ -1163,7 +1199,7 @@ export function ArticleEditor({
             })}
           </div>
         ) : null}
-        {imageInsertOpen ? (
+        {imageInsertOpen && !articleLoading ? (
           <ImageInsertModal
             authEnabled={authEnabled}
             apiEndpoint={apiEndpoint}

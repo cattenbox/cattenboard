@@ -32,6 +32,9 @@ const initialStyle: BoardStyle = {
   verticalAlign: 'top',
 };
 
+const ARTICLE_REFERENCE_WIDTH = 282;
+const ARTICLE_REFERENCE_HEIGHT = 150;
+
 type AppProps = {
   authEnabled: boolean;
   language: Language;
@@ -518,8 +521,8 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   };
 
   const insertArticleReference = (article: ArticleSummary) => {
-    const width = 270;
-    const height = 126;
+    const width = ARTICLE_REFERENCE_WIDTH;
+    const height = ARTICLE_REFERENCE_HEIGHT;
     const center = {
       x: (window.innerWidth / 2 - position.x) / scale,
       y: (window.innerHeight / 2 - position.y) / scale,
@@ -545,8 +548,8 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   };
 
   const buildGeneratedBoardShapes = (articles: Array<Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>>, name: string, agent: BoardGenerationAgent): BoardShape[] => {
-    const cardWidth = 282;
-    const cardHeight = 132;
+    const cardWidth = ARTICLE_REFERENCE_WIDTH;
+    const cardHeight = ARTICLE_REFERENCE_HEIGHT;
     const gapX = agent === 'travel' ? 92 : 72;
     const gapY = agent === 'travel' ? 78 : 68;
     const columns = agent === 'travel' ? Math.min(4, Math.max(1, articles.length)) : Math.min(3, Math.max(1, articles.length));

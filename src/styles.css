@@ -1436,6 +1436,64 @@ button {
   color: #cbd5e1;
 }
 
+.article-document-skeleton {
+  min-height: calc(100vh - 330px);
+  padding-top: 2px;
+}
+
+.article-skeleton-title,
+.article-skeleton-line {
+  display: block;
+  position: relative;
+  overflow: hidden;
+  background: #e2e8f0;
+}
+
+.article-skeleton-title {
+  width: min(52%, 360px);
+  height: 46px;
+  margin: 0 0 34px;
+  border-radius: 8px;
+}
+
+.article-skeleton-block {
+  display: grid;
+  gap: 12px;
+  margin: 0 0 34px;
+}
+
+.article-skeleton-block.compact {
+  margin-bottom: 28px;
+}
+
+.article-skeleton-line {
+  width: 74%;
+  height: 16px;
+  border-radius: 999px;
+}
+
+.article-skeleton-line.wide {
+  width: 92%;
+}
+
+.article-skeleton-line.medium {
+  width: 64%;
+}
+
+.article-skeleton-line.short {
+  width: 42%;
+}
+
+.article-skeleton-title::after,
+.article-skeleton-line::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.58), transparent);
+  animation: skeleton-shimmer 1.35s ease-in-out infinite;
+  transform: translateX(-100%);
+}
+
 .article-property-row {
   display: flex;
   align-items: center;
