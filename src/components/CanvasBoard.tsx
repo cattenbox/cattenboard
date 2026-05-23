@@ -1,6 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Arrow, Circle, Ellipse, Group, Image as KonvaImage, Layer, Line, Rect, Stage, Text, Transformer } from 'react-konva';
 import type Konva from 'konva';
+import {
+  ARTICLE_REFERENCE_EXCERPT_FONT_SIZE,
+  ARTICLE_REFERENCE_ICON_SIZE,
+  ARTICLE_REFERENCE_PADDING,
+  ARTICLE_REFERENCE_TITLE_FONT_SIZE,
+  ARTICLE_REFERENCE_TITLE_LINE_HEIGHT,
+  ARTICLE_REFERENCE_TITLE_X,
+  getArticleReferenceLayout,
+} from '../articleLayout';
 import type { Messages } from '../i18n';
 import type { BoardShape, BoardStyle, Point, TextHorizontalAlign, TextVerticalAlign, Tool } from '../types';
 
@@ -21,14 +30,6 @@ type CanvasBoardProps = {
 const GRID_SIZE = 40;
 const MIN_SCALE = 0.2;
 const MAX_SCALE = 3;
-const ARTICLE_CARD_PADDING = 14;
-const ARTICLE_ICON_SIZE = 34;
-const ARTICLE_TITLE_X = 58;
-const ARTICLE_TITLE_FONT_SIZE = 16;
-const ARTICLE_TITLE_LINE_HEIGHT = 1.15;
-const ARTICLE_TITLE_GAP = 6;
-const ARTICLE_EXCERPT_FONT_SIZE = 12;
-const ARTICLE_FOOTER_OFFSET = 26;
 
 type MarkdownBlock = {
   text: string;
@@ -60,6 +61,8 @@ type SnapPreview = {
   point: Point;
 };
 
+type BoundedShape = Extract<BoardShape, { x: number; y: number; width: number; height: number }>;
+
 function createId(prefix: string) {
   return `${prefix}-${Math.random().toString(36).slice(2, 9)}`;
 }
@@ -79,23 +82,39 @@ function getPointer(stage: Konva.Stage): Point {
   };
 }
 
-function hasBounds(shape: BoardShape): shape is Extract<BoardShape, { x: number; y: number; width: number; height: number }> {
+function hasBounds(shape: BoardShape): shape is BoundedShape {
   return 'x' in shape && 'y' in shape && 'width' in shape && 'height' in shape;
 }
 
-function getShapeCenter(shape: Extract<BoardShape, { x: number; y: number; width: number; height: number }>): Point {
+function getRenderedBounds(shape: BoundedShape) {
+  if (shape.type !== 'article') {
+    return { width: shape.width, height: shape.height };
+  }
+
+  const layout = getArticleReferenceLayout({ title: shape.title, width: shape.width, height: shape.height });
+
   return {
-    x: shape.x + shape.width / 2,
-    y: shape.y + shape.height / 2,
+    width: shape.width < 0 ? -layout.width : layout.width,
+    height: shape.height < 0 ? -layout.height : layout.height,
   };
 }
 
-function getBoundaryPoint(shape: Extract<BoardShape, { x: number; y: number; width: number; height: number }>, toward: Point): Point {
+function getShapeCenter(shape: BoundedShape): Point {
+  const bounds = getRenderedBounds(shape);
+
+  return {
+    x: shape.x + bounds.width / 2,
+    y: shape.y + bounds.height / 2,
+  };
+}
+
+function getBoundaryPoint(shape: BoundedShape, toward: Point): Point {
   const center = getShapeCenter(shape);
   const dx = toward.x - center.x;
   const dy = toward.y - center.y;
-  const halfWidth = Math.max(1, Math.abs(shape.width) / 2);
-  const halfHeight = Math.max(1, Math.abs(shape.height) / 2);
+  const bounds = getRenderedBounds(shape);
+  const halfWidth = Math.max(1, Math.abs(bounds.width) / 2);
+  const halfHeight = Math.max(1, Math.abs(bounds.height) / 2);
   const scale = Math.max(Math.abs(dx) / halfWidth, Math.abs(dy) / halfHeight, 1);
 
   return {
@@ -213,20 +232,6 @@ function estimateBlockHeight(block: MarkdownBlock, width: number) {
   const availableWidth = Math.max(40, width - block.indent);
   const estimatedLines = Math.max(1, Math.ceil((block.text.length * averageCharWidth) / availableWidth));
   return estimatedLines * block.fontSize * block.lineHeight + 4;
-}
-
-function estimateCanvasTextLines(text: string, width: number, fontSize: number) {
-  const normalized = text.replace(/\s+/g, ' ').trim();
-  if (!normalized) return 1;
-
-  const weightedLength = Array.from(normalized).reduce((sum, char) => {
-    if (/\s/.test(char)) return sum + 0.35;
-    if (/[\u2E80-\u9FFF\uF900-\uFAFF]/.test(char)) return sum + 1;
-    if (/[A-Z0-9]/.test(char)) return sum + 0.66;
-    return sum + 0.56;
-  }, 0);
-
-  return Math.max(1, Math.ceil((weightedLength * fontSize) / Math.max(1, width)));
 }
 
 function MarkdownText({
@@ -462,10 +467,11 @@ export function CanvasBoard({
     shapes.find((shape) => {
       if (shape.id === ignoredId || shape.type === 'connector' || shape.type === 'pen' || !hasBounds(shape)) return false;
 
-      const left = Math.min(shape.x, shape.x + shape.width) - 18;
-      const right = Math.max(shape.x, shape.x + shape.width) + 18;
-      const top = Math.min(shape.y, shape.y + shape.height) - 18;
-      const bottom = Math.max(shape.y, shape.y + shape.height) + 18;
+      const bounds = getRenderedBounds(shape);
+      const left = Math.min(shape.x, shape.x + bounds.width) - 18;
+      const right = Math.max(shape.x, shape.x + bounds.width) + 18;
+      const top = Math.min(shape.y, shape.y + bounds.height) - 18;
+      const bottom = Math.max(shape.y, shape.y + bounds.height) + 18;
       return point.x >= left && point.x <= right && point.y >= top && point.y <= bottom;
     });
 
@@ -703,10 +709,11 @@ export function CanvasBoard({
     const target = shapes.find((shape) => shape.id === snapPreview.targetId);
     if (!target || !hasBounds(target)) return null;
 
-    const x = Math.min(target.x, target.x + target.width) - 8;
-    const y = Math.min(target.y, target.y + target.height) - 8;
-    const width = Math.abs(target.width) + 16;
-    const height = Math.abs(target.height) + 16;
+    const bounds = getRenderedBounds(target);
+    const x = Math.min(target.x, target.x + bounds.width) - 8;
+    const y = Math.min(target.y, target.y + bounds.height) - 8;
+    const width = Math.abs(bounds.width) + 16;
+    const height = Math.abs(bounds.height) + 16;
 
     return (
       <Group listening={false}>
@@ -821,46 +828,36 @@ export function CanvasBoard({
     }
 
     if (shape.type === 'article') {
-      const articleWidth = Math.abs(shape.width);
-      const articleHeight = Math.abs(shape.height);
-      const articleContentWidth = Math.max(56, articleWidth - ARTICLE_TITLE_X - 18);
-      const titleLineLimit = Math.max(
-        1,
-        Math.min(3, Math.floor((articleHeight - 78) / (ARTICLE_TITLE_FONT_SIZE * ARTICLE_TITLE_LINE_HEIGHT))),
-      );
-      const titleLines = Math.min(titleLineLimit, estimateCanvasTextLines(shape.title, articleContentWidth, ARTICLE_TITLE_FONT_SIZE));
-      const titleHeight = Math.ceil(titleLines * ARTICLE_TITLE_FONT_SIZE * ARTICLE_TITLE_LINE_HEIGHT);
-      const excerptY = ARTICLE_CARD_PADDING + titleHeight + ARTICLE_TITLE_GAP;
-      const footerY = Math.max(ARTICLE_CARD_PADDING + titleHeight + 8, articleHeight - ARTICLE_FOOTER_OFFSET);
-      const excerptHeight = Math.max(0, footerY - excerptY - 8);
+      const articleLayout = getArticleReferenceLayout({ title: shape.title, width: shape.width, height: shape.height });
+      const articleWidth = articleLayout.width;
+      const articleHeight = articleLayout.height;
 
       return (
         <Group key={shape.id} {...common} x={shape.x} y={shape.y} onDblClick={() => onArticleOpen?.(shape.articleId)} onDblTap={() => onArticleOpen?.(shape.articleId)}>
           <Rect width={articleWidth} height={articleHeight} fill="#ffffff" stroke="#c4b5fd" strokeWidth={2} cornerRadius={10} shadowColor="#94a3b8" shadowBlur={14} shadowOpacity={0.16} />
-          <Rect x={ARTICLE_CARD_PADDING} y={ARTICLE_CARD_PADDING} width={ARTICLE_ICON_SIZE} height={ARTICLE_ICON_SIZE} fill="#f5f3ff" stroke="#ddd6fe" strokeWidth={1} cornerRadius={8} />
+          <Rect x={ARTICLE_REFERENCE_PADDING} y={ARTICLE_REFERENCE_PADDING} width={ARTICLE_REFERENCE_ICON_SIZE} height={ARTICLE_REFERENCE_ICON_SIZE} fill="#f5f3ff" stroke="#ddd6fe" strokeWidth={1} cornerRadius={8} />
           <Text x={24} y={20} text="T" fontSize={20} fontStyle="bold" fill="#7c3aed" fontFamily="Inter, ui-sans-serif, system-ui" />
           <Text
-            x={ARTICLE_TITLE_X}
-            y={ARTICLE_CARD_PADDING}
-            width={articleContentWidth}
-            height={titleHeight}
+            x={ARTICLE_REFERENCE_TITLE_X}
+            y={ARTICLE_REFERENCE_PADDING}
+            width={articleLayout.contentWidth}
+            height={articleLayout.titleHeight}
             text={shape.title}
-            fontSize={ARTICLE_TITLE_FONT_SIZE}
+            fontSize={ARTICLE_REFERENCE_TITLE_FONT_SIZE}
             fontStyle="bold"
-            lineHeight={ARTICLE_TITLE_LINE_HEIGHT}
+            lineHeight={ARTICLE_REFERENCE_TITLE_LINE_HEIGHT}
             fill="#171717"
             fontFamily="Inter, ui-sans-serif, system-ui"
-            wrap="word"
-            ellipsis
+            wrap="char"
           />
-          {excerptHeight >= ARTICLE_EXCERPT_FONT_SIZE ? (
+          {articleLayout.excerptHeight >= ARTICLE_REFERENCE_EXCERPT_FONT_SIZE ? (
             <Text
-              x={ARTICLE_TITLE_X}
-              y={excerptY}
-              width={articleContentWidth}
-              height={excerptHeight}
+              x={ARTICLE_REFERENCE_TITLE_X}
+              y={articleLayout.excerptY}
+              width={articleLayout.contentWidth}
+              height={articleLayout.excerptHeight}
               text={shape.excerpt || t.emptyArticle}
-              fontSize={ARTICLE_EXCERPT_FONT_SIZE}
+              fontSize={ARTICLE_REFERENCE_EXCERPT_FONT_SIZE}
               lineHeight={1.18}
               fill="#6b7280"
               fontFamily="Inter, ui-sans-serif, system-ui"
@@ -868,7 +865,7 @@ export function CanvasBoard({
               ellipsis
             />
           ) : null}
-          <Text x={ARTICLE_CARD_PADDING} y={footerY} text={t.doubleClickOpenArticle} fontSize={11} fill="#7c3aed" fontFamily="Inter, ui-sans-serif, system-ui" />
+          <Text x={ARTICLE_REFERENCE_PADDING} y={articleLayout.footerY} text={t.doubleClickOpenArticle} fontSize={11} fill="#7c3aed" fontFamily="Inter, ui-sans-serif, system-ui" />
         </Group>
       );
     }

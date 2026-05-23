@@ -1,62 +1,18 @@
-import { SignInButton, SignUpButton, SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
-import { useState } from 'react';
+import { SignInButton, SignUpButton, SignedIn, SignedOut, UserButton } from '@clerk/clerk-react';
 import type { Messages } from '../i18n';
-import type { BoardSnapshot } from '../types';
 
 type ClerkSaveControlsProps = {
   t: Messages;
-  apiEndpoint?: string;
-  boardId: string;
-  snapshot: BoardSnapshot;
+  busy?: boolean;
+  onSave: () => void | Promise<void>;
 };
-function OnlineSaveButtons({ t, apiEndpoint, boardId, snapshot }: ClerkSaveControlsProps) {
-  const { getToken } = useAuth();
-  const [status, setStatus] = useState('');
-  const [busy, setBusy] = useState(false);
 
-  const boardUrl = buildBoardUrl(apiEndpoint, boardId);
-
-  const saveBoard = async () => {
-    if (!boardUrl) {
-      setStatus(t.noDatabase);
-      return;
-    }
-
-    setBusy(true);
-    setStatus(t.saving);
-    try {
-      const token = await getToken();
-      const response = await fetch(boardUrl, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ snapshot }),
-      });
-
-      if (!response.ok) throw new Error('Save failed');
-      setStatus(t.saved);
-    } catch {
-      setStatus(t.saveFailed);
-    } finally {
-      setBusy(false);
-    }
-  };
-
+function OnlineSaveButtons({ t, busy, onSave }: ClerkSaveControlsProps) {
   return (
-    <>
-      <button type="button" className="ghost-button" disabled={busy} onClick={saveBoard}>
-        {busy ? t.saving : t.save}
-      </button>
-      {status ? <span className="save-status">{status}</span> : null}
-    </>
+    <button type="button" className="ghost-button" disabled={busy} onClick={() => void onSave()}>
+      {busy ? t.saving : t.save}
+    </button>
   );
-}
-
-function buildBoardUrl(endpoint?: string, boardId = 'default') {
-  if (!endpoint) return undefined;
-  return `${endpoint.replace(/\/$/, '')}/boards/${encodeURIComponent(boardId)}`;
 }
 
 export function ClerkSaveControls(props: ClerkSaveControlsProps) {

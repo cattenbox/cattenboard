@@ -1554,12 +1554,17 @@ button {
 
 .article-card-content strong,
 .article-picker-card strong {
-  overflow: hidden;
+  display: block;
+  min-width: 0;
+  overflow: visible;
   color: #0f172a;
   font-size: 14px;
   font-weight: 850;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
+  word-break: break-word;
 }
 
 .article-card-content span,
@@ -1611,15 +1616,30 @@ button {
 }
 
 .article-page-title {
+  display: block;
   width: 100%;
+  min-height: 54px;
   margin: 0 0 22px;
   padding: 0;
   border: 0;
   color: #0f172a;
   background: transparent;
+  font-family: inherit;
   font-size: 42px;
   font-weight: 850;
   line-height: 1.12;
+  outline: none;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  resize: none;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.article-page-title:focus,
+.article-page-title:focus-visible {
+  border: 0;
+  box-shadow: none;
   outline: none;
 }
 

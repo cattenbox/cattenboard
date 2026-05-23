@@ -7,6 +7,7 @@ import { ArticleList } from './ArticleLibrary';
 import { AuthPanel } from './AuthPanel';
 import { LanguageToggle } from './LanguageToggle';
 import { ThemeToggle } from './ThemeToggle';
+import { ARTICLE_REFERENCE_MIN_HEIGHT, ARTICLE_REFERENCE_WIDTH, getArticleReferenceLayout } from '../articleLayout';
 import type { Messages } from '../i18n';
 import type { ArticleSummary, BoardShape, BoardSnapshot, BoardSummary, Language, ProjectSummary, WorkspaceSummary } from '../types';
 
@@ -90,8 +91,9 @@ function createBoardId() {
 }
 
 function buildGeneratedBoardShapes(articles: Array<Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>>, name: string, agent: GenerationAgent): BoardShape[] {
-  const cardWidth = 282;
-  const cardHeight = 132;
+  const cardWidth = ARTICLE_REFERENCE_WIDTH;
+  const cardHeights = articles.map((article) => getArticleReferenceLayout({ title: article.title, width: cardWidth }).height);
+  const cardHeight = Math.max(ARTICLE_REFERENCE_MIN_HEIGHT, ...cardHeights);
   const gapX = agent === 'travel' ? 92 : 72;
   const gapY = agent === 'travel' ? 78 : 68;
   const columns = agent === 'travel' ? Math.min(4, Math.max(1, articles.length)) : Math.min(3, Math.max(1, articles.length));
@@ -108,7 +110,7 @@ function buildGeneratedBoardShapes(articles: Array<Pick<ArticleSummary, 'article
       x: startX + column * (cardWidth + gapX),
       y: startY + row * (cardHeight + gapY) + (agent === 'travel' && row % 2 === 1 ? 26 : 0),
       width: cardWidth,
-      height: cardHeight,
+      height: cardHeights[index] ?? cardHeight,
       articleId: article.articleId,
       title: article.title,
       excerpt: article.excerpt,

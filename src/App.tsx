@@ -13,6 +13,7 @@ import { ImageInsertModal } from './components/ImageInsertModal';
 import { Inspector } from './components/Inspector';
 import { Toolbar } from './components/Toolbar';
 import { Topbar } from './components/Topbar';
+import { ARTICLE_REFERENCE_MIN_HEIGHT, ARTICLE_REFERENCE_WIDTH, getArticleReferenceLayout } from './articleLayout';
 import { createSeedShapes } from './boardData';
 import { messages } from './i18n';
 import type { Messages } from './i18n';
@@ -32,9 +33,6 @@ const initialStyle: BoardStyle = {
   verticalAlign: 'top',
 };
 
-const ARTICLE_REFERENCE_WIDTH = 282;
-const ARTICLE_REFERENCE_HEIGHT = 150;
-
 type AppProps = {
   authEnabled: boolean;
   language: Language;
@@ -50,6 +48,8 @@ type GeneratedBoardResponse = {
 };
 
 type BoardGenerationAgent = 'travel' | 'architecture';
+
+const AUTOSAVE_DELAY_MS = 1400;
 
 type AuthRouteProps = {
   mode: 'sign-in' | 'sign-up';
@@ -81,6 +81,7 @@ type EditorRouteProps = {
   activeTool: Tool;
   authEnabled: boolean;
   boardName: string;
+  boardSaving: boolean;
   canRedo: boolean;
   canUndo: boolean;
   apiEndpoint?: string;
@@ -95,6 +96,7 @@ type EditorRouteProps = {
   t: Messages;
   onBoardIdChange: (boardId: string) => void;
   onBoardNameChange: (name: string) => void;
+  onBoardSave: () => void | Promise<void>;
   onExport: () => void;
   onArticleInsert: () => void;
   onArticleOpen: (articleId: string) => void;
@@ -136,6 +138,7 @@ function EditorRoute({
   activeTool,
   authEnabled,
   boardName,
+  boardSaving,
   canRedo,
   canUndo,
   apiEndpoint,
@@ -150,6 +153,7 @@ function EditorRoute({
   t,
   onBoardIdChange,
   onBoardNameChange,
+  onBoardSave,
   onExport,
   onArticleInsert,
   onArticleOpen,
@@ -213,9 +217,8 @@ function EditorRoute({
           authEnabled ? (
             <ClerkSaveControls
               t={t}
-              apiEndpoint={apiEndpoint}
-              boardId={routeBoardId}
-              snapshot={{ ...snapshot, boardId: routeBoardId }}
+              busy={boardSaving}
+              onSave={onBoardSave}
             />
           ) : null
         }
@@ -282,7 +285,7 @@ function ArticleRoute(props: ArticleRouteProps) {
 
 export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   const navigate = useNavigate();
-  const { getToken } = useAuth();
+  const { getToken, isSignedIn } = useAuth();
   const importInputRef = useRef<HTMLInputElement>(null);
   const configuredApiEndpoint = import.meta.env.VITE_API_ENDPOINT as string | undefined;
   const apiEndpoint = configuredApiEndpoint?.trim() || window.location.origin;
@@ -299,6 +302,8 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   const [selectedId, setSelectedId] = useState<string>();
   const [style, setStyle] = useState<BoardStyle>(initialStyle);
   const [saveStatus, setSaveStatus] = useState('');
+  const [boardSaving, setBoardSaving] = useState(false);
+  const [boardChangeVersion, setBoardChangeVersion] = useState(0);
   const [toastMessage, setToastMessage] = useState('');
   const [imageInsertOpen, setImageInsertOpen] = useState(false);
   const [articleInsertOpen, setArticleInsertOpen] = useState(false);
@@ -308,9 +313,20 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   const [aiBoardGenerating, setAiBoardGenerating] = useState(false);
   const [scale, setScale] = useState(1);
   const [position, setPosition] = useState<Point>({ x: window.innerWidth / 2 - 60, y: window.innerHeight / 2 + 24 });
+  const boardChangeVersionRef = useRef(0);
+  const lastSavedBoardVersionRef = useRef(0);
 
   const notify = useCallback((message: string) => {
     setToastMessage(message);
+  }, []);
+
+  const markBoardDirty = useCallback(() => {
+    boardChangeVersionRef.current += 1;
+    setBoardChangeVersion(boardChangeVersionRef.current);
+  }, []);
+
+  const markBoardSaved = useCallback((version = boardChangeVersionRef.current) => {
+    lastSavedBoardVersionRef.current = version;
   }, []);
 
   useEffect(() => {
@@ -339,6 +355,58 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     [boardId, boardName, language, position, projectId, scale, shapes, t.appTitle, workspaceId],
   );
 
+  const saveBoard = useCallback(
+    async (mode: 'manual' | 'auto' = 'manual') => {
+      if (!authEnabled || !apiEndpoint || !isSignedIn) {
+        setSaveStatus(authEnabled ? t.authSetupRequired : t.noDatabase);
+        return;
+      }
+
+      const saveVersion = boardChangeVersionRef.current;
+      setBoardSaving(true);
+      setSaveStatus(mode === 'auto' ? t.autosaving : t.saving);
+
+      try {
+        const token = await getToken();
+        const response = await fetch(`${apiEndpoint.replace(/\/$/, '')}/boards/${encodeURIComponent(snapshot.boardId)}`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            snapshot,
+            workspaceId: snapshot.workspaceId,
+            projectId: snapshot.projectId,
+          }),
+        });
+
+        if (!response.ok) throw new Error('Save failed');
+
+        lastSavedBoardVersionRef.current = saveVersion;
+        if (boardChangeVersionRef.current === saveVersion) {
+          setSaveStatus(mode === 'auto' ? t.autosaved : t.saved);
+        }
+      } catch {
+        setSaveStatus(t.saveFailed);
+      } finally {
+        setBoardSaving(false);
+      }
+    },
+    [apiEndpoint, authEnabled, getToken, isSignedIn, snapshot, t.authSetupRequired, t.autosaved, t.autosaving, t.noDatabase, t.saveFailed, t.saved, t.saving],
+  );
+
+  useEffect(() => {
+    if (!authEnabled || !apiEndpoint || !isSignedIn) return undefined;
+    if (boardChangeVersion <= lastSavedBoardVersionRef.current) return undefined;
+
+    const timer = window.setTimeout(() => {
+      void saveBoard('auto');
+    }, AUTOSAVE_DELAY_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [apiEndpoint, authEnabled, boardChangeVersion, isSignedIn, saveBoard]);
+
   const restoreSnapshot = (nextSnapshot: BoardSnapshot, nextBoardId = nextSnapshot.boardId || boardId) => {
     setBoardId(nextBoardId);
     setWorkspaceId(nextSnapshot.workspaceId || 'default');
@@ -350,6 +418,8 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     setScale(nextSnapshot.viewport.scale);
     setPosition(nextSnapshot.viewport.position);
     setSelectedId(undefined);
+    setSaveStatus('');
+    markBoardSaved();
   };
 
   useEffect(() => {
@@ -376,6 +446,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     const nextShapes = translateSeedContent(shapes);
     setShapes(nextShapes);
     setHistory((current) => current.map((entry, index) => (index === historyIndex ? nextShapes : entry)));
+    markBoardDirty();
     onLanguageChange(nextLanguage);
   };
 
@@ -388,8 +459,9 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
         return next.slice(-80);
       });
       setHistoryIndex((index) => Math.min(index + 1, 79));
+      markBoardDirty();
     },
-    [historyIndex],
+    [historyIndex, markBoardDirty],
   );
 
   const handleUndo = () => {
@@ -398,6 +470,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     setHistoryIndex(nextIndex);
     setShapes(history[nextIndex]);
     setSelectedId(undefined);
+    markBoardDirty();
   };
 
   const handleRedo = () => {
@@ -406,16 +479,24 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     setHistoryIndex(nextIndex);
     setShapes(history[nextIndex]);
     setSelectedId(undefined);
+    markBoardDirty();
   };
 
   const updateViewport = ({ scale: nextScale, position: nextPosition }: { scale?: number; position?: Point }) => {
     if (nextScale !== undefined) setScale(nextScale);
     if (nextPosition) setPosition(nextPosition);
+    markBoardDirty();
   };
 
   const resetView = () => {
     setScale(1);
     setPosition({ x: window.innerWidth / 2 - 60, y: window.innerHeight / 2 + 24 });
+    markBoardDirty();
+  };
+
+  const handleBoardNameChange = (name: string) => {
+    setBoardName(name);
+    markBoardDirty();
   };
 
   const clearBoard = () => {
@@ -437,6 +518,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     setBoardName(t.appTitle);
     setSaveStatus('');
     resetView();
+    markBoardDirty();
     return emptyBoardId;
   };
 
@@ -468,6 +550,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
           return;
         }
         restoreSnapshot({ ...parsed, boardId: parsed.boardId || createBoardId() });
+        markBoardDirty();
         setSaveStatus(t.imported);
       } catch {
         setSaveStatus(t.importFailed);
@@ -522,7 +605,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
 
   const insertArticleReference = (article: ArticleSummary) => {
     const width = ARTICLE_REFERENCE_WIDTH;
-    const height = ARTICLE_REFERENCE_HEIGHT;
+    const height = getArticleReferenceLayout({ title: article.title, width }).height;
     const center = {
       x: (window.innerWidth / 2 - position.x) / scale,
       y: (window.innerHeight / 2 - position.y) / scale,
@@ -549,7 +632,8 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
 
   const buildGeneratedBoardShapes = (articles: Array<Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>>, name: string, agent: BoardGenerationAgent): BoardShape[] => {
     const cardWidth = ARTICLE_REFERENCE_WIDTH;
-    const cardHeight = ARTICLE_REFERENCE_HEIGHT;
+    const cardHeights = articles.map((article) => getArticleReferenceLayout({ title: article.title, width: cardWidth }).height);
+    const cardHeight = Math.max(ARTICLE_REFERENCE_MIN_HEIGHT, ...cardHeights);
     const gapX = agent === 'travel' ? 92 : 72;
     const gapY = agent === 'travel' ? 78 : 68;
     const columns = agent === 'travel' ? Math.min(4, Math.max(1, articles.length)) : Math.min(3, Math.max(1, articles.length));
@@ -567,7 +651,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
         x: startX + column * (cardWidth + gapX),
         y: startY + row * (cardHeight + gapY) + yOffset,
         width: cardWidth,
-        height: cardHeight,
+        height: cardHeights[index] ?? cardHeight,
         articleId: article.articleId,
         title: article.title,
         excerpt: article.excerpt,
@@ -652,6 +736,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
       setScale(1);
       setPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 + 20 });
       setSaveStatus('');
+      markBoardDirty();
       setAiBoardPrompt('');
       setAiBoardOpen(false);
       notify(t.boardGenerated);
@@ -836,6 +921,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
               activeTool={activeTool}
               authEnabled={authEnabled}
               boardName={boardName}
+              boardSaving={boardSaving}
               canRedo={historyIndex < history.length - 1}
               canUndo={historyIndex > 0}
               apiEndpoint={apiEndpoint}
@@ -849,7 +935,8 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
               style={style}
               t={t}
               onBoardIdChange={setBoardId}
-              onBoardNameChange={setBoardName}
+              onBoardNameChange={handleBoardNameChange}
+              onBoardSave={() => saveBoard('manual')}
               onExport={exportBoard}
               onArticleInsert={() => setArticleInsertOpen(true)}
               onArticleOpen={(articleId) => navigate(`/articles/${encodeURIComponent(articleId)}`)}

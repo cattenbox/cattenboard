@@ -40,7 +40,7 @@ import {
   Table2,
   Trash2,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { HomeViewMode } from './BoardHome';
 import { AuthPanel } from './AuthPanel';
@@ -83,6 +83,7 @@ type SlashMenuState = {
   y: number;
 };
 
+const AUTOSAVE_DELAY_MS = 1400;
 const slashMenuWidth = 280;
 const slashMenuMaxHeight = 360;
 
@@ -465,7 +466,7 @@ export function ArticleEditor({
   onOpenBoard,
 }: Pick<ArticleLibraryProps, 'articleId' | 'authEnabled' | 'apiEndpoint' | 'language' | 'onNotify' | 't' | 'onOpenBoard'>) {
   const { getToken } = useAuth();
-  const titleInputRef = useRef<HTMLInputElement>(null);
+  const titleInputRef = useRef<HTMLTextAreaElement>(null);
   const endpoint = apiEndpoint?.replace(/\/$/, '');
   const [currentArticleId, setCurrentArticleId] = useState(articleId || createArticleId());
   const [articleWorkspaceId, setArticleWorkspaceId] = useState('default');
@@ -474,6 +475,8 @@ export function ArticleEditor({
   const [boards, setBoards] = useState<BoardSummary[]>([]);
   const [articleLoading, setArticleLoading] = useState(Boolean(articleId));
   const [saving, setSaving] = useState(false);
+  const [articleSaveStatus, setArticleSaveStatus] = useState('');
+  const [articleChangeVersion, setArticleChangeVersion] = useState(0);
   const [optimizing, setOptimizing] = useState(false);
   const [generatingContent, setGeneratingContent] = useState(false);
   const [aiPromptOpen, setAiPromptOpen] = useState(false);
@@ -482,6 +485,21 @@ export function ArticleEditor({
   const [boardPickerOpen, setBoardPickerOpen] = useState(false);
   const [imageInsertOpen, setImageInsertOpen] = useState(false);
   const [colorMenuOpen, setColorMenuOpen] = useState<'text' | 'highlight' | null>(null);
+  const articleChangeVersionRef = useRef(0);
+  const lastSavedArticleVersionRef = useRef(0);
+  const articleLoadingRef = useRef(Boolean(articleId));
+
+  const markArticleDirty = useCallback(() => {
+    if (articleLoadingRef.current) return;
+
+    articleChangeVersionRef.current += 1;
+    setArticleChangeVersion(articleChangeVersionRef.current);
+  }, []);
+
+  const markArticleClean = useCallback((version = articleChangeVersionRef.current) => {
+    lastSavedArticleVersionRef.current = version;
+  }, []);
+
   const editor = useEditor({
     extensions: [
       StarterKit,
@@ -544,6 +562,7 @@ export function ArticleEditor({
     },
     onUpdate: ({ editor: currentEditor }) => {
       updateSlashMenu(currentEditor);
+      markArticleDirty();
     },
     onSelectionUpdate: ({ editor: currentEditor }) => {
       updateSlashMenu(currentEditor);
@@ -830,6 +849,8 @@ export function ArticleEditor({
     }
 
     setArticleLoading(true);
+    setArticleSaveStatus('');
+    articleLoadingRef.current = true;
     try {
       const token = await getToken();
       const response = await fetch(`${endpoint}/articles/${encodeURIComponent(nextArticleId)}`, {
@@ -840,7 +861,8 @@ export function ArticleEditor({
       if (response.status === 404) {
         setCurrentArticleId(nextArticleId);
         setTitle(t.untitledArticle);
-        editor.commands.setContent(emptyContent);
+        editor.commands.setContent(emptyContent, { emitUpdate: false });
+        markArticleClean();
         return;
       }
       if (!response.ok) throw new Error('Failed to load article');
@@ -852,24 +874,29 @@ export function ArticleEditor({
       setArticleWorkspaceId(data.article.workspaceId || 'default');
       setArticleProjectId(data.article.projectId || 'default');
       setTitle(data.article.title);
-      editor.commands.setContent(data.article.content as JSONContent);
+      editor.commands.setContent(data.article.content as JSONContent, { emitUpdate: false });
+      markArticleClean();
     } catch {
       setCurrentArticleId(nextArticleId);
       setTitle(t.untitledArticle);
-      editor.commands.setContent(emptyContent);
+      editor.commands.setContent(emptyContent, { emitUpdate: false });
+      markArticleClean();
       onNotify?.(t.articleLoadFailed);
     } finally {
+      articleLoadingRef.current = false;
       setArticleLoading(false);
     }
   };
 
-  const saveArticle = async () => {
+  const saveArticle = useCallback(async (mode: 'manual' | 'auto' = 'manual') => {
     if (!endpoint || !editor) {
-      onNotify?.(t.noDatabase);
+      if (mode === 'manual') onNotify?.(t.noDatabase);
       return;
     }
 
+    const saveVersion = articleChangeVersionRef.current;
     setSaving(true);
+    setArticleSaveStatus(mode === 'auto' ? t.autosaving : t.saving);
     try {
       const token = await getToken();
       const content = editor.getJSON();
@@ -893,13 +920,34 @@ export function ArticleEditor({
         }),
       });
       if (!response.ok) throw new Error('Failed to save article');
-      onNotify?.(t.saved);
+      lastSavedArticleVersionRef.current = saveVersion;
+      if (articleChangeVersionRef.current === saveVersion) {
+        setArticleSaveStatus(mode === 'auto' ? t.autosaved : t.saved);
+      }
+      if (mode === 'manual') onNotify?.(t.saved);
     } catch {
-      onNotify?.(t.articleSaveFailed);
+      setArticleSaveStatus(t.articleSaveFailed);
+      if (mode === 'manual') onNotify?.(t.articleSaveFailed);
     } finally {
       setSaving(false);
     }
-  };
+  }, [
+    articleProjectId,
+    articleWorkspaceId,
+    currentArticleId,
+    editor,
+    endpoint,
+    getToken,
+    onNotify,
+    t.articleSaveFailed,
+    t.autosaved,
+    t.autosaving,
+    t.noDatabase,
+    t.saved,
+    t.saving,
+    t.untitledArticle,
+    title,
+  ]);
 
   const optimizeSelection = async () => {
     if (!endpoint || !editor) {
@@ -949,26 +997,54 @@ export function ArticleEditor({
   }, []);
 
   useEffect(() => {
+    articleLoadingRef.current = articleLoading;
+  }, [articleLoading]);
+
+  useEffect(() => {
     if (articleId && editor) {
       void loadArticle(articleId);
     } else if (editor) {
+      articleLoadingRef.current = true;
       setArticleLoading(false);
+      setArticleSaveStatus('');
       setCurrentArticleId(createArticleId());
       setTitle(t.untitledArticle);
-      editor.commands.setContent(emptyContent);
+      editor.commands.setContent(emptyContent, { emitUpdate: false });
+      markArticleClean();
+      articleLoadingRef.current = false;
     }
   }, [articleId, editor]);
 
   const toolbarDisabled = !editor || articleLoading || saving || optimizing || generatingContent;
 
+  useEffect(() => {
+    const titleInput = titleInputRef.current;
+    if (!titleInput || articleLoading) return;
+
+    titleInput.style.height = 'auto';
+    titleInput.style.height = `${titleInput.scrollHeight}px`;
+  }, [articleLoading, title]);
+
+  useEffect(() => {
+    if (!editor || articleLoading || optimizing || generatingContent) return undefined;
+    if (articleChangeVersion <= lastSavedArticleVersionRef.current) return undefined;
+
+    const timer = window.setTimeout(() => {
+      void saveArticle('auto');
+    }, AUTOSAVE_DELAY_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [articleChangeVersion, articleLoading, editor, generatingContent, optimizing, saveArticle]);
+
   return (
     <section className="article-workspace">
       <div className="article-page-chrome">
         <div className="article-page-actions">
-          <button type="button" className="primary-button" disabled={articleLoading || saving} onClick={saveArticle}>
+          <button type="button" className="primary-button" disabled={articleLoading || saving} onClick={() => void saveArticle('manual')}>
             <Save size={16} />
             {articleLoading || saving ? t.loading : t.save}
           </button>
+          {articleSaveStatus ? <span className="save-status">{articleSaveStatus}</span> : null}
         </div>
       </div>
 
@@ -977,15 +1053,20 @@ export function ArticleEditor({
           <ArticleEditorSkeleton />
         ) : (
           <>
-            <input
+            <textarea
               ref={titleInputRef}
               className="article-page-title"
               value={title}
+              rows={1}
               aria-label={t.articleTitle}
               placeholder={t.untitledArticle}
-              onChange={(event) => setTitle(event.target.value)}
+              onChange={(event) => {
+                setTitle(event.target.value);
+                markArticleDirty();
+              }}
               onKeyDown={(event) => {
-                if (event.key === 'ArrowDown') {
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === 'Enter' || event.key === 'ArrowDown') {
                   event.preventDefault();
                   editor?.commands.focus('start');
                 }
