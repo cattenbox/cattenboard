@@ -10,6 +10,8 @@ import { LanguageToggle } from './LanguageToggle';
 import { ThemeToggle } from './ThemeToggle';
 import { ARTICLE_REFERENCE_MIN_HEIGHT, ARTICLE_REFERENCE_WIDTH, getArticleReferenceLayout } from '../articleLayout';
 import { getAgentLayout, getGenerationAgents } from '../agents';
+import { buildGeneratedDiagramShapes, hasGeneratedDiagramContent } from '../diagramGeneration';
+import type { GeneratedDiagram } from '../diagramGeneration';
 import type { Messages } from '../i18n';
 import type { AgentLayout, AgentSummary, ArticleSummary, BoardShape, BoardSnapshot, BoardSummary, Language, ProjectSummary, WorkspaceSummary } from '../types';
 
@@ -23,6 +25,7 @@ type GeneratedBoardResponse = {
     agent?: string;
     agentId?: string;
     agentLayout?: AgentLayout;
+    diagram?: GeneratedDiagram;
     articles?: Array<Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>>;
   };
 };
@@ -276,11 +279,15 @@ function HomeGenerationBox({
       }
 
       const data = (await response.json()) as GeneratedBoardResponse;
+      const generatedDiagram = data.board?.diagram;
       const generatedArticles = data.board?.articles ?? [];
-      if (!generatedArticles.length) throw new Error('Missing generated board');
+      if (!hasGeneratedDiagramContent(generatedDiagram) && !generatedArticles.length) throw new Error('Missing generated board');
       const boardId = createBoardId();
       const boardName = data.board?.name?.trim() || t.appTitle;
       const generatedLayout = data.board?.agentLayout || getAgentLayout(data.board?.agentId || data.board?.agent || agentId);
+      const generatedShapes = hasGeneratedDiagramContent(generatedDiagram)
+        ? buildGeneratedDiagramShapes(generatedDiagram, boardName, generatedLayout)
+        : buildGeneratedBoardShapes(generatedArticles, boardName, generatedLayout);
       const snapshot: BoardSnapshot = {
         version: 1,
         boardId,
@@ -289,7 +296,7 @@ function HomeGenerationBox({
         name: boardName,
         savedAt: new Date().toISOString(),
         language,
-        shapes: buildGeneratedBoardShapes(generatedArticles, boardName, generatedLayout),
+        shapes: generatedShapes,
         viewport: {
           scale: 1,
           position: { x: window.innerWidth / 2, y: window.innerHeight / 2 + 20 },
@@ -300,7 +307,9 @@ function HomeGenerationBox({
           id: `board-${boardId}`,
           kind: 'board',
           title: boardName,
-          excerpt: `${generatedArticles.length} ${t.articles}`,
+          excerpt: hasGeneratedDiagramContent(generatedDiagram)
+            ? `${generatedDiagram?.type === 'sequence' ? generatedDiagram.messages?.length ?? 0 : generatedDiagram?.nodes?.length ?? 0} ${t.diagramNodes}`
+            : `${generatedArticles.length} ${t.articles}`,
           boardId,
           snapshot,
           createdAt: new Date().toISOString(),

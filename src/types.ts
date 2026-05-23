@@ -17,6 +17,7 @@ export type Point = {
 
 export type ConnectorRouting = 'straight' | 'elbow';
 export type LineStyle = 'solid' | 'dashed';
+export type ConnectorArrowHead = 'end' | 'none';
 export type TextHorizontalAlign = 'left' | 'center' | 'right';
 export type TextVerticalAlign = 'top' | 'middle' | 'bottom';
 
@@ -82,6 +83,7 @@ export type BoardShape =
       strokeWidth: number;
       routing?: ConnectorRouting;
       lineStyle?: LineStyle;
+      arrowHead?: ConnectorArrowHead;
       startBindingId?: string;
       endBindingId?: string;
     }

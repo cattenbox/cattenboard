@@ -62,6 +62,11 @@ type SnapPreview = {
 };
 
 type BoundedShape = Extract<BoardShape, { x: number; y: number; width: number; height: number }>;
+type ConnectorSegmentDragState = {
+  connectorId: string;
+  segmentIndex: number;
+  points: Point[];
+};
 
 function createId(prefix: string) {
   return `${prefix}-${Math.random().toString(36).slice(2, 9)}`;
@@ -99,37 +104,121 @@ function getRenderedBounds(shape: BoundedShape) {
   };
 }
 
-function getShapeCenter(shape: BoundedShape): Point {
+function getShapeBounds(shape: BoundedShape) {
   const bounds = getRenderedBounds(shape);
+  const left = Math.min(shape.x, shape.x + bounds.width);
+  const right = Math.max(shape.x, shape.x + bounds.width);
+  const top = Math.min(shape.y, shape.y + bounds.height);
+  const bottom = Math.max(shape.y, shape.y + bounds.height);
 
   return {
-    x: shape.x + bounds.width / 2,
-    y: shape.y + bounds.height / 2,
+    left,
+    right,
+    top,
+    bottom,
+    centerX: (left + right) / 2,
+    centerY: (top + bottom) / 2,
   };
 }
 
-function getBoundaryPoint(shape: BoundedShape, toward: Point): Point {
-  const center = getShapeCenter(shape);
-  const dx = toward.x - center.x;
-  const dy = toward.y - center.y;
-  const bounds = getRenderedBounds(shape);
-  const halfWidth = Math.max(1, Math.abs(bounds.width) / 2);
-  const halfHeight = Math.max(1, Math.abs(bounds.height) / 2);
-  const scale = Math.max(Math.abs(dx) / halfWidth, Math.abs(dy) / halfHeight, 1);
+function getShapeCenter(shape: BoundedShape): Point {
+  const bounds = getShapeBounds(shape);
 
   return {
-    x: center.x + dx / scale,
-    y: center.y + dy / scale,
+    x: bounds.centerX,
+    y: bounds.centerY,
   };
+}
+
+function getCardinalAnchorPoint(shape: BoundedShape, toward: Point): Point {
+  const bounds = getShapeBounds(shape);
+  const dx = toward.x - bounds.centerX;
+  const dy = toward.y - bounds.centerY;
+
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    return {
+      x: dx >= 0 ? bounds.right : bounds.left,
+      y: bounds.centerY,
+    };
+  }
+
+  return {
+    x: bounds.centerX,
+    y: dy >= 0 ? bounds.bottom : bounds.top,
+  };
+}
+
+function compactConnectorPoints(points: Point[]) {
+  return points
+    .filter((point, index) => {
+      const previous = points[index - 1];
+      return !previous || Math.abs(previous.x - point.x) > 0.5 || Math.abs(previous.y - point.y) > 0.5;
+    })
+    .flatMap((point) => [point.x, point.y]);
+}
+
+function pointListFromNumbers(points: number[]): Point[] {
+  const pointList: Point[] = [];
+  for (let index = 0; index < points.length - 1; index += 2) {
+    pointList.push({ x: points[index], y: points[index + 1] });
+  }
+  return pointList;
+}
+
+function pointListToNumbers(points: Point[]) {
+  return points.flatMap((point) => [point.x, point.y]);
+}
+
+function getSegmentOrientation(start: Point, end: Point): 'horizontal' | 'vertical' {
+  return Math.abs(end.x - start.x) >= Math.abs(end.y - start.y) ? 'horizontal' : 'vertical';
+}
+
+function moveConnectorSegment(points: Point[], segmentIndex: number, delta: Point) {
+  if (segmentIndex <= 0 || segmentIndex >= points.length - 2) {
+    return points;
+  }
+
+  const nextPoints = points.map((point) => ({ ...point }));
+  const segmentStart = nextPoints[segmentIndex];
+  const segmentEnd = nextPoints[segmentIndex + 1];
+  const orientation = getSegmentOrientation(segmentStart, segmentEnd);
+
+  if (orientation === 'horizontal') {
+    segmentStart.y += delta.y;
+    segmentEnd.y += delta.y;
+  } else {
+    segmentStart.x += delta.x;
+    segmentEnd.x += delta.x;
+  }
+
+  return nextPoints;
 }
 
 function makeConnectorPoints(start: Point, end: Point, routing: 'straight' | 'elbow' = 'straight') {
-  if (routing === 'elbow') {
-    const midX = start.x + (end.x - start.x) / 2;
-    return [start.x, start.y, midX, start.y, midX, end.y, end.x, end.y];
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+
+  if (routing !== 'elbow' || Math.abs(dx) < 4 || Math.abs(dy) < 4) {
+    return [start.x, start.y, end.x, end.y];
   }
 
-  return [start.x, start.y, end.x, end.y];
+  if (Math.abs(dy) > Math.abs(dx) * 1.15) {
+    const midY = start.y + dy / 2;
+    return compactConnectorPoints([
+      start,
+      { x: start.x, y: midY },
+      { x: end.x, y: midY },
+      end,
+    ]);
+  }
+
+  const midX = start.x + dx / 2;
+  return compactConnectorPoints([
+    start,
+    { x: midX, y: start.y },
+    { x: midX, y: end.y },
+    end,
+  ]);
 }
 
 function stripInlineMarkdown(text: string) {
@@ -315,6 +404,7 @@ export function CanvasBoard({
   const [spacePressed, setSpacePressed] = useState(false);
   const [snapPreview, setSnapPreview] = useState<SnapPreview | null>(null);
   const [stageSize, setStageSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
+  const segmentDragRef = useRef<ConnectorSegmentDragState | null>(null);
 
   useEffect(() => {
     const handleResize = () => setStageSize({ width: window.innerWidth, height: window.innerHeight });
@@ -467,12 +557,8 @@ export function CanvasBoard({
     shapes.find((shape) => {
       if (shape.id === ignoredId || shape.type === 'connector' || shape.type === 'pen' || !hasBounds(shape)) return false;
 
-      const bounds = getRenderedBounds(shape);
-      const left = Math.min(shape.x, shape.x + bounds.width) - 18;
-      const right = Math.max(shape.x, shape.x + bounds.width) + 18;
-      const top = Math.min(shape.y, shape.y + bounds.height) - 18;
-      const bottom = Math.max(shape.y, shape.y + bounds.height) + 18;
-      return point.x >= left && point.x <= right && point.y >= top && point.y <= bottom;
+      const bounds = getShapeBounds(shape);
+      return point.x >= bounds.left - 18 && point.x <= bounds.right + 18 && point.y >= bounds.top - 18 && point.y <= bounds.bottom + 18;
     });
 
   const getConnectorPoints = (connector: Extract<BoardShape, { type: 'connector' }>) => {
@@ -486,8 +572,14 @@ export function CanvasBoard({
     const endTarget = findBoundShape(connector.endBindingId);
     const startToward = endTarget ? getShapeCenter(endTarget) : rawEnd;
     const endToward = startTarget ? getShapeCenter(startTarget) : rawStart;
-    const start = startTarget && hasBounds(startTarget) ? getBoundaryPoint(startTarget, startToward) : rawStart;
-    const end = endTarget && hasBounds(endTarget) ? getBoundaryPoint(endTarget, endToward) : rawEnd;
+    const start = startTarget && hasBounds(startTarget) ? getCardinalAnchorPoint(startTarget, startToward) : rawStart;
+    const end = endTarget && hasBounds(endTarget) ? getCardinalAnchorPoint(endTarget, endToward) : rawEnd;
+    const storedPoints = pointListFromNumbers(connector.points);
+    const manualInteriorPoints = connector.routing === 'elbow' && storedPoints.length > 2 ? storedPoints.slice(1, -1) : [];
+
+    if (manualInteriorPoints.length > 0) {
+      return pointListToNumbers([start, ...manualInteriorPoints, end]);
+    }
 
     return makeConnectorPoints(start, end, connector.routing);
   };
@@ -505,7 +597,7 @@ export function CanvasBoard({
     const rawEnd = { x: connector.points[connector.points.length - 2] ?? rawStart.x, y: connector.points[connector.points.length - 1] ?? rawStart.y };
     const otherPoint = handle === 'start' ? rawEnd : rawStart;
     const snapTarget = commit ? findSnapTarget(point, handle === 'start' ? connector.endBindingId : connector.startBindingId) : undefined;
-    const nextPoint = snapTarget && hasBounds(snapTarget) ? getBoundaryPoint(snapTarget, otherPoint) : point;
+    const nextPoint = snapTarget && hasBounds(snapTarget) ? getCardinalAnchorPoint(snapTarget, otherPoint) : point;
 
     updateShape(connector.id, {
       points: handle === 'start' ? [nextPoint.x, nextPoint.y, rawEnd.x, rawEnd.y] : [rawStart.x, rawStart.y, nextPoint.x, nextPoint.y],
@@ -525,7 +617,7 @@ export function CanvasBoard({
     const otherPoint = handle === 'start' ? rawEnd : rawStart;
     setSnapPreview({
       targetId: snapTarget.id,
-      point: getBoundaryPoint(snapTarget, otherPoint),
+      point: getCardinalAnchorPoint(snapTarget, otherPoint),
     });
   };
 
@@ -565,7 +657,7 @@ export function CanvasBoard({
 
     if (draft.type === 'connector') {
       const snapTarget = findSnapTarget(point, draft.startBindingId);
-      const endPoint = snapTarget && hasBounds(snapTarget) ? getBoundaryPoint(snapTarget, { x: draft.points[0], y: draft.points[1] }) : point;
+      const endPoint = snapTarget && hasBounds(snapTarget) ? getCardinalAnchorPoint(snapTarget, { x: draft.points[0], y: draft.points[1] }) : point;
       if (snapTarget && hasBounds(snapTarget)) {
         setSnapPreview({ targetId: snapTarget.id, point: endPoint });
       } else {
@@ -668,6 +760,70 @@ export function CanvasBoard({
     if (!connector) return null;
 
     const { start, end } = getConnectorEndpoints(connector);
+    const connectorPointList = pointListFromNumbers(getConnectorPoints(connector));
+    const renderSegmentHandle = (segmentStart: Point, segmentEnd: Point, segmentIndex: number) => {
+      const orientation = getSegmentOrientation(segmentStart, segmentEnd);
+      const cursor = orientation === 'horizontal' ? 'ns-resize' : 'ew-resize';
+
+      return (
+        <Line
+          key={`${connector.id}-segment-${segmentIndex}`}
+          x={0}
+          y={0}
+          points={[segmentStart.x, segmentStart.y, segmentEnd.x, segmentEnd.y]}
+          stroke="rgba(8, 145, 178, 0.01)"
+          strokeWidth={Math.max(22, connector.strokeWidth + 18)}
+          lineCap="round"
+          lineJoin="round"
+          draggable
+          onMouseEnter={(event) => {
+            const container = event.target.getStage()?.container();
+            if (container) container.style.cursor = cursor;
+          }}
+          onMouseLeave={(event) => {
+            const container = event.target.getStage()?.container();
+            if (container) container.style.cursor = '';
+          }}
+          onClick={(event) => {
+            event.cancelBubble = true;
+            onSelect(connector.id);
+          }}
+          onTap={(event) => {
+            event.cancelBubble = true;
+            onSelect(connector.id);
+          }}
+          onDragStart={(event) => {
+            event.cancelBubble = true;
+            onSelect(connector.id);
+            segmentDragRef.current = {
+              connectorId: connector.id,
+              segmentIndex,
+              points: pointListFromNumbers(getConnectorPoints(connector)),
+            };
+          }}
+          onDragMove={(event) => {
+            event.cancelBubble = true;
+            const dragState = segmentDragRef.current;
+            if (!dragState || dragState.connectorId !== connector.id || dragState.segmentIndex !== segmentIndex) return;
+
+            const delta = { x: event.target.x(), y: event.target.y() };
+            if (Math.abs(delta.x) < 0.5 && Math.abs(delta.y) < 0.5) return;
+
+            const nextPoints = moveConnectorSegment(dragState.points, segmentIndex, delta);
+            dragState.points = nextPoints;
+            event.target.position({ x: 0, y: 0 });
+            updateShape(connector.id, { points: pointListToNumbers(nextPoints) } as Partial<BoardShape>);
+          }}
+          onDragEnd={(event) => {
+            event.cancelBubble = true;
+            event.target.position({ x: 0, y: 0 });
+            segmentDragRef.current = null;
+            const container = event.target.getStage()?.container();
+            if (container) container.style.cursor = '';
+          }}
+        />
+      );
+    };
     const renderHandle = (point: Point, handle: 'start' | 'end') => (
       <Circle
         key={`${connector.id}-${handle}`}
@@ -698,6 +854,14 @@ export function CanvasBoard({
 
     return (
       <>
+        {connector.routing === 'elbow'
+          ? connectorPointList.slice(0, -1).map((point, index) => {
+              const nextPoint = connectorPointList[index + 1];
+              if (!nextPoint || index === 0 || index >= connectorPointList.length - 2) return null;
+              if (Math.hypot(nextPoint.x - point.x, nextPoint.y - point.y) < 16) return null;
+              return renderSegmentHandle(point, nextPoint, index);
+            })
+          : null}
         {renderHandle(start, 'start')}
         {renderHandle(end, 'end')}
       </>
@@ -745,11 +909,23 @@ export function CanvasBoard({
     }
 
     if (shape.type === 'connector') {
+      const connectorPoints = getConnectorPoints(shape);
+      const visualProps = {
+        ...common,
+        points: connectorPoints,
+        stroke: shape.stroke,
+        fill: shape.stroke,
+        strokeWidth: shape.strokeWidth,
+        dash: shape.lineStyle === 'dashed' ? [12, 8] : undefined,
+        lineCap: 'round' as const,
+        lineJoin: 'round' as const,
+      };
+
       return (
         <Group key={shape.id}>
           <Line
             id={`${shape.id}-hit`}
-            points={getConnectorPoints(shape)}
+            points={connectorPoints}
             stroke="rgba(0,0,0,0.01)"
             strokeWidth={Math.max(18, shape.strokeWidth + 14)}
             lineCap="round"
@@ -757,18 +933,7 @@ export function CanvasBoard({
             onClick={() => onSelect(shape.id)}
             onTap={() => onSelect(shape.id)}
           />
-          <Arrow
-            {...common}
-            points={getConnectorPoints(shape)}
-            pointerLength={12}
-            pointerWidth={12}
-            stroke={shape.stroke}
-            fill={shape.stroke}
-            strokeWidth={shape.strokeWidth}
-            dash={shape.lineStyle === 'dashed' ? [12, 8] : undefined}
-            lineCap="round"
-            lineJoin="round"
-          />
+          {shape.arrowHead === 'none' ? <Line {...visualProps} /> : <Arrow {...visualProps} pointerLength={12} pointerWidth={12} />}
         </Group>
       );
     }

@@ -60,15 +60,41 @@ type AgentInput = {
   projectId?: string;
 };
 
-type GeneratedBoardArticle = {
+type GeneratedDiagramNode = {
+  id: string;
   title: string;
-  excerpt: string;
-  content: string;
+  description: string;
+  kind?: string;
+  group?: string;
 };
 
-type GeneratedBoardContent = {
+type GeneratedDiagramEdge = {
+  from: string;
+  to: string;
+  label?: string;
+};
+
+type GeneratedSequenceParticipant = {
+  id: string;
   name: string;
-  articles: GeneratedBoardArticle[];
+  description?: string;
+  kind?: string;
+};
+
+type GeneratedSequenceMessage = {
+  from: string;
+  to: string;
+  label: string;
+  type?: string;
+};
+
+type GeneratedDiagramContent = {
+  name: string;
+  type?: 'flowchart' | 'sequence';
+  nodes: GeneratedDiagramNode[];
+  edges: GeneratedDiagramEdge[];
+  participants?: GeneratedSequenceParticipant[];
+  messages?: GeneratedSequenceMessage[];
 };
 
 type AgentLayout = 'travel' | 'architecture' | 'generic';
@@ -428,34 +454,135 @@ function articleContentToHtml(text: string) {
     .join('');
 }
 
-function normalizeGeneratedBoardContent(value: unknown): GeneratedBoardContent | undefined {
+function normalizeGeneratedDiagramContent(value: unknown): GeneratedDiagramContent | undefined {
   if (!value || typeof value !== 'object') return undefined;
 
-  const board = value as { name?: unknown; articles?: unknown };
-  if (typeof board.name !== 'string' || !Array.isArray(board.articles)) return undefined;
+  const diagram = value as { name?: unknown; type?: unknown; nodes?: unknown; edges?: unknown; participants?: unknown; messages?: unknown };
+  if (typeof diagram.name !== 'string') return undefined;
+  const requestedType = typeof diagram.type === 'string' ? diagram.type.toLowerCase().trim() : '';
+  const shouldParseSequence = requestedType === 'sequence' || Array.isArray(diagram.participants) || Array.isArray(diagram.messages);
 
-  const generatedArticles = board.articles
-    .map((item): GeneratedBoardArticle | undefined => {
-      if (!item || typeof item !== 'object') return undefined;
-      const article = item as { title?: unknown; excerpt?: unknown; content?: unknown };
-      if (typeof article.title !== 'string' || typeof article.content !== 'string') return undefined;
-      const title = article.title.trim();
-      const content = article.content.trim();
-      if (!title || !content) return undefined;
+  if (shouldParseSequence) {
+    const rawParticipants = (Array.isArray(diagram.participants) ? diagram.participants : [])
+      .map((item, index): GeneratedSequenceParticipant | undefined => {
+        if (!item || typeof item !== 'object') return undefined;
+        const participant = item as { id?: unknown; name?: unknown; title?: unknown; description?: unknown; kind?: unknown };
+        const name =
+          typeof participant.name === 'string' && participant.name.trim()
+            ? participant.name.trim()
+            : typeof participant.title === 'string'
+              ? participant.title.trim()
+              : '';
+        if (!name) return undefined;
+        const fallbackId = `participant-${index + 1}`;
+        return {
+          id: normalizeArticleId(typeof participant.id === 'string' && participant.id.trim() ? participant.id : fallbackId),
+          name: name.slice(0, 80),
+          description: typeof participant.description === 'string' ? participant.description.trim().slice(0, 120) : undefined,
+          kind: typeof participant.kind === 'string' ? participant.kind.trim().slice(0, 40) : undefined,
+        };
+      })
+      .filter((item): item is GeneratedSequenceParticipant => Boolean(item))
+      .slice(0, 8);
+
+    const seenParticipantIds = new Set<string>();
+    const participants = rawParticipants.map((participant, index) => {
+      let id = participant.id;
+      if (seenParticipantIds.has(id)) id = `${id}-${index + 1}`;
+      seenParticipantIds.add(id);
+      return { ...participant, id };
+    });
+
+    const participantIds = new Set(participants.map((participant) => participant.id));
+    const messages = (Array.isArray(diagram.messages) ? diagram.messages : [])
+      .map((item): GeneratedSequenceMessage | undefined => {
+        if (!item || typeof item !== 'object') return undefined;
+        const message = item as { from?: unknown; to?: unknown; label?: unknown; title?: unknown; type?: unknown };
+        const from = typeof message.from === 'string' ? normalizeArticleId(message.from) : '';
+        const to = typeof message.to === 'string' ? normalizeArticleId(message.to) : '';
+        const label =
+          typeof message.label === 'string' && message.label.trim()
+            ? message.label.trim()
+            : typeof message.title === 'string'
+              ? message.title.trim()
+              : '';
+        if (!participantIds.has(from) || !participantIds.has(to) || !label) return undefined;
+        return {
+          from,
+          to,
+          label: label.slice(0, 90),
+          type: typeof message.type === 'string' ? message.type.trim().slice(0, 30) : undefined,
+        };
+      })
+      .filter((item): item is GeneratedSequenceMessage => Boolean(item))
+      .slice(0, 24);
+
+    if (participants.length >= 2 && messages.length) {
       return {
-        title: title.slice(0, 120),
-        excerpt: typeof article.excerpt === 'string' && article.excerpt.trim() ? article.excerpt.trim().slice(0, 180) : makeExcerpt(content),
-        content,
+        name: diagram.name.trim().slice(0, 120) || 'Generated sequence diagram',
+        type: 'sequence',
+        nodes: [],
+        edges: [],
+        participants,
+        messages,
+      };
+    }
+
+    if (requestedType === 'sequence') return undefined;
+  }
+
+  if (!Array.isArray(diagram.nodes)) return undefined;
+
+  const rawNodes = diagram.nodes
+    .map((item, index): GeneratedDiagramNode | undefined => {
+      if (!item || typeof item !== 'object') return undefined;
+      const node = item as { id?: unknown; title?: unknown; description?: unknown; kind?: unknown; group?: unknown };
+      const title = typeof node.title === 'string' ? node.title.trim() : '';
+      if (!title) return undefined;
+      const fallbackId = `node-${index + 1}`;
+      return {
+        id: normalizeArticleId(typeof node.id === 'string' && node.id.trim() ? node.id : fallbackId),
+        title: title.slice(0, 80),
+        description: typeof node.description === 'string' ? node.description.trim().slice(0, 160) : '',
+        kind: typeof node.kind === 'string' ? node.kind.trim().slice(0, 40) : undefined,
+        group: typeof node.group === 'string' ? node.group.trim().slice(0, 60) : undefined,
       };
     })
-    .filter((item): item is GeneratedBoardArticle => Boolean(item))
-    .slice(0, 8);
+    .filter((item): item is GeneratedDiagramNode => Boolean(item))
+    .slice(0, 12);
 
-  if (!generatedArticles.length) return undefined;
+  const seenNodeIds = new Set<string>();
+  const nodes = rawNodes.map((node, index) => {
+    let id = node.id;
+    if (seenNodeIds.has(id)) id = `${id}-${index + 1}`;
+    seenNodeIds.add(id);
+    return { ...node, id };
+  });
+
+  if (!nodes.length) return undefined;
+
+  const nodeIds = new Set(nodes.map((node) => node.id));
+  const edges = (Array.isArray(diagram.edges) ? diagram.edges : [])
+    .map((item): GeneratedDiagramEdge | undefined => {
+      if (!item || typeof item !== 'object') return undefined;
+      const edge = item as { from?: unknown; to?: unknown; label?: unknown };
+      const from = typeof edge.from === 'string' ? normalizeArticleId(edge.from) : '';
+      const to = typeof edge.to === 'string' ? normalizeArticleId(edge.to) : '';
+      if (!nodeIds.has(from) || !nodeIds.has(to) || from === to) return undefined;
+      return {
+        from,
+        to,
+        label: typeof edge.label === 'string' ? edge.label.trim().slice(0, 60) : undefined,
+      };
+    })
+    .filter((item): item is GeneratedDiagramEdge => Boolean(item))
+    .slice(0, 18);
 
   return {
-    name: board.name.trim().slice(0, 120) || 'Generated board',
-    articles: generatedArticles,
+    name: diagram.name.trim().slice(0, 120) || 'Generated diagram',
+    type: 'flowchart',
+    nodes,
+    edges,
   };
 }
 
@@ -914,7 +1041,7 @@ app.post('/boards/generate-content', async (context) => {
         messages: [
           {
             role: 'system',
-            content: `${getGenerationInstruction(generationAgent, 'board')} Use ${language}. Return only valid JSON, no markdown fences, no commentary. Schema: {"name":"short board title","articles":[{"title":"node title","excerpt":"one sentence summary","content":"Markdown article content"}]}. Create 5 to 8 article nodes. Each article should be useful as a standalone document and also fit into a coherent visual board.`,
+            content: `${getGenerationInstruction(generationAgent, 'board')} Use ${language}. Return only valid JSON, no markdown fences, no commentary. Generate a visual diagram only, not article cards or long documents. Choose the correct diagram type from the user's request. If the user asks for 时序图, sequence diagram, sequence, interaction flow, login timeline, or API call order, return this exact sequence schema: {"name":"short title","type":"sequence","participants":[{"id":"stable-id","name":"participant name","description":"optional short role","kind":"client|gateway|service|database|cache|queue|external"}],"messages":[{"from":"participant id","to":"participant id","label":"short message/action","type":"request|response|async"}]}. For sequence diagrams create 3 to 7 participants and 6 to 16 ordered messages; messages must be in chronological top-to-bottom order. Otherwise return this flowchart schema: {"name":"short diagram title","type":"flowchart","nodes":[{"id":"stable-id","title":"short node label","description":"short text inside the box","kind":"client|gateway|service|database|cache|queue|external|risk","group":"optional layer/group"}],"edges":[{"from":"source node id","to":"target node id","label":"short flow label"}]}. For flowcharts create 5 to 10 visual nodes and 5 to 14 meaningful edges. Keep all text concise so it fits inside shapes.`,
           },
           {
             role: 'user',
@@ -934,30 +1061,11 @@ app.post('/boards/generate-content', async (context) => {
 
     const data = (await response.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
     const content = readMessageContent(data.choices?.[0]?.message?.content);
-    const generatedBoard = normalizeGeneratedBoardContent(JSON.parse(extractJsonObject(content)));
+    const generatedBoard = normalizeGeneratedDiagramContent(JSON.parse(extractJsonObject(content)));
 
     if (!generatedBoard) {
       return context.json({ error: 'Board generation returned invalid content' }, 502);
     }
-
-    const now = new Date();
-    const generatedArticles = generatedBoard.articles.map((article) => {
-      const articleId = normalizeArticleId(`generated-${randomUUID()}`);
-      return {
-        userId,
-        workspaceId,
-        projectId,
-        articleId,
-        title: article.title,
-        excerpt: article.excerpt,
-        content: textToArticleContent(article.content),
-        html: articleContentToHtml(article.content),
-        boardId: null,
-        updatedAt: now,
-      };
-    });
-
-    await db.insert(articles).values(generatedArticles);
 
     return context.json({
       board: {
@@ -966,13 +1074,13 @@ app.post('/boards/generate-content', async (context) => {
         agentId: generationAgent.agentId,
         agentName: generationAgent.name,
         agentLayout: generationAgent.layout,
-        articles: generatedArticles.map((article) => ({
-          articleId: article.articleId,
-          title: article.title,
-          excerpt: article.excerpt,
-          createdAt: now,
-          updatedAt: now,
-        })),
+        diagram: {
+          type: generatedBoard.type,
+          nodes: generatedBoard.nodes,
+          edges: generatedBoard.edges,
+          participants: generatedBoard.participants,
+          messages: generatedBoard.messages,
+        },
       },
     });
   } catch (error) {

@@ -18,6 +18,8 @@ import { Topbar } from './components/Topbar';
 import { ARTICLE_REFERENCE_MIN_HEIGHT, ARTICLE_REFERENCE_WIDTH, getArticleReferenceLayout } from './articleLayout';
 import { getAgentLayout, getGenerationAgents } from './agents';
 import { createSeedShapes } from './boardData';
+import { buildGeneratedDiagramShapes, hasGeneratedDiagramContent } from './diagramGeneration';
+import type { GeneratedDiagram } from './diagramGeneration';
 import { messages } from './i18n';
 import type { Messages } from './i18n';
 import type { AgentLayout, AgentSummary, ArticleSummary, BoardShape, BoardSnapshot, BoardStyle, Language, Point, Tool } from './types';
@@ -48,6 +50,7 @@ type GeneratedBoardResponse = {
     agent?: string;
     agentId?: string;
     agentLayout?: AgentLayout;
+    diagram?: GeneratedDiagram;
     articles?: Array<Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>>;
   };
 };
@@ -791,13 +794,16 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
       if (!response.ok) throw new Error('Failed to generate board');
 
       const data = (await response.json()) as GeneratedBoardResponse;
+      const generatedDiagram = data.board?.diagram;
       const generatedArticles = data.board?.articles ?? [];
-      if (!generatedArticles.length) throw new Error('Missing generated articles');
+      if (!hasGeneratedDiagramContent(generatedDiagram) && !generatedArticles.length) throw new Error('Missing generated board');
 
       const generatedName = data.board?.name?.trim() || t.appTitle;
       const generatedLayout = data.board?.agentLayout || getAgentLayout(data.board?.agentId || data.board?.agent || aiBoardAgentId);
       const nextBoardId = createBoardId();
-      const nextShapes = buildGeneratedBoardShapes(generatedArticles, generatedName, generatedLayout);
+      const nextShapes = hasGeneratedDiagramContent(generatedDiagram)
+        ? buildGeneratedDiagramShapes(generatedDiagram, generatedName, generatedLayout)
+        : buildGeneratedBoardShapes(generatedArticles, generatedName, generatedLayout);
       setBoardId(nextBoardId);
       setWorkspaceId(workspaceId);
       setProjectId(projectId);
