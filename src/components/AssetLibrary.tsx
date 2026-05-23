@@ -33,6 +33,23 @@ function readFileAsDataUrl(file: File) {
   });
 }
 
+function AssetCardSkeleton() {
+  return (
+    <>
+      {Array.from({ length: 3 }).map((_, index) => (
+        <article key={index} className="asset-card skeleton-card asset-card-skeleton" aria-hidden="true">
+          <div className="asset-preview asset-preview-skeleton" />
+          <div className="asset-card-body">
+            <span className="skeleton-line title" />
+            <span className="skeleton-line" />
+            <span className="skeleton-line" />
+          </div>
+        </article>
+      ))}
+    </>
+  );
+}
+
 function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEndpoint' | 't'>) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { getToken } = useAuth();
@@ -41,7 +58,9 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
   const [prompt, setPrompt] = useState('');
   const [size, setSize] = useState('1024x1024');
   const [loading, setLoading] = useState(false);
+  const [assetsLoading, setAssetsLoading] = useState(false);
   const [isAddOpen, setIsAddOpen] = useState(false);
+  const [previewAsset, setPreviewAsset] = useState<AssetItem | null>(null);
   const [activeTab, setActiveTab] = useState<'upload' | 'generate'>('upload');
   const [dragActive, setDragActive] = useState(false);
   const endpoint = apiEndpoint?.replace(/\/$/, '');
@@ -53,6 +72,7 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
     }
 
     setLoading(true);
+    setAssetsLoading(true);
     setStatus(t.loading);
     try {
       const token = await getToken();
@@ -69,6 +89,7 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
     } catch {
       setStatus(t.assetsLoadFailed);
     } finally {
+      setAssetsLoading(false);
       setLoading(false);
     }
   };
@@ -233,12 +254,32 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
     void loadAssets();
   }, []);
 
+  useEffect(() => {
+    if (!isAddOpen && !previewAsset) return;
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+
+      if (previewAsset) {
+        setPreviewAsset(null);
+        return;
+      }
+
+      setIsAddOpen(false);
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isAddOpen, previewAsset]);
+
+  const showAssetSkeletons = assetsLoading && assets.length === 0;
+
   return (
     <>
-      <section className="board-home-section">
+      <section className="board-home-section asset-library-section">
         <div className="board-home-section-header">
           <h2>{t.assets}</h2>
-          <div className="board-home-actions left">
+          <div className="board-home-actions">
             <input
               ref={fileInputRef}
               className="file-input"
@@ -264,30 +305,63 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
         {status ? <p className="board-home-status">{status}</p> : null}
 
         <div className="asset-grid">
-          {assets.length === 0 && !loading ? <div className="empty-state">{t.noAssets}</div> : null}
-          {assets.map((asset) => (
+          {showAssetSkeletons ? <AssetCardSkeleton /> : null}
+          {assets.length === 0 && !loading && !showAssetSkeletons ? <div className="empty-state">{t.noAssets}</div> : null}
+          {!showAssetSkeletons ? assets.map((asset) => (
             <article key={asset.assetId} className="asset-card">
-              <div className="asset-preview">
-                {asset.kind === 'image' ? (
-                  <img src={asset.dataUrl} alt={asset.name} />
-                ) : (
-                  <video src={asset.dataUrl} controls preload="metadata" />
-                )}
-              </div>
-              <div className="asset-card-body">
-                <div>
+              <button
+                type="button"
+                className="asset-card-open"
+                aria-label={asset.name}
+                onPointerUp={(event) => {
+                  if (event.button !== 0) return;
+                  setPreviewAsset(asset);
+                }}
+                onClick={() => setPreviewAsset(asset)}
+              >
+                <div className="asset-preview">
+                  {asset.kind === 'image' ? (
+                    <img src={asset.dataUrl} alt={asset.name} />
+                  ) : (
+                    <video src={asset.dataUrl} muted playsInline preload="metadata" />
+                  )}
+                </div>
+                <div className="asset-card-body">
                   <h3>{asset.name}</h3>
                   <p>
-                    {asset.kind === 'image' ? t.imageAsset : t.videoAsset} · {new Date(asset.updatedAt).toLocaleString()}
+                    <span>{asset.kind === 'image' ? t.imageAsset : t.videoAsset}</span>
+                    <span>{new Date(asset.updatedAt).toLocaleString()}</span>
                   </p>
+                  {asset.prompt ? <p className="asset-prompt">{asset.prompt}</p> : null}
                 </div>
-                <button type="button" className="icon-button" title={t.deleteAsset} aria-label={t.deleteAsset} disabled={loading} onClick={() => deleteAsset(asset.assetId)}>
-                  <Trash2 size={16} />
-                </button>
-              </div>
-              {asset.prompt ? <p className="asset-prompt">{asset.prompt}</p> : null}
+              </button>
+              <button
+                type="button"
+                className="icon-button asset-delete-button"
+                title={t.deleteAsset}
+                aria-label={t.deleteAsset}
+                disabled={loading}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void deleteAsset(asset.assetId);
+                }}
+              >
+                <Trash2 size={16} />
+              </button>
+              <button
+                type="button"
+                className="ghost-button asset-delete-inline"
+                disabled={loading}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void deleteAsset(asset.assetId);
+                }}
+              >
+                <Trash2 size={16} />
+                {t.deleteAsset}
+              </button>
             </article>
-          ))}
+          )) : null}
         </div>
       </section>
 
@@ -362,6 +436,32 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
                 </div>
               </div>
             )}
+          </section>
+        </div>
+      ) : null}
+
+      {previewAsset ? (
+        <div className="modal-backdrop asset-preview-backdrop" role="presentation" onMouseDown={() => setPreviewAsset(null)}>
+          <section className="asset-modal asset-preview-modal" role="dialog" aria-modal="true" aria-labelledby="asset-preview-title" onMouseDown={(event) => event.stopPropagation()}>
+            <div className="asset-modal-header">
+              <div>
+                <h2 id="asset-preview-title">{previewAsset.name}</h2>
+                <p>
+                  {previewAsset.kind === 'image' ? t.imageAsset : t.videoAsset} · {new Date(previewAsset.updatedAt).toLocaleString()}
+                </p>
+              </div>
+              <button type="button" className="icon-button" title={t.close} aria-label={t.close} onClick={() => setPreviewAsset(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="asset-preview-stage">
+              {previewAsset.kind === 'image' ? (
+                <img src={previewAsset.dataUrl} alt={previewAsset.name} />
+              ) : (
+                <video src={previewAsset.dataUrl} controls playsInline preload="metadata" />
+              )}
+            </div>
+            {previewAsset.prompt ? <p className="asset-preview-prompt">{previewAsset.prompt}</p> : null}
           </section>
         </div>
       ) : null}
