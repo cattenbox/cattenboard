@@ -76,6 +76,10 @@ function AgentEditor({
   const changeVersionRef = useRef(0);
   const lastSavedVersionRef = useRef(0);
   const loadingRef = useRef(Boolean(agentId));
+  const getAgentToken = useCallback(
+    () => (workspaceId && workspaceId !== 'default' ? getToken({ organizationId: workspaceId, skipCache: true }) : getToken()),
+    [getToken, workspaceId],
+  );
 
   const markDirty = useCallback(() => {
     if (loadingRef.current) return;
@@ -97,7 +101,7 @@ function AgentEditor({
     setSaveStatus('');
     loadingRef.current = true;
     try {
-      const token = await getToken();
+      const token = await getAgentToken();
       const response = await fetch(`${endpoint}/agents/${encodeURIComponent(nextAgentId)}`, {
         headers: {
           Authorization: `Bearer ${token}`,
@@ -136,7 +140,7 @@ function AgentEditor({
       loadingRef.current = false;
       setLoading(false);
     }
-  }, [endpoint, getToken, initialProjectId, initialWorkspaceId, markClean, onNotify, t.agentLoadFailed, t.untitledAgent]);
+  }, [endpoint, getAgentToken, initialProjectId, initialWorkspaceId, markClean, onNotify, t.agentLoadFailed, t.untitledAgent]);
 
   const saveAgent = useCallback(async (mode: 'manual' | 'auto' = 'manual') => {
     if (!endpoint) {
@@ -157,7 +161,7 @@ function AgentEditor({
     setSaving(true);
     setSaveStatus(mode === 'auto' ? t.autosaving : t.saving);
     try {
-      const token = await getToken();
+      const token = await getAgentToken();
       const response = await fetch(`${endpoint}/agents/${encodeURIComponent(currentAgentId)}`, {
         method: 'PUT',
         headers: {
@@ -191,7 +195,7 @@ function AgentEditor({
   }, [
     currentAgentId,
     endpoint,
-    getToken,
+    getAgentToken,
     name,
     onNotify,
     projectId,
@@ -227,7 +231,7 @@ function AgentEditor({
     setSaveStatus(t.improvingAgent);
     onNotify?.(t.improvingAgent);
     try {
-      const token = await getToken();
+      const token = await getAgentToken();
       const response = await fetch(`${endpoint}/agents/optimize-prompt`, {
         method: 'POST',
         headers: {
@@ -260,7 +264,7 @@ function AgentEditor({
     }
   }, [
     endpoint,
-    getToken,
+    getAgentToken,
     language,
     markDirty,
     name,

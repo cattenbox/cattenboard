@@ -1307,13 +1307,14 @@ export function ArticleList({
   const queryClient = useQueryClient();
   const endpoint = apiEndpoint?.replace(/\/$/, '');
   const [status, setStatus] = useState('');
+  const getArticleToken = () => (workspaceId && workspaceId !== 'default' ? getToken({ organizationId: workspaceId, skipCache: true }) : getToken());
 
   const articlesQuery = useQuery({
     queryKey: ['articles', endpoint, workspaceId, projectId],
     enabled: Boolean(endpoint),
     queryFn: async () => {
       if (!endpoint) return [];
-      const token = await getToken();
+      const token = await getArticleToken();
       const query = `workspaceId=${encodeURIComponent(workspaceId)}&projectId=${encodeURIComponent(projectId)}`;
       const response = await fetch(`${endpoint}/articles?${query}`, {
         headers: {
@@ -1341,7 +1342,7 @@ export function ArticleList({
   const deleteArticleMutation = useMutation({
     mutationFn: async (articleId: string) => {
       if (!endpoint) throw new Error('Missing endpoint');
-      const token = await getToken();
+      const token = await getArticleToken();
       const response = await fetch(`${endpoint}/articles/${encodeURIComponent(articleId)}`, {
         method: 'DELETE',
         headers: {

@@ -317,7 +317,7 @@ function AgentRoute(props: AgentRouteProps) {
 
 export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   const navigate = useNavigate();
-  const { getToken, isSignedIn } = useAuth();
+  const { getToken, isSignedIn, orgId } = useAuth();
   const importInputRef = useRef<HTMLInputElement>(null);
   const configuredApiEndpoint = import.meta.env.VITE_API_ENDPOINT as string | undefined;
   const apiEndpoint = configuredApiEndpoint?.trim() || window.location.origin;
@@ -348,6 +348,17 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   const [position, setPosition] = useState<Point>({ x: window.innerWidth / 2 - 60, y: window.innerHeight / 2 + 24 });
   const boardChangeVersionRef = useRef(0);
   const lastSavedBoardVersionRef = useRef(0);
+
+  const getActiveWorkspaceToken = useCallback(() => {
+    return workspaceId && workspaceId !== 'default' ? getToken({ organizationId: workspaceId, skipCache: true }) : getToken();
+  }, [getToken, workspaceId]);
+
+  useEffect(() => {
+    if (isSignedIn && orgId && workspaceId !== orgId) {
+      setWorkspaceId(orgId);
+      setProjectId('default');
+    }
+  }, [isSignedIn, orgId, workspaceId]);
 
   const notify = useCallback((message: string) => {
     setToastMessage(message);
@@ -395,7 +406,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     const controller = new AbortController();
     const loadAgents = async () => {
       try {
-        const token = await getToken();
+        const token = await getActiveWorkspaceToken();
         const query = `workspaceId=${encodeURIComponent(workspaceId)}&projectId=${encodeURIComponent(projectId)}`;
         const response = await fetch(`${apiEndpoint.replace(/\/$/, '')}/agents?${query}`, {
           headers: {
@@ -414,7 +425,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
 
     void loadAgents();
     return () => controller.abort();
-  }, [aiBoardOpen, apiEndpoint, getToken, isSignedIn, projectId, workspaceId]);
+  }, [aiBoardOpen, apiEndpoint, getActiveWorkspaceToken, isSignedIn, projectId, workspaceId]);
 
   useEffect(() => {
     if (!availableAiBoardAgents.length) {
@@ -436,7 +447,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
       setSaveStatus(mode === 'auto' ? t.autosaving : t.saving);
 
       try {
-        const token = await getToken();
+        const token = await getActiveWorkspaceToken();
         const response = await fetch(`${apiEndpoint.replace(/\/$/, '')}/boards/${encodeURIComponent(snapshot.boardId)}`, {
           method: 'PUT',
           headers: {
@@ -462,7 +473,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
         setBoardSaving(false);
       }
     },
-    [apiEndpoint, authEnabled, getToken, isSignedIn, snapshot, t.authSetupRequired, t.autosaved, t.autosaving, t.noDatabase, t.saveFailed, t.saved, t.saving],
+    [apiEndpoint, authEnabled, getActiveWorkspaceToken, isSignedIn, snapshot, t.authSetupRequired, t.autosaved, t.autosaving, t.noDatabase, t.saveFailed, t.saved, t.saving],
   );
 
   useEffect(() => {
@@ -776,7 +787,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     setAiBoardGenerating(true);
     notify(t.generatingBoard);
     try {
-      const token = await getToken();
+      const token = await getActiveWorkspaceToken();
       const response = await fetch(`${endpoint}/boards/generate-content`, {
         method: 'POST',
         headers: {

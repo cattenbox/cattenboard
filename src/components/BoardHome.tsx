@@ -1,6 +1,6 @@
-import { SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
+import { SignedIn, SignedOut, UserButton, useAuth, useOrganization, useOrganizationList } from '@clerk/clerk-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, ChevronDown, FilePlus2, FileText, FileUp, FolderOpen, Images, LayoutGrid, List, Plus, RefreshCw, Send, Sparkles, Trash2 } from 'lucide-react';
+import { Bot, ChevronDown, FilePlus2, FileText, FileUp, FolderOpen, Images, LayoutGrid, List, Plus, RefreshCw, Send, Sparkles, Trash2, UserPlus } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useEffect, useMemo, useState } from 'react';
 import { AgentSelect } from './AgentSelect';
@@ -13,7 +13,7 @@ import { getAgentLayout, getGenerationAgents } from '../agents';
 import { buildGeneratedDiagramShapes, hasGeneratedDiagramContent } from '../diagramGeneration';
 import type { GeneratedDiagram } from '../diagramGeneration';
 import type { Messages } from '../i18n';
-import type { AgentLayout, AgentSummary, ArticleSummary, BoardShape, BoardSnapshot, BoardSummary, Language, ProjectSummary, WorkspaceSummary } from '../types';
+import type { AgentLayout, AgentSummary, ArticleSummary, BoardShape, BoardSnapshot, BoardSummary, Language, ProjectSummary } from '../types';
 
 export type HomeViewMode = 'cards' | 'list';
 type HomeSection = 'generate' | 'boards' | 'articles' | 'agents';
@@ -71,6 +71,12 @@ type Scope = {
   workspaceId: string;
   projectId: string;
 };
+
+type GetToken = ReturnType<typeof useAuth>['getToken'];
+
+function getWorkspaceToken(getToken: GetToken, workspaceId: string) {
+  return workspaceId && workspaceId !== 'default' ? getToken({ organizationId: workspaceId, skipCache: true }) : getToken();
+}
 
 function ViewModeToggle({ mode, t, onChange }: { mode: HomeViewMode; t: Messages; onChange: (mode: HomeViewMode) => void }) {
   return (
@@ -200,7 +206,7 @@ function HomeGenerationBox({
     enabled: Boolean(endpoint),
     queryFn: async () => {
       if (!endpoint) return [];
-      const token = await getToken();
+      const token = await getWorkspaceToken(getToken, scope.workspaceId);
       const query = `workspaceId=${encodeURIComponent(scope.workspaceId)}&projectId=${encodeURIComponent(scope.projectId)}`;
       const response = await fetch(`${endpoint}/agents?${query}`, {
         headers: {
@@ -240,7 +246,7 @@ function HomeGenerationBox({
     setGenerating(true);
     setStatus(kind === 'board' ? t.generatingBoard : t.generatingContent);
     try {
-      const token = await getToken();
+      const token = await getWorkspaceToken(getToken, scope.workspaceId);
       const response = await fetch(`${endpoint}/${kind === 'board' ? 'boards/generate-content' : 'articles/generate-document'}`, {
         method: 'POST',
         headers: {
@@ -480,7 +486,7 @@ function SavedBoardList({
     enabled: Boolean(listUrl),
     queryFn: async () => {
       if (!listUrl) return [];
-      const token = await getToken();
+      const token = await getWorkspaceToken(getToken, scope.workspaceId);
       const response = await fetch(listUrl, {
         headers: {
           Authorization: `Bearer ${token}`,
@@ -509,7 +515,7 @@ function SavedBoardList({
 
     setOpeningBoardId(boardId);
     try {
-      const token = await getToken();
+      const token = await getWorkspaceToken(getToken, scope.workspaceId);
       const response = await fetch(`${apiEndpoint.replace(/\/$/, '')}/boards/${encodeURIComponent(boardId)}`, {
         headers: {
           Authorization: `Bearer ${token}`,
@@ -533,7 +539,7 @@ function SavedBoardList({
   const deleteBoardMutation = useMutation({
     mutationFn: async (boardId: string) => {
       if (!apiEndpoint) throw new Error('Missing endpoint');
-      const token = await getToken();
+      const token = await getWorkspaceToken(getToken, scope.workspaceId);
       const response = await fetch(`${apiEndpoint.replace(/\/$/, '')}/boards/${encodeURIComponent(boardId)}`, {
         method: 'DELETE',
         headers: {
@@ -687,7 +693,7 @@ function AgentList({
     enabled: Boolean(listUrl),
     queryFn: async () => {
       if (!listUrl) return [];
-      const token = await getToken();
+      const token = await getWorkspaceToken(getToken, scope.workspaceId);
       const response = await fetch(listUrl, {
         headers: {
           Authorization: `Bearer ${token}`,
@@ -714,7 +720,7 @@ function AgentList({
   const deleteAgentMutation = useMutation({
     mutationFn: async (agentId: string) => {
       if (!endpoint) throw new Error('Missing endpoint');
-      const token = await getToken();
+      const token = await getWorkspaceToken(getToken, scope.workspaceId);
       const response = await fetch(`${endpoint}/agents/${encodeURIComponent(agentId)}`, {
         method: 'DELETE',
         headers: {
@@ -878,140 +884,242 @@ export function BoardHome({
         <AuthPanel t={t} />
       </SignedOut>
       <SignedIn>
-        <header className="board-home-header">
-          <div className="brand">
-            <div className="mark" />
-            <div>
-              <WorkspaceSwitcher apiEndpoint={apiEndpoint} scope={scope} t={t} onScopeChange={setScope} />
-              <p>{t.boardLibrarySubtitle}</p>
-            </div>
-          </div>
-          <div className="board-home-actions">
-            <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
-            <ThemeToggle t={t} />
-            <button type="button" className="ghost-button" onClick={onOpenAssets}>
-              <Images size={16} />
-              {t.assetLibrary}
-            </button>
-            <UserButton />
-          </div>
-        </header>
-        <div className="board-home-layout">
-          <aside className="home-sidebar" aria-label={t.boardLibrary}>
-            <ProjectNav apiEndpoint={apiEndpoint} scope={scope} t={t} onScopeChange={setScope} />
-            <button type="button" className={activeSection === 'generate' ? 'active' : ''} onClick={() => setActiveSection('generate')}>
-              <Sparkles size={16} />
-              <span>{t.homeComposerNav}</span>
-            </button>
-            <button type="button" className={activeSection === 'boards' ? 'active' : ''} onClick={() => setActiveSection('boards')}>
-              <LayoutGrid size={16} />
-              <span>{t.boards}</span>
-            </button>
-            <button type="button" className={activeSection === 'articles' ? 'active' : ''} onClick={() => setActiveSection('articles')}>
-              <FileText size={16} />
-              <span>{t.articles}</span>
-            </button>
-            <button type="button" className={activeSection === 'agents' ? 'active' : ''} onClick={() => setActiveSection('agents')}>
-              <Bot size={16} />
-              <span>{t.agents}</span>
-            </button>
-          </aside>
-          <div className="home-content">
-            {activeSection === 'generate' ? (
-              <HomeGenerationBox apiEndpoint={apiEndpoint} language={language} scope={scope} t={t} onOpenArticle={onOpenArticle} onOpenBoard={onOpenBoard} />
-            ) : activeSection === 'boards' ? (
-              <SavedBoardList
-                apiEndpoint={apiEndpoint}
-                t={t}
-                onNewBoard={onNewBoard}
-                onImport={onImport}
-                onOpenBoard={onOpenBoard}
-                scope={scope}
-                viewMode={boardViewMode}
-                viewToggle={<ViewModeToggle mode={boardViewMode} t={t} onChange={setBoardViewMode} />}
-              />
-            ) : activeSection === 'articles' ? (
-              <ArticleList
-                apiEndpoint={apiEndpoint}
-                t={t}
-                onOpenArticle={onOpenArticle}
-                workspaceId={scope.workspaceId}
-                projectId={scope.projectId}
-                viewMode={articleViewMode}
-                viewToggle={<ViewModeToggle mode={articleViewMode} t={t} onChange={setArticleViewMode} />}
-              />
-            ) : (
-              <AgentList
-                apiEndpoint={apiEndpoint}
-                t={t}
-                onOpenAgent={onOpenAgent}
-                scope={scope}
-                viewMode={agentViewMode}
-                viewToggle={<ViewModeToggle mode={agentViewMode} t={t} onChange={setAgentViewMode} />}
-              />
-            )}
-          </div>
-        </div>
+        <OrganizationWorkspaceGate scope={scope} t={t} onScopeChange={setScope}>
+          {(activeScope) => (
+            <>
+              <header className="board-home-header">
+                <div className="brand">
+                  <div className="mark" />
+                  <div>
+                    <WorkspaceSwitcher scope={activeScope} t={t} onScopeChange={setScope} />
+                    <p>{t.boardLibrarySubtitle}</p>
+                  </div>
+                </div>
+                <div className="board-home-actions">
+                  <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
+                  <ThemeToggle t={t} />
+                  <button type="button" className="ghost-button" onClick={onOpenAssets}>
+                    <Images size={16} />
+                    {t.assetLibrary}
+                  </button>
+                  <UserButton />
+                </div>
+              </header>
+              <div className="board-home-layout">
+                <aside className="home-sidebar" aria-label={t.boardLibrary}>
+                  <ProjectNav apiEndpoint={apiEndpoint} scope={activeScope} t={t} onScopeChange={setScope} />
+                  <button type="button" className={activeSection === 'generate' ? 'active' : ''} onClick={() => setActiveSection('generate')}>
+                    <Sparkles size={16} />
+                    <span>{t.homeComposerNav}</span>
+                  </button>
+                  <button type="button" className={activeSection === 'boards' ? 'active' : ''} onClick={() => setActiveSection('boards')}>
+                    <LayoutGrid size={16} />
+                    <span>{t.boards}</span>
+                  </button>
+                  <button type="button" className={activeSection === 'articles' ? 'active' : ''} onClick={() => setActiveSection('articles')}>
+                    <FileText size={16} />
+                    <span>{t.articles}</span>
+                  </button>
+                  <button type="button" className={activeSection === 'agents' ? 'active' : ''} onClick={() => setActiveSection('agents')}>
+                    <Bot size={16} />
+                    <span>{t.agents}</span>
+                  </button>
+                </aside>
+                <div className="home-content">
+                  {activeSection === 'generate' ? (
+                    <HomeGenerationBox apiEndpoint={apiEndpoint} language={language} scope={activeScope} t={t} onOpenArticle={onOpenArticle} onOpenBoard={onOpenBoard} />
+                  ) : activeSection === 'boards' ? (
+                    <SavedBoardList
+                      apiEndpoint={apiEndpoint}
+                      t={t}
+                      onNewBoard={onNewBoard}
+                      onImport={onImport}
+                      onOpenBoard={onOpenBoard}
+                      scope={activeScope}
+                      viewMode={boardViewMode}
+                      viewToggle={<ViewModeToggle mode={boardViewMode} t={t} onChange={setBoardViewMode} />}
+                    />
+                  ) : activeSection === 'articles' ? (
+                    <ArticleList
+                      apiEndpoint={apiEndpoint}
+                      t={t}
+                      onOpenArticle={onOpenArticle}
+                      workspaceId={activeScope.workspaceId}
+                      projectId={activeScope.projectId}
+                      viewMode={articleViewMode}
+                      viewToggle={<ViewModeToggle mode={articleViewMode} t={t} onChange={setArticleViewMode} />}
+                    />
+                  ) : (
+                    <AgentList
+                      apiEndpoint={apiEndpoint}
+                      t={t}
+                      onOpenAgent={onOpenAgent}
+                      scope={activeScope}
+                      viewMode={agentViewMode}
+                      viewToggle={<ViewModeToggle mode={agentViewMode} t={t} onChange={setAgentViewMode} />}
+                    />
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+        </OrganizationWorkspaceGate>
       </SignedIn>
     </main>
   );
 }
 
-function WorkspaceSwitcher({
-  apiEndpoint,
+function OrganizationWorkspaceGate({
+  children,
   scope,
   t,
   onScopeChange,
-}: Pick<BoardHomeProps, 'apiEndpoint' | 't'> & {
+}: Pick<BoardHomeProps, 't'> & {
+  scope: Scope;
+  onScopeChange: (scope: Scope) => void;
+  children: (scope: Scope) => ReactNode;
+}) {
+  const auth = useAuth();
+  const { isLoaded, createOrganization, setActive, userMemberships } = useOrganizationList({ userMemberships: true });
+  const [workspaceName, setWorkspaceName] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [status, setStatus] = useState('');
+  const memberships = userMemberships.data ?? [];
+  const firstWorkspaceId = memberships[0]?.organization.id;
+
+  useEffect(() => {
+    if (!auth.isSignedIn || !isLoaded || auth.orgId || !firstWorkspaceId || !setActive) return;
+    void setActive({ organization: firstWorkspaceId });
+  }, [auth.isSignedIn, auth.orgId, firstWorkspaceId, isLoaded, setActive]);
+
+  useEffect(() => {
+    if (auth.isSignedIn && auth.orgId && scope.workspaceId !== auth.orgId) {
+      onScopeChange({ workspaceId: auth.orgId, projectId: 'default' });
+    }
+  }, [auth.isSignedIn, auth.orgId, onScopeChange, scope.workspaceId]);
+
+  const createWorkspace = async () => {
+    if (!isLoaded || !createOrganization || !setActive) return;
+
+    setSubmitting(true);
+    setStatus('');
+    try {
+      const organization = await createOrganization({ name: workspaceName.trim() || t.newWorkspace });
+      await setActive({ organization: organization.id });
+      onScopeChange({ workspaceId: organization.id, projectId: 'default' });
+      setWorkspaceName('');
+      void userMemberships.revalidate?.();
+    } catch {
+      setStatus(t.workspaceCreateFailed);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (!auth.isLoaded || !isLoaded || userMemberships.isLoading) {
+    return (
+      <section className="auth-config-panel">
+        <p className="board-home-status">{t.loading}</p>
+      </section>
+    );
+  }
+
+  if (!auth.orgId) {
+    return (
+      <section className="auth-config-panel">
+        <h2>{t.organizationRequiredTitle}</h2>
+        <p className="board-home-status">{t.organizationRequiredSubtitle}</p>
+        {memberships.length ? (
+          <div className="workspace-project-group">
+            {memberships.map((membership) => (
+              <button key={membership.organization.id} type="button" disabled={submitting} onClick={() => void setActive?.({ organization: membership.organization.id })}>
+                {membership.organization.name}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        <div className="workspace-project-create editing">
+          <input value={workspaceName} placeholder={t.workspaceNamePlaceholder} disabled={submitting} onChange={(event) => setWorkspaceName(event.target.value)} />
+          <div className="create-actions">
+            <button type="button" disabled={submitting} onClick={() => void createWorkspace()}>
+              {t.confirm}
+            </button>
+          </div>
+        </div>
+        {status ? <p className="board-home-status">{status}</p> : null}
+      </section>
+    );
+  }
+
+  const activeScope = {
+    workspaceId: auth.orgId,
+    projectId: scope.workspaceId === auth.orgId ? scope.projectId : 'default',
+  };
+
+  return <>{children(activeScope)}</>;
+}
+
+function WorkspaceSwitcher({
+  scope,
+  t,
+  onScopeChange,
+}: Pick<BoardHomeProps, 't'> & {
   scope: Scope;
   onScopeChange: (scope: Scope) => void;
 }) {
-  const { getToken } = useAuth();
-  const queryClient = useQueryClient();
-  const endpoint = apiEndpoint?.replace(/\/$/, '');
+  const auth = useAuth();
+  const { organization } = useOrganization();
+  const { isLoaded, createOrganization, setActive, userMemberships } = useOrganizationList({ userMemberships: true });
   const [workspaceName, setWorkspaceName] = useState('');
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteStatus, setInviteStatus] = useState('');
   const [open, setOpen] = useState(false);
   const [creating, setCreating] = useState(false);
-
-  const workspacesQuery = useQuery({
-    queryKey: ['workspaces', endpoint],
-    enabled: Boolean(endpoint),
-    queryFn: async () => {
-      if (!endpoint) return [];
-      const token = await getToken();
-      const response = await fetch(`${endpoint}/workspaces`, { headers: { Authorization: `Bearer ${token}` } });
-      if (!response.ok) throw new Error('Failed to load workspaces');
-      const data = (await response.json()) as { workspaces?: WorkspaceSummary[] };
-      return data.workspaces ?? [];
-    },
-  });
-
-  const workspaces = workspacesQuery.data ?? [];
-  const currentWorkspace = workspaces.find((workspace) => workspace.workspaceId === scope.workspaceId);
+  const [submitting, setSubmitting] = useState(false);
+  const [inviting, setInviting] = useState(false);
+  const workspaces = userMemberships.data?.map((membership) => membership.organization) ?? [];
+  const currentWorkspace = organization || workspaces.find((workspace) => workspace.id === (auth.orgId || scope.workspaceId));
+  const canInvite =
+    auth.isSignedIn &&
+    Boolean(organization) &&
+    (auth.has({ permission: 'org:sys_memberships:manage' }) || auth.has({ role: 'org:admin' }));
 
   useEffect(() => {
-    const firstWorkspace = workspaces[0];
-    if (firstWorkspace && !workspaces.some((workspace) => workspace.workspaceId === scope.workspaceId)) {
-      onScopeChange({ workspaceId: firstWorkspace.workspaceId, projectId: 'default' });
-    }
-  }, [onScopeChange, scope.workspaceId, workspaces]);
+    setInviteEmail('');
+    setInviteStatus('');
+  }, [organization?.id]);
 
   const createWorkspace = async () => {
-    if (!endpoint) return;
-    const token = await getToken();
-    const response = await fetch(`${endpoint}/workspaces`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ name: workspaceName.trim() || t.newWorkspace }),
-    });
-    if (!response.ok) return;
-    const data = (await response.json()) as { workspace?: WorkspaceSummary };
-    setWorkspaceName('');
-    setCreating(false);
-    void queryClient.invalidateQueries({ queryKey: ['workspaces'] });
-    if (data.workspace) {
-      onScopeChange({ workspaceId: data.workspace.workspaceId, projectId: 'default' });
+    if (!isLoaded || !createOrganization || !setActive) return;
+
+    setSubmitting(true);
+    try {
+      const nextOrganization = await createOrganization({ name: workspaceName.trim() || t.newWorkspace });
+      await setActive({ organization: nextOrganization.id });
+      setWorkspaceName('');
+      setCreating(false);
+      onScopeChange({ workspaceId: nextOrganization.id, projectId: 'default' });
       setOpen(false);
+      void userMemberships.revalidate?.();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const inviteMember = async () => {
+    const emailAddress = inviteEmail.trim();
+    if (!organization || !emailAddress) return;
+
+    setInviting(true);
+    setInviteStatus('');
+    try {
+      await organization.inviteMember({ emailAddress, role: 'org:member' });
+      setInviteEmail('');
+      setInviteStatus(t.inviteSent);
+    } catch {
+      setInviteStatus(t.inviteFailed);
+    } finally {
+      setInviting(false);
     }
   };
 
@@ -1027,11 +1135,13 @@ function WorkspaceSwitcher({
             <span>{t.workspaces}</span>
             {workspaces.map((workspace) => (
               <button
-                key={workspace.workspaceId}
+                key={workspace.id}
                 type="button"
-                className={workspace.workspaceId === scope.workspaceId ? 'active' : ''}
+                className={workspace.id === scope.workspaceId ? 'active' : ''}
+                disabled={submitting}
                 onClick={() => {
-                  onScopeChange({ workspaceId: workspace.workspaceId, projectId: 'default' });
+                  void setActive?.({ organization: workspace.id });
+                  onScopeChange({ workspaceId: workspace.id, projectId: 'default' });
                   setOpen(false);
                 }}
               >
@@ -1040,13 +1150,14 @@ function WorkspaceSwitcher({
             ))}
             {creating ? (
               <div className="workspace-project-create editing">
-                <input autoFocus value={workspaceName} placeholder={t.workspaceNamePlaceholder} onChange={(event) => setWorkspaceName(event.target.value)} />
+                <input autoFocus value={workspaceName} placeholder={t.workspaceNamePlaceholder} disabled={submitting} onChange={(event) => setWorkspaceName(event.target.value)} />
                 <div className="create-actions">
-                  <button type="button" onClick={() => void createWorkspace()}>
+                  <button type="button" disabled={submitting} onClick={() => void createWorkspace()}>
                     {t.confirm}
                   </button>
                   <button
                     type="button"
+                    disabled={submitting}
                     onClick={() => {
                       setWorkspaceName('');
                       setCreating(false);
@@ -1057,11 +1168,38 @@ function WorkspaceSwitcher({
                 </div>
               </div>
             ) : (
-              <button type="button" className="create-icon-button" title={t.newWorkspace} aria-label={t.newWorkspace} onClick={() => setCreating(true)}>
+              <button type="button" className="create-icon-button" title={t.newWorkspace} aria-label={t.newWorkspace} disabled={!isLoaded || submitting} onClick={() => setCreating(true)}>
                 <Plus size={18} />
               </button>
             )}
           </div>
+          {canInvite ? (
+            <div className="workspace-project-group">
+              <span>{t.inviteMember}</span>
+              <div className="workspace-project-create editing">
+                <input
+                  type="email"
+                  value={inviteEmail}
+                  placeholder={t.memberEmailPlaceholder}
+                  disabled={inviting}
+                  onChange={(event) => setInviteEmail(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      void inviteMember();
+                    }
+                  }}
+                />
+                <div className="create-actions invite-actions">
+                  <button type="button" className="workspace-invite-button" disabled={inviting || !inviteEmail.trim()} onClick={() => void inviteMember()}>
+                    <UserPlus size={16} />
+                    {t.invite}
+                  </button>
+                </div>
+              </div>
+              {inviteStatus ? <p className="board-home-status">{inviteStatus}</p> : null}
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -1088,7 +1226,7 @@ function ProjectNav({
     enabled: Boolean(endpoint && scope.workspaceId),
     queryFn: async () => {
       if (!endpoint) return [];
-      const token = await getToken();
+      const token = await getWorkspaceToken(getToken, scope.workspaceId);
       const response = await fetch(`${endpoint}/projects?workspaceId=${encodeURIComponent(scope.workspaceId)}`, { headers: { Authorization: `Bearer ${token}` } });
       if (!response.ok) throw new Error('Failed to load projects');
       const data = (await response.json()) as { projects?: ProjectSummary[] };
@@ -1107,7 +1245,7 @@ function ProjectNav({
 
   const createProject = async () => {
     if (!endpoint) return;
-    const token = await getToken();
+    const token = await getWorkspaceToken(getToken, scope.workspaceId);
     const response = await fetch(`${endpoint}/projects`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },

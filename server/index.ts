@@ -6,7 +6,7 @@ import { Hono } from 'hono';
 import { serveStatic } from 'hono/bun';
 import { cors } from 'hono/cors';
 import { db } from './db/client';
-import { agents, articles, assets, boards, projects, workspaces } from './db/schema';
+import { agents, articles, assets, boards, projects } from './db/schema';
 
 const app = new Hono();
 const port = Number(process.env.SERVER_PORT ?? 8787);
@@ -59,6 +59,25 @@ type AgentInput = {
   workspaceId?: string;
   projectId?: string;
 };
+
+type AuthScope = {
+  actorUserId: string;
+  dataOwnerId: string;
+  workspaceId: string;
+  orgId?: string;
+  orgSlug?: string;
+};
+
+type AuthResult =
+  | {
+      ok: true;
+      scope: AuthScope;
+    }
+  | {
+      ok: false;
+      status: 401 | 403;
+      error: string;
+    };
 
 type GeneratedDiagramNode = {
   id: string;
@@ -156,15 +175,11 @@ function normalizeProjectId(projectId?: string | null) {
   return (projectId || 'default').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80) || 'default';
 }
 
-async function ensureDefaultWorkspace(userId: string) {
+async function ensureDefaultProject(userId: string, workspaceId: string) {
   const now = new Date();
   await db
-    .insert(workspaces)
-    .values({ userId, workspaceId: 'default', name: 'Workspace', updatedAt: now })
-    .onConflictDoNothing();
-  await db
     .insert(projects)
-    .values({ userId, workspaceId: 'default', projectId: 'default', name: 'General', updatedAt: now })
+    .values({ userId, workspaceId, projectId: 'default', name: 'General', updatedAt: now })
     .onConflictDoNothing();
 }
 
@@ -586,18 +601,79 @@ function normalizeGeneratedDiagramContent(value: unknown): GeneratedDiagramConte
   };
 }
 
-async function getUserId(authorization?: string) {
+function readActiveOrgClaim(payload: Record<string, unknown>) {
+  const v1OrgId = typeof payload.org_id === 'string' ? payload.org_id : undefined;
+  const v1OrgSlug = typeof payload.org_slug === 'string' ? payload.org_slug : undefined;
+  const v2Org = payload.o && typeof payload.o === 'object' ? (payload.o as Record<string, unknown>) : undefined;
+  const v2OrgId = typeof v2Org?.id === 'string' ? v2Org.id : undefined;
+  const v2OrgSlug = typeof v2Org?.slg === 'string' ? v2Org.slg : undefined;
+
+  return {
+    orgId: v1OrgId || v2OrgId,
+    orgSlug: v1OrgSlug || v2OrgSlug,
+  };
+}
+
+async function getAuthScope(authorization?: string, requestedWorkspaceId?: string | null): Promise<AuthResult> {
   const token = authorization?.replace(/^Bearer\s+/i, '');
 
   if (!token) {
-    return undefined;
+    return { ok: false, status: 401, error: 'Unauthorized' };
   }
 
-  const payload = await verifyToken(token, {
-    secretKey: process.env.CLERK_SECRET_KEY,
-  });
+  try {
+    const payload = await verifyToken(token, {
+      secretKey: process.env.CLERK_SECRET_KEY,
+    });
+    const claims = payload as Record<string, unknown>;
+    const actorUserId = typeof claims.sub === 'string' ? claims.sub : '';
+    const { orgId, orgSlug } = readActiveOrgClaim(claims);
 
-  return payload.sub;
+    if (!actorUserId) {
+      return { ok: false, status: 401, error: 'Unauthorized' };
+    }
+
+    if (orgId) {
+      const workspaceId = normalizeWorkspaceId(orgId);
+      const requested = requestedWorkspaceId ? normalizeWorkspaceId(requestedWorkspaceId) : workspaceId;
+
+      if (requested !== workspaceId) {
+        return { ok: false, status: 403, error: 'Workspace must match the active Clerk organization' };
+      }
+
+      return {
+        ok: true,
+        scope: {
+          actorUserId,
+          dataOwnerId: orgId,
+          workspaceId,
+          orgId,
+          orgSlug,
+        },
+      };
+    }
+
+    const requested = requestedWorkspaceId ? normalizeWorkspaceId(requestedWorkspaceId) : 'default';
+    if (requested !== 'default') {
+      return { ok: false, status: 403, error: 'Select a Clerk organization workspace' };
+    }
+
+    return {
+      ok: true,
+      scope: {
+        actorUserId,
+        dataOwnerId: actorUserId,
+        workspaceId: 'default',
+      },
+    };
+  } catch {
+    return { ok: false, status: 401, error: 'Unauthorized' };
+  }
+}
+
+async function getUserId(authorization?: string) {
+  const auth = await getAuthScope(authorization);
+  return auth.ok ? auth.scope.dataOwnerId : undefined;
 }
 
 app.use(
@@ -614,12 +690,20 @@ app.get('/health', (context) => context.json({ ok: true }));
 
 app.get('/workspaces', async (context) => {
   try {
-    const userId = await getUserId(context.req.header('authorization'));
-    if (!userId) return context.json({ error: 'Unauthorized' }, 401);
+    const auth = await getAuthScope(context.req.header('authorization'));
+    if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
-    await ensureDefaultWorkspace(userId);
-    const savedWorkspaces = await db.select().from(workspaces).where(eq(workspaces.userId, userId)).orderBy(desc(workspaces.updatedAt));
-    return context.json({ workspaces: savedWorkspaces });
+    const now = new Date().toISOString();
+    return context.json({
+      workspaces: [
+        {
+          workspaceId: auth.scope.workspaceId,
+          name: auth.scope.orgSlug || 'Workspace',
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    });
   } catch (error) {
     console.error(error);
     return context.json({ error: 'Failed to list workspaces' }, 500);
@@ -627,30 +711,17 @@ app.get('/workspaces', async (context) => {
 });
 
 app.post('/workspaces', async (context) => {
-  try {
-    const userId = await getUserId(context.req.header('authorization'));
-    if (!userId) return context.json({ error: 'Unauthorized' }, 401);
-
-    const body = (await context.req.json()) as { name?: unknown };
-    const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : 'Workspace';
-    const workspaceId = normalizeWorkspaceId(`workspace-${randomUUID()}`);
-    const now = new Date();
-    await db.insert(workspaces).values({ userId, workspaceId, name, updatedAt: now });
-    await db.insert(projects).values({ userId, workspaceId, projectId: normalizeProjectId(`project-${randomUUID()}`), name: 'General', updatedAt: now });
-    return context.json({ workspace: { userId, workspaceId, name, createdAt: now, updatedAt: now } });
-  } catch (error) {
-    console.error(error);
-    return context.json({ error: 'Failed to create workspace' }, 500);
-  }
+  return context.json({ error: 'Workspaces are managed by Clerk organizations' }, 410);
 });
 
 app.get('/projects', async (context) => {
   try {
-    const userId = await getUserId(context.req.header('authorization'));
-    if (!userId) return context.json({ error: 'Unauthorized' }, 401);
+    const auth = await getAuthScope(context.req.header('authorization'), context.req.query('workspaceId'));
+    if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
-    await ensureDefaultWorkspace(userId);
-    const workspaceId = normalizeWorkspaceId(context.req.query('workspaceId'));
+    const userId = auth.scope.dataOwnerId;
+    const workspaceId = auth.scope.workspaceId;
+    await ensureDefaultProject(userId, workspaceId);
     const savedProjects = await db
       .select()
       .from(projects)
@@ -665,15 +736,16 @@ app.get('/projects', async (context) => {
 
 app.post('/projects', async (context) => {
   try {
-    const userId = await getUserId(context.req.header('authorization'));
-    if (!userId) return context.json({ error: 'Unauthorized' }, 401);
-
     const body = (await context.req.json()) as { name?: unknown; workspaceId?: unknown };
-    const workspaceId = normalizeWorkspaceId(typeof body.workspaceId === 'string' ? body.workspaceId : undefined);
+    const auth = await getAuthScope(context.req.header('authorization'), typeof body.workspaceId === 'string' ? body.workspaceId : undefined);
+    if (!auth.ok) return context.json({ error: auth.error }, auth.status);
+
+    const userId = auth.scope.dataOwnerId;
+    const workspaceId = auth.scope.workspaceId;
     const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : 'Project';
     const projectId = normalizeProjectId(`project-${randomUUID()}`);
     const now = new Date();
-    await ensureDefaultWorkspace(userId);
+    await ensureDefaultProject(userId, workspaceId);
     await db.insert(projects).values({ userId, workspaceId, projectId, name, updatedAt: now });
     return context.json({ project: { userId, workspaceId, projectId, name, createdAt: now, updatedAt: now } });
   } catch (error) {
@@ -684,12 +756,13 @@ app.post('/projects', async (context) => {
 
 app.get('/agents', async (context) => {
   try {
-    const userId = await getUserId(context.req.header('authorization'));
-    if (!userId) return context.json({ error: 'Unauthorized' }, 401);
+    const auth = await getAuthScope(context.req.header('authorization'), context.req.query('workspaceId'));
+    if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
-    await ensureDefaultWorkspace(userId);
-    const workspaceId = normalizeWorkspaceId(context.req.query('workspaceId'));
+    const userId = auth.scope.dataOwnerId;
+    const workspaceId = auth.scope.workspaceId;
     const projectId = normalizeProjectId(context.req.query('projectId'));
+    await ensureDefaultProject(userId, workspaceId);
     const savedAgents = await db
       .select({
         agentId: agents.agentId,
@@ -810,17 +883,18 @@ app.get('/agents/:agentId', async (context) => {
 
 app.put('/agents/:agentId', async (context) => {
   try {
-    const userId = await getUserId(context.req.header('authorization'));
-    if (!userId) return context.json({ error: 'Unauthorized' }, 401);
-
     const body = (await context.req.json()) as { agent?: unknown };
     if (!isAgentInput(body.agent)) {
       return context.json({ error: 'Invalid agent' }, 400);
     }
 
+    const auth = await getAuthScope(context.req.header('authorization'), body.agent.workspaceId);
+    if (!auth.ok) return context.json({ error: auth.error }, auth.status);
+
     const now = new Date();
+    const userId = auth.scope.dataOwnerId;
     const agentId = normalizeAgentId(context.req.param('agentId'));
-    const workspaceId = normalizeWorkspaceId(body.agent.workspaceId);
+    const workspaceId = auth.scope.workspaceId;
     const projectId = normalizeProjectId(body.agent.projectId);
     const name = body.agent.name.trim().slice(0, 120);
     const prompt = body.agent.prompt.trim();
@@ -874,14 +948,13 @@ app.delete('/agents/:agentId', async (context) => {
 
 app.get('/boards', async (context) => {
   try {
-    const userId = await getUserId(context.req.header('authorization'));
-    if (!userId) {
-      return context.json({ error: 'Unauthorized' }, 401);
-    }
+    const auth = await getAuthScope(context.req.header('authorization'), context.req.query('workspaceId'));
+    if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
-    await ensureDefaultWorkspace(userId);
-    const workspaceId = normalizeWorkspaceId(context.req.query('workspaceId'));
+    const userId = auth.scope.dataOwnerId;
+    const workspaceId = auth.scope.workspaceId;
     const projectId = normalizeProjectId(context.req.query('projectId'));
+    await ensureDefaultProject(userId, workspaceId);
     const savedBoards = await db
       .select({
         boardId: boards.boardId,
@@ -939,11 +1012,6 @@ app.get('/boards/:boardId', async (context) => {
 
 app.put('/boards/:boardId', async (context) => {
   try {
-    const userId = await getUserId(context.req.header('authorization'));
-    if (!userId) {
-      return context.json({ error: 'Unauthorized' }, 401);
-    }
-
     const body = (await context.req.json()) as { snapshot?: unknown; workspaceId?: unknown; projectId?: unknown };
     const snapshot = body.snapshot;
     const boardId = normalizeBoardId(context.req.param('boardId'));
@@ -952,7 +1020,11 @@ app.put('/boards/:boardId', async (context) => {
       return context.json({ error: 'Invalid board snapshot' }, 400);
     }
 
-    const workspaceId = normalizeWorkspaceId(typeof body.workspaceId === 'string' ? body.workspaceId : snapshot.workspaceId);
+    const auth = await getAuthScope(context.req.header('authorization'), typeof body.workspaceId === 'string' ? body.workspaceId : snapshot.workspaceId);
+    if (!auth.ok) return context.json({ error: auth.error }, auth.status);
+
+    const userId = auth.scope.dataOwnerId;
+    const workspaceId = auth.scope.workspaceId;
     const projectId = normalizeProjectId(typeof body.projectId === 'string' ? body.projectId : snapshot.projectId);
 
     await db
@@ -1003,18 +1075,17 @@ app.delete('/boards/:boardId', async (context) => {
 
 app.post('/boards/generate-content', async (context) => {
   try {
-    const userId = await getUserId(context.req.header('authorization'));
-    if (!userId) {
-      return context.json({ error: 'Unauthorized' }, 401);
-    }
-
     if (!process.env.OPENROUTER_API_KEY) {
       return context.json({ error: 'OpenRouter API key is not configured' }, 400);
     }
 
     const body = (await context.req.json()) as { prompt?: unknown; language?: unknown; agent?: unknown; agentId?: unknown; workspaceId?: unknown; projectId?: unknown };
+    const auth = await getAuthScope(context.req.header('authorization'), typeof body.workspaceId === 'string' ? body.workspaceId : undefined);
+    if (!auth.ok) return context.json({ error: auth.error }, auth.status);
+
+    const userId = auth.scope.dataOwnerId;
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
-    const workspaceId = normalizeWorkspaceId(typeof body.workspaceId === 'string' ? body.workspaceId : undefined);
+    const workspaceId = auth.scope.workspaceId;
     const projectId = normalizeProjectId(typeof body.projectId === 'string' ? body.projectId : undefined);
     const agentId = readRequestedAgentId(body);
     const generationAgent = await resolveGenerationAgent(userId, agentId, workspaceId, projectId);
@@ -1091,14 +1162,13 @@ app.post('/boards/generate-content', async (context) => {
 
 app.get('/articles', async (context) => {
   try {
-    const userId = await getUserId(context.req.header('authorization'));
-    if (!userId) {
-      return context.json({ error: 'Unauthorized' }, 401);
-    }
+    const auth = await getAuthScope(context.req.header('authorization'), context.req.query('workspaceId'));
+    if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
-    await ensureDefaultWorkspace(userId);
-    const workspaceId = normalizeWorkspaceId(context.req.query('workspaceId'));
+    const userId = auth.scope.dataOwnerId;
+    const workspaceId = auth.scope.workspaceId;
     const projectId = normalizeProjectId(context.req.query('projectId'));
+    await ensureDefaultProject(userId, workspaceId);
     const savedArticles = await db
       .select({
         articleId: articles.articleId,
@@ -1161,22 +1231,21 @@ app.get('/articles/:articleId', async (context) => {
 
 app.put('/articles/:articleId', async (context) => {
   try {
-    const userId = await getUserId(context.req.header('authorization'));
-    if (!userId) {
-      return context.json({ error: 'Unauthorized' }, 401);
-    }
-
     const body = (await context.req.json()) as { article?: unknown };
     if (!isArticleInput(body.article)) {
       return context.json({ error: 'Invalid article' }, 400);
     }
 
+    const auth = await getAuthScope(context.req.header('authorization'), body.article.workspaceId);
+    if (!auth.ok) return context.json({ error: auth.error }, auth.status);
+
     const now = new Date();
+    const userId = auth.scope.dataOwnerId;
     const articleId = normalizeArticleId(context.req.param('articleId'));
     const title = body.article.title.trim();
     const excerpt = body.article.excerpt?.trim().slice(0, 240) || '';
     const boardId = body.article.boardId ? normalizeBoardId(body.article.boardId) : null;
-    const workspaceId = normalizeWorkspaceId(body.article.workspaceId);
+    const workspaceId = auth.scope.workspaceId;
     const projectId = normalizeProjectId(body.article.projectId);
 
     await db
@@ -1296,18 +1365,17 @@ app.post('/articles/optimize-selection', async (context) => {
 
 app.post('/articles/generate-document', async (context) => {
   try {
-    const userId = await getUserId(context.req.header('authorization'));
-    if (!userId) {
-      return context.json({ error: 'Unauthorized' }, 401);
-    }
-
     if (!process.env.OPENROUTER_API_KEY) {
       return context.json({ error: 'OpenRouter API key is not configured' }, 400);
     }
 
     const body = (await context.req.json()) as { prompt?: unknown; language?: unknown; agent?: unknown; agentId?: unknown; workspaceId?: unknown; projectId?: unknown };
+    const auth = await getAuthScope(context.req.header('authorization'), typeof body.workspaceId === 'string' ? body.workspaceId : undefined);
+    if (!auth.ok) return context.json({ error: auth.error }, auth.status);
+
+    const userId = auth.scope.dataOwnerId;
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
-    const workspaceId = normalizeWorkspaceId(typeof body.workspaceId === 'string' ? body.workspaceId : undefined);
+    const workspaceId = auth.scope.workspaceId;
     const projectId = normalizeProjectId(typeof body.projectId === 'string' ? body.projectId : undefined);
     const agentId = readRequestedAgentId(body);
     const generationAgent = await resolveGenerationAgent(userId, agentId, workspaceId, projectId);
