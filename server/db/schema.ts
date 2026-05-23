@@ -83,3 +83,21 @@ export const articles = pgTable(
     pk: primaryKey({ columns: [table.userId, table.articleId] }),
   }),
 );
+
+export const agents = pgTable(
+  'agents',
+  {
+    userId: text('user_id').notNull(),
+    workspaceId: text('workspace_id').notNull().default('default'),
+    projectId: text('project_id').notNull().default('default'),
+    agentId: text('agent_id').notNull(),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    prompt: text('prompt').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.userId, table.agentId] }),
+  }),
+);

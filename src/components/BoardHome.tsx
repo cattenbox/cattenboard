@@ -1,25 +1,28 @@
 import { SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, FilePlus2, FileText, FileUp, FolderOpen, Images, LayoutGrid, List, Plus, RefreshCw, Send, Sparkles, Trash2 } from 'lucide-react';
+import { Bot, ChevronDown, FilePlus2, FileText, FileUp, FolderOpen, Images, LayoutGrid, List, Plus, RefreshCw, Send, Sparkles, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { AgentSelect } from './AgentSelect';
 import { ArticleList } from './ArticleLibrary';
 import { AuthPanel } from './AuthPanel';
 import { LanguageToggle } from './LanguageToggle';
 import { ThemeToggle } from './ThemeToggle';
 import { ARTICLE_REFERENCE_MIN_HEIGHT, ARTICLE_REFERENCE_WIDTH, getArticleReferenceLayout } from '../articleLayout';
+import { getAgentLayout, getGenerationAgents } from '../agents';
 import type { Messages } from '../i18n';
-import type { ArticleSummary, BoardShape, BoardSnapshot, BoardSummary, Language, ProjectSummary, WorkspaceSummary } from '../types';
+import type { AgentLayout, AgentSummary, ArticleSummary, BoardShape, BoardSnapshot, BoardSummary, Language, ProjectSummary, WorkspaceSummary } from '../types';
 
 export type HomeViewMode = 'cards' | 'list';
-type HomeSection = 'generate' | 'boards' | 'articles';
+type HomeSection = 'generate' | 'boards' | 'articles' | 'agents';
 type GenerationKind = 'article' | 'board';
-type GenerationAgent = 'travel' | 'architecture';
 
 type GeneratedBoardResponse = {
   board?: {
     name?: string;
-    agent?: GenerationAgent;
+    agent?: string;
+    agentId?: string;
+    agentLayout?: AgentLayout;
     articles?: Array<Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>>;
   };
 };
@@ -56,6 +59,7 @@ type BoardHomeProps = {
   onNewBoard: (scope?: Scope) => void;
   onImport: () => void;
   onOpenAssets: () => void;
+  onOpenAgent: (agentId: string, scope: Scope) => void;
   onOpenArticle: (articleId: string) => void;
   onOpenBoard: (boardId: string, snapshot: BoardSnapshot) => void;
 };
@@ -90,13 +94,18 @@ function createBoardId() {
   return `board-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function buildGeneratedBoardShapes(articles: Array<Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>>, name: string, agent: GenerationAgent): BoardShape[] {
+function createAgentId() {
+  if ('randomUUID' in crypto) return crypto.randomUUID();
+  return `agent-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function buildGeneratedBoardShapes(articles: Array<Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>>, name: string, layout: AgentLayout): BoardShape[] {
   const cardWidth = ARTICLE_REFERENCE_WIDTH;
   const cardHeights = articles.map((article) => getArticleReferenceLayout({ title: article.title, width: cardWidth }).height);
   const cardHeight = Math.max(ARTICLE_REFERENCE_MIN_HEIGHT, ...cardHeights);
-  const gapX = agent === 'travel' ? 92 : 72;
-  const gapY = agent === 'travel' ? 78 : 68;
-  const columns = agent === 'travel' ? Math.min(4, Math.max(1, articles.length)) : Math.min(3, Math.max(1, articles.length));
+  const gapX = layout === 'travel' ? 92 : 72;
+  const gapY = layout === 'travel' ? 78 : 68;
+  const columns = layout === 'travel' ? Math.min(4, Math.max(1, articles.length)) : Math.min(3, Math.max(1, articles.length));
   const rows = Math.ceil(articles.length / columns);
   const totalWidth = columns * cardWidth + (columns - 1) * gapX;
   const startX = -totalWidth / 2;
@@ -108,7 +117,7 @@ function buildGeneratedBoardShapes(articles: Array<Pick<ArticleSummary, 'article
       id: `article-${article.articleId}`,
       type: 'article',
       x: startX + column * (cardWidth + gapX),
-      y: startY + row * (cardHeight + gapY) + (agent === 'travel' && row % 2 === 1 ? 26 : 0),
+      y: startY + row * (cardHeight + gapY) + (layout === 'travel' && row % 2 === 1 ? 26 : 0),
       width: cardWidth,
       height: cardHeights[index] ?? cardHeight,
       articleId: article.articleId,
@@ -122,9 +131,9 @@ function buildGeneratedBoardShapes(articles: Array<Pick<ArticleSummary, 'article
       id: `connector-home-generated-${index}`,
       type: 'connector',
       points: [shape.x + shape.width, shape.y + shape.height / 2, next.x, next.y + next.height / 2],
-      stroke: agent === 'travel' ? '#0891b2' : '#7c3aed',
+      stroke: layout === 'travel' ? '#0891b2' : layout === 'architecture' ? '#7c3aed' : '#0f766e',
       strokeWidth: 3,
-      routing: agent === 'travel' ? 'elbow' : 'straight',
+      routing: layout === 'travel' ? 'elbow' : 'straight',
       lineStyle: 'solid',
     };
   });
@@ -178,13 +187,39 @@ function HomeGenerationBox({
   const queryClient = useQueryClient();
   const [prompt, setPrompt] = useState('');
   const [kind, setKind] = useState<GenerationKind>('board');
-  const [agent, setAgent] = useState<GenerationAgent>('travel');
+  const [agentId, setAgentId] = useState('');
   const [status, setStatus] = useState('');
   const [generating, setGenerating] = useState(false);
   const [results, setResults] = useState<GenerationResult[]>([]);
+  const endpoint = apiEndpoint?.replace(/\/$/, '');
+  const agentsQuery = useQuery({
+    queryKey: ['agents', endpoint, scope.workspaceId, scope.projectId],
+    enabled: Boolean(endpoint),
+    queryFn: async () => {
+      if (!endpoint) return [];
+      const token = await getToken();
+      const query = `workspaceId=${encodeURIComponent(scope.workspaceId)}&projectId=${encodeURIComponent(scope.projectId)}`;
+      const response = await fetch(`${endpoint}/agents?${query}`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (!response.ok) throw new Error('Failed to load agents');
+      const data = (await response.json()) as { agents?: AgentSummary[] };
+      return data.agents ?? [];
+    },
+  });
+  const generationAgents = useMemo(() => getGenerationAgents(agentsQuery.data ?? []), [agentsQuery.data]);
+
+  useEffect(() => {
+    if (!generationAgents.length) {
+      setAgentId('');
+    } else if (!generationAgents.some((agent) => agent.agentId === agentId)) {
+      setAgentId(generationAgents[0].agentId);
+    }
+  }, [agentId, generationAgents]);
 
   const generate = async () => {
-    const endpoint = apiEndpoint?.replace(/\/$/, '');
     const trimmedPrompt = prompt.trim();
     if (!endpoint) {
       setStatus(t.noDatabase);
@@ -192,6 +227,10 @@ function HomeGenerationBox({
     }
     if (!trimmedPrompt) {
       setStatus(t.promptRequired);
+      return;
+    }
+    if (!agentId) {
+      setStatus(t.aiAgentRequired);
       return;
     }
 
@@ -208,7 +247,7 @@ function HomeGenerationBox({
         body: JSON.stringify({
           prompt: trimmedPrompt,
           language,
-          agent,
+          agentId,
           workspaceId: scope.workspaceId,
           projectId: scope.projectId,
         }),
@@ -241,6 +280,7 @@ function HomeGenerationBox({
       if (!generatedArticles.length) throw new Error('Missing generated board');
       const boardId = createBoardId();
       const boardName = data.board?.name?.trim() || t.appTitle;
+      const generatedLayout = data.board?.agentLayout || getAgentLayout(data.board?.agentId || data.board?.agent || agentId);
       const snapshot: BoardSnapshot = {
         version: 1,
         boardId,
@@ -249,7 +289,7 @@ function HomeGenerationBox({
         name: boardName,
         savedAt: new Date().toISOString(),
         language,
-        shapes: buildGeneratedBoardShapes(generatedArticles, boardName, data.board?.agent === 'architecture' ? 'architecture' : agent),
+        shapes: buildGeneratedBoardShapes(generatedArticles, boardName, generatedLayout),
         viewport: {
           scale: 1,
           position: { x: window.innerWidth / 2, y: window.innerHeight / 2 + 20 },
@@ -310,15 +350,8 @@ function HomeGenerationBox({
               {t.generateBoard}
             </button>
           </div>
-          <div className="generation-pill-group" aria-label={t.aiAgent}>
-            <button type="button" className={agent === 'travel' ? 'active' : ''} disabled={generating} onClick={() => setAgent('travel')}>
-              {t.travelAgent}
-            </button>
-            <button type="button" className={agent === 'architecture' ? 'active' : ''} disabled={generating} onClick={() => setAgent('architecture')}>
-              {t.architectureAgent}
-            </button>
-          </div>
-          <button type="button" className="primary-button" disabled={generating} onClick={() => void generate()}>
+          <AgentSelect agents={generationAgents} value={agentId} label={t.aiAgent} emptyLabel={t.noGenerationAgents} disabled={generating} onChange={setAgentId} />
+          <button type="button" className="primary-button" disabled={generating || !agentId} onClick={() => void generate()}>
             <Send size={16} />
             {generating ? t.loading : t.generate}
           </button>
@@ -606,6 +639,194 @@ function SavedBoardList({
   );
 }
 
+function AgentCardSkeleton({ viewMode }: { viewMode: HomeViewMode }) {
+  return (
+    <>
+      {Array.from({ length: viewMode === 'cards' ? 3 : 4 }).map((_, index) => (
+        <article key={index} className="article-card skeleton-card" aria-hidden="true">
+          {viewMode === 'cards' ? <div className="agent-card-preview skeleton-media" /> : null}
+          <div className="article-card-content">
+            <span className="skeleton-line title" />
+            <span className="skeleton-line" />
+          </div>
+          <div className={viewMode === 'cards' ? 'card-actions' : undefined}>
+            <span className="skeleton-button" />
+            <span className="skeleton-icon" />
+          </div>
+        </article>
+      ))}
+    </>
+  );
+}
+
+function AgentList({
+  apiEndpoint,
+  t,
+  onOpenAgent,
+  viewMode,
+  viewToggle,
+  scope,
+}: Pick<BoardHomeProps, 'apiEndpoint' | 't' | 'onOpenAgent'> & { viewMode: HomeViewMode; viewToggle: ReactNode; scope: Scope }) {
+  const { getToken } = useAuth();
+  const queryClient = useQueryClient();
+  const endpoint = apiEndpoint?.replace(/\/$/, '');
+  const [status, setStatus] = useState('');
+  const listUrl = endpoint ? `${endpoint}/agents?workspaceId=${encodeURIComponent(scope.workspaceId)}&projectId=${encodeURIComponent(scope.projectId)}` : undefined;
+
+  const agentsQuery = useQuery({
+    queryKey: ['agents', endpoint, scope.workspaceId, scope.projectId],
+    enabled: Boolean(listUrl),
+    queryFn: async () => {
+      if (!listUrl) return [];
+      const token = await getToken();
+      const response = await fetch(listUrl, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (!response.ok) throw new Error('Failed to list agents');
+      const data = (await response.json()) as { agents?: AgentSummary[] };
+      return data.agents ?? [];
+    },
+  });
+
+  const agents = agentsQuery.data ?? [];
+  const loading = agentsQuery.isPending || agentsQuery.isFetching;
+
+  const loadAgents = () => {
+    if (!listUrl) {
+      setStatus(t.noDatabase);
+      return;
+    }
+    setStatus('');
+    void agentsQuery.refetch();
+  };
+
+  const deleteAgentMutation = useMutation({
+    mutationFn: async (agentId: string) => {
+      if (!endpoint) throw new Error('Missing endpoint');
+      const token = await getToken();
+      const response = await fetch(`${endpoint}/agents/${encodeURIComponent(agentId)}`, {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (!response.ok) throw new Error('Failed to delete agent');
+    },
+    onSuccess: () => {
+      setStatus(t.deleted);
+      void queryClient.invalidateQueries({ queryKey: ['agents'] });
+    },
+    onError: () => {
+      setStatus(t.agentDeleteFailed);
+    },
+  });
+
+  const isBusy = loading || deleteAgentMutation.isPending;
+
+  return (
+    <section className="board-home-section agent-list-section">
+      <div className="board-home-section-header">
+        <h2>{t.agents}</h2>
+        <div className="board-home-actions">
+          {viewToggle}
+          <button type="button" className="primary-button" onClick={() => onOpenAgent(createAgentId(), scope)}>
+            <FilePlus2 size={16} />
+            {t.newAgent}
+          </button>
+          <button type="button" className="ghost-button" disabled={isBusy} onClick={loadAgents}>
+            <RefreshCw size={16} />
+            {t.refresh}
+          </button>
+        </div>
+      </div>
+      {status ? <p className="board-home-status">{status}</p> : null}
+      <div className={viewMode === 'cards' ? 'article-list cards agent-list' : 'article-list agent-list'}>
+        {agentsQuery.isError ? <div className="empty-state">{t.agentsLoadFailed}</div> : null}
+        {agentsQuery.isPending ? <AgentCardSkeleton viewMode={viewMode} /> : null}
+        {agents.length === 0 && !loading && !agentsQuery.isError ? <div className="empty-state">{t.noAgents}</div> : null}
+        {agents.map((agent) => (
+          <article
+            key={agent.agentId}
+            className="article-card agent-card"
+            role="button"
+            tabIndex={0}
+            onClick={() => onOpenAgent(agent.agentId, scope)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                onOpenAgent(agent.agentId, scope);
+              }
+            }}
+          >
+            {viewMode === 'cards' ? (
+              <>
+                <div className="agent-card-preview" aria-hidden="true">
+                  <Bot size={34} />
+                  <span />
+                  <span />
+                </div>
+                <div className="article-card-content">
+                  <strong>{agent.name}</strong>
+                  <span>{agent.description || t.emptyAgent}</span>
+                </div>
+                <div className="card-actions">
+                  <button
+                    type="button"
+                    className="primary-button"
+                    disabled={isBusy}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onOpenAgent(agent.agentId, scope);
+                    }}
+                  >
+                    <FolderOpen size={16} />
+                    {t.openAgent}
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    title={t.deleteAgent}
+                    aria-label={t.deleteAgent}
+                    disabled={isBusy}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      deleteAgentMutation.mutate(agent.agentId);
+                    }}
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="article-card-content">
+                  <strong>{agent.name}</strong>
+                  <span>{agent.description || t.emptyAgent}</span>
+                </div>
+                <button
+                  type="button"
+                  className="icon-button"
+                  title={t.deleteAgent}
+                  aria-label={t.deleteAgent}
+                  disabled={isBusy}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    deleteAgentMutation.mutate(agent.agentId);
+                  }}
+                >
+                  <Trash2 size={16} />
+                </button>
+              </>
+            )}
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 export function BoardHome({
   authEnabled,
   apiEndpoint,
@@ -615,11 +836,13 @@ export function BoardHome({
   onNewBoard,
   onImport,
   onOpenAssets,
+  onOpenAgent,
   onOpenArticle,
   onOpenBoard,
 }: BoardHomeProps) {
   const [boardViewMode, setBoardViewMode] = useState<HomeViewMode>('cards');
   const [articleViewMode, setArticleViewMode] = useState<HomeViewMode>('cards');
+  const [agentViewMode, setAgentViewMode] = useState<HomeViewMode>('cards');
   const [activeSection, setActiveSection] = useState<HomeSection>('generate');
   const [scope, setScope] = useState<Scope>({ workspaceId: 'default', projectId: 'default' });
 
@@ -679,6 +902,10 @@ export function BoardHome({
               <FileText size={16} />
               <span>{t.articles}</span>
             </button>
+            <button type="button" className={activeSection === 'agents' ? 'active' : ''} onClick={() => setActiveSection('agents')}>
+              <Bot size={16} />
+              <span>{t.agents}</span>
+            </button>
           </aside>
           <div className="home-content">
             {activeSection === 'generate' ? (
@@ -694,7 +921,7 @@ export function BoardHome({
                 viewMode={boardViewMode}
                 viewToggle={<ViewModeToggle mode={boardViewMode} t={t} onChange={setBoardViewMode} />}
               />
-            ) : (
+            ) : activeSection === 'articles' ? (
               <ArticleList
                 apiEndpoint={apiEndpoint}
                 t={t}
@@ -703,6 +930,15 @@ export function BoardHome({
                 projectId={scope.projectId}
                 viewMode={articleViewMode}
                 viewToggle={<ViewModeToggle mode={articleViewMode} t={t} onChange={setArticleViewMode} />}
+              />
+            ) : (
+              <AgentList
+                apiEndpoint={apiEndpoint}
+                t={t}
+                onOpenAgent={onOpenAgent}
+                scope={scope}
+                viewMode={agentViewMode}
+                viewToggle={<ViewModeToggle mode={agentViewMode} t={t} onChange={setAgentViewMode} />}
               />
             )}
           </div>

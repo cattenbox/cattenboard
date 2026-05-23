@@ -1,7 +1,9 @@
 import { useAuth } from '@clerk/clerk-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
-import { Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
+import { Navigate, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { AgentLibrary } from './components/AgentLibrary';
+import { AgentSelect } from './components/AgentSelect';
 import { ArticleInsertModal } from './components/ArticleInsertModal';
 import { ArticleLibrary } from './components/ArticleLibrary';
 import { AssetLibrary } from './components/AssetLibrary';
@@ -14,10 +16,11 @@ import { Inspector } from './components/Inspector';
 import { Toolbar } from './components/Toolbar';
 import { Topbar } from './components/Topbar';
 import { ARTICLE_REFERENCE_MIN_HEIGHT, ARTICLE_REFERENCE_WIDTH, getArticleReferenceLayout } from './articleLayout';
+import { getAgentLayout, getGenerationAgents } from './agents';
 import { createSeedShapes } from './boardData';
 import { messages } from './i18n';
 import type { Messages } from './i18n';
-import type { ArticleSummary, BoardShape, BoardSnapshot, BoardStyle, Language, Point, Tool } from './types';
+import type { AgentLayout, AgentSummary, ArticleSummary, BoardShape, BoardSnapshot, BoardStyle, Language, Point, Tool } from './types';
 
 const initialStyle: BoardStyle = {
   fill: '#e0f2fe',
@@ -42,12 +45,12 @@ type AppProps = {
 type GeneratedBoardResponse = {
   board?: {
     name?: string;
-    agent?: BoardGenerationAgent;
+    agent?: string;
+    agentId?: string;
+    agentLayout?: AgentLayout;
     articles?: Array<Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>>;
   };
 };
-
-type BoardGenerationAgent = 'travel' | 'architecture';
 
 const AUTOSAVE_DELAY_MS = 1400;
 
@@ -73,6 +76,7 @@ type HomeRouteProps = {
   onNewBoard: (scope?: { workspaceId: string; projectId: string }) => string;
   onImport: () => void;
   onOpenAssets: () => void;
+  onOpenAgent: (agentId: string, scope: { workspaceId: string; projectId: string }) => void;
   onOpenArticle: (articleId: string) => void;
   onOpenBoard: (boardId: string, snapshot: BoardSnapshot) => void;
 };
@@ -283,6 +287,31 @@ function ArticleRoute(props: ArticleRouteProps) {
   );
 }
 
+type AgentRouteProps = {
+  authEnabled: boolean;
+  apiEndpoint?: string;
+  language: Language;
+  t: Messages;
+  onNotify: (message: string) => void;
+  onLanguageChange: (language: Language) => void;
+};
+
+function AgentRoute(props: AgentRouteProps) {
+  const navigate = useNavigate();
+  const params = useParams();
+  const [searchParams] = useSearchParams();
+
+  return (
+    <AgentLibrary
+      {...props}
+      agentId={params.agentId}
+      initialWorkspaceId={searchParams.get('workspaceId') || 'default'}
+      initialProjectId={searchParams.get('projectId') || 'default'}
+      onBack={() => navigate('/')}
+    />
+  );
+}
+
 export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   const navigate = useNavigate();
   const { getToken, isSignedIn } = useAuth();
@@ -309,7 +338,8 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   const [articleInsertOpen, setArticleInsertOpen] = useState(false);
   const [aiBoardOpen, setAiBoardOpen] = useState(false);
   const [aiBoardPrompt, setAiBoardPrompt] = useState('');
-  const [aiBoardAgent, setAiBoardAgent] = useState<BoardGenerationAgent>('travel');
+  const [aiBoardAgentId, setAiBoardAgentId] = useState('');
+  const [aiBoardAgents, setAiBoardAgents] = useState<AgentSummary[]>([]);
   const [aiBoardGenerating, setAiBoardGenerating] = useState(false);
   const [scale, setScale] = useState(1);
   const [position, setPosition] = useState<Point>({ x: window.innerWidth / 2 - 60, y: window.innerHeight / 2 + 24 });
@@ -337,6 +367,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   }, [toastMessage]);
 
   const selectedShape = useMemo(() => shapes.find((shape) => shape.id === selectedId), [selectedId, shapes]);
+  const availableAiBoardAgents = useMemo(() => getGenerationAgents(aiBoardAgents), [aiBoardAgents]);
   const snapshot = useMemo<BoardSnapshot>(
     () => ({
       version: 1,
@@ -354,6 +385,41 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     }),
     [boardId, boardName, language, position, projectId, scale, shapes, t.appTitle, workspaceId],
   );
+
+  useEffect(() => {
+    if (!aiBoardOpen || !apiEndpoint || !isSignedIn) return undefined;
+
+    const controller = new AbortController();
+    const loadAgents = async () => {
+      try {
+        const token = await getToken();
+        const query = `workspaceId=${encodeURIComponent(workspaceId)}&projectId=${encodeURIComponent(projectId)}`;
+        const response = await fetch(`${apiEndpoint.replace(/\/$/, '')}/agents?${query}`, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error('Failed to load agents');
+        const data = (await response.json()) as { agents?: AgentSummary[] };
+        setAiBoardAgents(data.agents ?? []);
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+        setAiBoardAgents([]);
+      }
+    };
+
+    void loadAgents();
+    return () => controller.abort();
+  }, [aiBoardOpen, apiEndpoint, getToken, isSignedIn, projectId, workspaceId]);
+
+  useEffect(() => {
+    if (!availableAiBoardAgents.length) {
+      setAiBoardAgentId('');
+    } else if (!availableAiBoardAgents.some((agent) => agent.agentId === aiBoardAgentId)) {
+      setAiBoardAgentId(availableAiBoardAgents[0].agentId);
+    }
+  }, [aiBoardAgentId, availableAiBoardAgents]);
 
   const saveBoard = useCallback(
     async (mode: 'manual' | 'auto' = 'manual') => {
@@ -630,13 +696,13 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     setActiveTool('select');
   };
 
-  const buildGeneratedBoardShapes = (articles: Array<Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>>, name: string, agent: BoardGenerationAgent): BoardShape[] => {
+  const buildGeneratedBoardShapes = (articles: Array<Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>>, name: string, layout: AgentLayout): BoardShape[] => {
     const cardWidth = ARTICLE_REFERENCE_WIDTH;
     const cardHeights = articles.map((article) => getArticleReferenceLayout({ title: article.title, width: cardWidth }).height);
     const cardHeight = Math.max(ARTICLE_REFERENCE_MIN_HEIGHT, ...cardHeights);
-    const gapX = agent === 'travel' ? 92 : 72;
-    const gapY = agent === 'travel' ? 78 : 68;
-    const columns = agent === 'travel' ? Math.min(4, Math.max(1, articles.length)) : Math.min(3, Math.max(1, articles.length));
+    const gapX = layout === 'travel' ? 92 : 72;
+    const gapY = layout === 'travel' ? 78 : 68;
+    const columns = layout === 'travel' ? Math.min(4, Math.max(1, articles.length)) : Math.min(3, Math.max(1, articles.length));
     const rows = Math.ceil(articles.length / columns);
     const totalWidth = columns * cardWidth + (columns - 1) * gapX;
     const startX = -totalWidth / 2;
@@ -644,7 +710,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     const articleShapes = articles.map((article, index): Extract<BoardShape, { type: 'article' }> => {
       const column = index % columns;
       const row = Math.floor(index / columns);
-      const yOffset = agent === 'travel' && row % 2 === 1 ? 26 : 0;
+      const yOffset = layout === 'travel' && row % 2 === 1 ? 26 : 0;
       return {
         id: `article-${article.articleId}`,
         type: 'article',
@@ -663,9 +729,9 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
         id: `connector-generated-${index}`,
         type: 'connector',
         points: [shape.x + shape.width, shape.y + shape.height / 2, next.x, next.y + next.height / 2],
-        stroke: agent === 'travel' ? '#0891b2' : '#7c3aed',
+        stroke: layout === 'travel' ? '#0891b2' : layout === 'architecture' ? '#7c3aed' : '#0f766e',
         strokeWidth: 3,
-        routing: agent === 'travel' ? 'elbow' : 'straight',
+        routing: layout === 'travel' ? 'elbow' : 'straight',
         lineStyle: 'solid',
       };
     });
@@ -699,6 +765,10 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
       notify(t.promptRequired);
       return;
     }
+    if (!aiBoardAgentId) {
+      notify(t.aiAgentRequired);
+      return;
+    }
 
     setAiBoardGenerating(true);
     notify(t.generatingBoard);
@@ -713,7 +783,9 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
         body: JSON.stringify({
           prompt,
           language,
-          agent: aiBoardAgent,
+          agentId: aiBoardAgentId,
+          workspaceId,
+          projectId,
         }),
       });
       if (!response.ok) throw new Error('Failed to generate board');
@@ -723,10 +795,12 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
       if (!generatedArticles.length) throw new Error('Missing generated articles');
 
       const generatedName = data.board?.name?.trim() || t.appTitle;
-      const generatedAgent = data.board?.agent === 'architecture' ? 'architecture' : aiBoardAgent;
+      const generatedLayout = data.board?.agentLayout || getAgentLayout(data.board?.agentId || data.board?.agent || aiBoardAgentId);
       const nextBoardId = createBoardId();
-      const nextShapes = buildGeneratedBoardShapes(generatedArticles, generatedName, generatedAgent);
+      const nextShapes = buildGeneratedBoardShapes(generatedArticles, generatedName, generatedLayout);
       setBoardId(nextBoardId);
+      setWorkspaceId(workspaceId);
+      setProjectId(projectId);
       setBoardName(generatedName);
       setShapes(nextShapes);
       setHistory([nextShapes]);
@@ -882,6 +956,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
               onNewBoard={createNewBoard}
               onImport={() => importInputRef.current?.click()}
               onOpenAssets={() => navigate('/assets')}
+              onOpenAgent={(agentId, scope) => navigate(`/agents/${encodeURIComponent(agentId)}?workspaceId=${encodeURIComponent(scope.workspaceId)}&projectId=${encodeURIComponent(scope.projectId)}`)}
               onOpenArticle={(articleId) => navigate(`/articles/${encodeURIComponent(articleId)}`)}
               onOpenBoard={(nextBoardId, nextSnapshot) => restoreSnapshot(nextSnapshot, nextBoardId)}
             />
@@ -905,6 +980,20 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
           path="/articles/:articleId"
           element={
             <ArticleRoute
+              authEnabled={authEnabled}
+              apiEndpoint={apiEndpoint}
+              language={language}
+              onNotify={notify}
+              t={t}
+              onLanguageChange={handleLanguageChange}
+            />
+          }
+        />
+        <Route path="/agents" element={<Navigate to="/" replace />} />
+        <Route
+          path="/agents/:agentId"
+          element={
+            <AgentRoute
               authEnabled={authEnabled}
               apiEndpoint={apiEndpoint}
               language={language}
@@ -1006,21 +1095,12 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
                 }
               }}
             />
-            <div className="agent-picker" role="radiogroup" aria-label={t.aiAgent}>
-              <button type="button" className={aiBoardAgent === 'travel' ? 'active' : ''} disabled={aiBoardGenerating} onClick={() => setAiBoardAgent('travel')}>
-                <strong>{t.travelAgent}</strong>
-                <span>{t.travelAgentDescription}</span>
-              </button>
-              <button type="button" className={aiBoardAgent === 'architecture' ? 'active' : ''} disabled={aiBoardGenerating} onClick={() => setAiBoardAgent('architecture')}>
-                <strong>{t.architectureAgent}</strong>
-                <span>{t.architectureAgentDescription}</span>
-              </button>
-            </div>
+            <AgentSelect agents={availableAiBoardAgents} value={aiBoardAgentId} label={t.aiAgent} emptyLabel={t.noGenerationAgents} disabled={aiBoardGenerating} className="modal-agent-select" onChange={setAiBoardAgentId} />
             <div className="article-ai-command-actions">
               <button type="button" className="ghost-button" disabled={aiBoardGenerating} onClick={() => setAiBoardOpen(false)}>
                 {t.close}
               </button>
-              <button type="button" className="primary-button" disabled={aiBoardGenerating} onClick={() => void generateBoardWithAI()}>
+              <button type="button" className="primary-button" disabled={aiBoardGenerating || !aiBoardAgentId} onClick={() => void generateBoardWithAI()}>
                 {aiBoardGenerating ? t.generatingBoard : t.generate}
               </button>
             </div>

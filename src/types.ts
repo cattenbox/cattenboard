@@ -174,6 +174,20 @@ export type ArticleSummary = {
   updatedAt: string;
 };
 
+export type AgentLayout = 'travel' | 'architecture' | 'generic';
+
+export type AgentSummary = {
+  agentId: string;
+  workspaceId?: string;
+  projectId?: string;
+  name: string;
+  description: string;
+  builtin?: boolean;
+  layout?: AgentLayout;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type WorkspaceSummary = {
   workspaceId: string;
   name: string;
@@ -192,4 +206,8 @@ export type ProjectSummary = {
 export type ArticleDocument = ArticleSummary & {
   content: unknown;
   html: string;
+};
+
+export type AgentDocument = AgentSummary & {
+  prompt: string;
 };

@@ -6,7 +6,7 @@ import { Hono } from 'hono';
 import { serveStatic } from 'hono/bun';
 import { cors } from 'hono/cors';
 import { db } from './db/client';
-import { articles, assets, boards, projects, workspaces } from './db/schema';
+import { agents, articles, assets, boards, projects, workspaces } from './db/schema';
 
 const app = new Hono();
 const port = Number(process.env.SERVER_PORT ?? 8787);
@@ -51,6 +51,15 @@ type ArticleInput = {
   projectId?: string;
 };
 
+type AgentInput = {
+  agentId?: string;
+  name: string;
+  description?: string;
+  prompt: string;
+  workspaceId?: string;
+  projectId?: string;
+};
+
 type GeneratedBoardArticle = {
   title: string;
   excerpt: string;
@@ -62,7 +71,18 @@ type GeneratedBoardContent = {
   articles: GeneratedBoardArticle[];
 };
 
-type BoardGenerationAgent = 'travel' | 'architecture';
+type AgentLayout = 'travel' | 'architecture' | 'generic';
+
+type GenerationAgentDefinition = {
+  agentId: string;
+  name: string;
+  description: string;
+  prompt: string;
+  boardPrompt?: string;
+  articlePrompt?: string;
+  layout: AgentLayout;
+  builtin?: boolean;
+};
 
 type ArticleContentNode = {
   type: string;
@@ -96,6 +116,10 @@ function normalizeAssetId(assetId: string) {
 
 function normalizeArticleId(articleId: string) {
   return articleId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80) || `article-${Date.now()}`;
+}
+
+function normalizeAgentId(agentId: string) {
+  return agentId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80) || `agent-${Date.now()}`;
 }
 
 function normalizeWorkspaceId(workspaceId?: string | null) {
@@ -139,6 +163,13 @@ function isArticleInput(value: unknown): value is ArticleInput {
 
   const article = value as Partial<ArticleInput>;
   return typeof article.title === 'string' && article.title.trim().length > 0 && article.content !== undefined;
+}
+
+function isAgentInput(value: unknown): value is AgentInput {
+  if (!value || typeof value !== 'object') return false;
+
+  const agent = value as Partial<AgentInput>;
+  return typeof agent.name === 'string' && agent.name.trim().length > 0 && typeof agent.prompt === 'string' && agent.prompt.trim().length > 0;
 }
 
 function extractReferencedArticleIds(snapshot: unknown) {
@@ -218,6 +249,36 @@ function extractJsonObject(text: string) {
 
 function makeExcerpt(text: string) {
   return text.replace(/\s+/g, ' ').trim().slice(0, 180);
+}
+
+function readRequestedAgentId(body: { agentId?: unknown; agent?: unknown }) {
+  const candidate = typeof body.agentId === 'string' ? body.agentId : typeof body.agent === 'string' ? body.agent : '';
+  return candidate.trim() ? normalizeAgentId(candidate) : undefined;
+}
+
+async function resolveGenerationAgent(userId: string, agentId: string | undefined, workspaceId: string, projectId: string): Promise<GenerationAgentDefinition | undefined> {
+  if (!agentId) return undefined;
+
+  const [agent] = await db
+    .select()
+    .from(agents)
+    .where(and(eq(agents.userId, userId), eq(agents.agentId, agentId), eq(agents.workspaceId, workspaceId), eq(agents.projectId, projectId)))
+    .limit(1);
+
+  if (!agent) return undefined;
+
+  return {
+    agentId: agent.agentId,
+    name: agent.name,
+    description: agent.description,
+    prompt: agent.prompt,
+    layout: 'generic',
+  };
+}
+
+function getGenerationInstruction(agent: GenerationAgentDefinition, target: 'article' | 'board') {
+  if (target === 'board') return agent.boardPrompt || agent.prompt;
+  return agent.articlePrompt || agent.prompt;
 }
 
 function applyInlineMark(nodes: ArticleContentNode[], mark: NonNullable<ArticleContentNode['marks']>[number]) {
@@ -494,6 +555,196 @@ app.post('/projects', async (context) => {
   }
 });
 
+app.get('/agents', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) return context.json({ error: 'Unauthorized' }, 401);
+
+    await ensureDefaultWorkspace(userId);
+    const workspaceId = normalizeWorkspaceId(context.req.query('workspaceId'));
+    const projectId = normalizeProjectId(context.req.query('projectId'));
+    const savedAgents = await db
+      .select({
+        agentId: agents.agentId,
+        workspaceId: agents.workspaceId,
+        projectId: agents.projectId,
+        name: agents.name,
+        description: agents.description,
+        createdAt: agents.createdAt,
+        updatedAt: agents.updatedAt,
+      })
+      .from(agents)
+      .where(and(eq(agents.userId, userId), eq(agents.workspaceId, workspaceId), eq(agents.projectId, projectId)))
+      .orderBy(desc(agents.updatedAt));
+
+    return context.json({
+      agents: savedAgents.map((agent) => ({
+        ...agent,
+        layout: 'generic',
+        builtin: false,
+      })),
+    });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to list agents' }, 500);
+  }
+});
+
+app.post('/agents/optimize-prompt', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) return context.json({ error: 'Unauthorized' }, 401);
+
+    if (!process.env.OPENROUTER_API_KEY) {
+      return context.json({ error: 'OpenRouter API key is not configured' }, 400);
+    }
+
+    const body = (await context.req.json()) as { name?: unknown; prompt?: unknown; language?: unknown };
+    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 120) : '';
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 6000) : '';
+    const language = body.language === 'en' ? 'English' : body.language === 'zh' ? 'Chinese' : 'the same language as the input';
+
+    if (!name && !prompt) {
+      return context.json({ error: 'Agent prompt or name is required' }, 400);
+    }
+
+    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+        'HTTP-Referer': process.env.OPENROUTER_SITE_URL || 'http://localhost:5173',
+        'X-Title': process.env.OPENROUTER_APP_NAME || 'Infinite Whiteboard',
+      },
+      body: JSON.stringify({
+        model: process.env.OPENROUTER_TEXT_MODEL || 'google/gemini-2.5-flash',
+        messages: [
+          {
+            role: 'system',
+            content: `You design reusable AI agents for a project workspace. Improve the draft into a strong system prompt that defines role, expertise, process, output format, constraints, refusal/clarification behavior, and quality bar. Use ${language}. Return only valid JSON, no markdown fences, no commentary. Schema: {"name":"short agent name","prompt":"complete system prompt"}.`,
+          },
+          {
+            role: 'user',
+            content: `Current name: ${name || '(none)'}\n\nCurrent prompt:\n${prompt || '(draft one from the name)'}`,
+          },
+        ],
+        response_format: { type: 'json_object' },
+        stream: false,
+      }),
+    });
+
+    if (!response.ok) {
+      const message = await response.text();
+      console.error(message);
+      return context.json({ error: 'Agent prompt optimization failed' }, 502);
+    }
+
+    const data = (await response.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
+    const optimized = JSON.parse(extractJsonObject(readMessageContent(data.choices?.[0]?.message?.content))) as { name?: unknown; prompt?: unknown };
+    const optimizedPrompt = typeof optimized.prompt === 'string' && optimized.prompt.trim() ? optimized.prompt.trim() : prompt;
+    const optimizedName = typeof optimized.name === 'string' && optimized.name.trim() ? optimized.name.trim().slice(0, 120) : name || 'Custom agent';
+
+    if (!optimizedPrompt) {
+      return context.json({ error: 'Agent prompt optimization returned no prompt' }, 502);
+    }
+
+    return context.json({
+      agent: {
+        name: optimizedName,
+        prompt: optimizedPrompt,
+      },
+    });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to optimize agent prompt' }, 500);
+  }
+});
+
+app.get('/agents/:agentId', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) return context.json({ error: 'Unauthorized' }, 401);
+
+    const agentId = normalizeAgentId(context.req.param('agentId'));
+    const [agent] = await db
+      .select()
+      .from(agents)
+      .where(and(eq(agents.userId, userId), eq(agents.agentId, agentId)))
+      .limit(1);
+
+    if (!agent) return context.json({ error: 'No saved agent' }, 404);
+
+    return context.json({ agent: { ...agent, layout: 'generic', builtin: false } });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to load agent' }, 500);
+  }
+});
+
+app.put('/agents/:agentId', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) return context.json({ error: 'Unauthorized' }, 401);
+
+    const body = (await context.req.json()) as { agent?: unknown };
+    if (!isAgentInput(body.agent)) {
+      return context.json({ error: 'Invalid agent' }, 400);
+    }
+
+    const now = new Date();
+    const agentId = normalizeAgentId(context.req.param('agentId'));
+    const workspaceId = normalizeWorkspaceId(body.agent.workspaceId);
+    const projectId = normalizeProjectId(body.agent.projectId);
+    const name = body.agent.name.trim().slice(0, 120);
+    const prompt = body.agent.prompt.trim();
+    const description = body.agent.description?.trim().slice(0, 240) || makeExcerpt(prompt);
+
+    await db
+      .insert(agents)
+      .values({
+        userId,
+        workspaceId,
+        projectId,
+        agentId,
+        name,
+        description,
+        prompt,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: [agents.userId, agents.agentId],
+        set: {
+          workspaceId,
+          projectId,
+          name,
+          description,
+          prompt,
+          updatedAt: now,
+        },
+      });
+
+    return context.json({ ok: true, agentId });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to save agent' }, 500);
+  }
+});
+
+app.delete('/agents/:agentId', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) return context.json({ error: 'Unauthorized' }, 401);
+
+    const agentId = normalizeAgentId(context.req.param('agentId'));
+    await db.delete(agents).where(and(eq(agents.userId, userId), eq(agents.agentId, agentId)));
+
+    return context.json({ ok: true });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to delete agent' }, 500);
+  }
+});
+
 app.get('/boards', async (context) => {
   try {
     const userId = await getUserId(context.req.header('authorization'));
@@ -634,21 +885,21 @@ app.post('/boards/generate-content', async (context) => {
       return context.json({ error: 'OpenRouter API key is not configured' }, 400);
     }
 
-    const body = (await context.req.json()) as { prompt?: unknown; language?: unknown; agent?: unknown; workspaceId?: unknown; projectId?: unknown };
+    const body = (await context.req.json()) as { prompt?: unknown; language?: unknown; agent?: unknown; agentId?: unknown; workspaceId?: unknown; projectId?: unknown };
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
-    const agent: BoardGenerationAgent = body.agent === 'architecture' ? 'architecture' : 'travel';
     const workspaceId = normalizeWorkspaceId(typeof body.workspaceId === 'string' ? body.workspaceId : undefined);
     const projectId = normalizeProjectId(typeof body.projectId === 'string' ? body.projectId : undefined);
+    const agentId = readRequestedAgentId(body);
+    const generationAgent = await resolveGenerationAgent(userId, agentId, workspaceId, projectId);
     const language = body.language === 'en' ? 'English' : body.language === 'zh' ? 'Chinese' : 'the same language as the user request';
 
     if (!prompt) {
       return context.json({ error: 'Prompt is required' }, 400);
     }
 
-    const agentInstruction =
-      agent === 'architecture'
-        ? 'You are an architecture design assistant. Generate framework-diagram content: context, goals, major layers/modules, data/control flow, interfaces, risks, and implementation steps. Node titles should read like architecture diagram nodes.'
-        : 'You are a travel planning assistant. Generate a clear route map: overview plus day-by-day itinerary nodes. Include route order, transport, attractions, meals, timing, budget, and practical tips. Node titles should make the daily sequence obvious, for example "Day 1 - Arrival + Bund".';
+    if (!generationAgent) {
+      return context.json({ error: 'Agent not found' }, 400);
+    }
 
     const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
@@ -663,7 +914,7 @@ app.post('/boards/generate-content', async (context) => {
         messages: [
           {
             role: 'system',
-            content: `${agentInstruction} Use ${language}. Return only valid JSON, no markdown fences, no commentary. Schema: {"name":"short board title","articles":[{"title":"node title","excerpt":"one sentence summary","content":"Markdown article content"}]}. Create 5 to 8 article nodes. Each article should be useful as a standalone document and also fit into a coherent visual board.`,
+            content: `${getGenerationInstruction(generationAgent, 'board')} Use ${language}. Return only valid JSON, no markdown fences, no commentary. Schema: {"name":"short board title","articles":[{"title":"node title","excerpt":"one sentence summary","content":"Markdown article content"}]}. Create 5 to 8 article nodes. Each article should be useful as a standalone document and also fit into a coherent visual board.`,
           },
           {
             role: 'user',
@@ -711,7 +962,10 @@ app.post('/boards/generate-content', async (context) => {
     return context.json({
       board: {
         name: generatedBoard.name,
-        agent,
+        agent: generationAgent.agentId,
+        agentId: generationAgent.agentId,
+        agentName: generationAgent.name,
+        agentLayout: generationAgent.layout,
         articles: generatedArticles.map((article) => ({
           articleId: article.articleId,
           title: article.title,
@@ -943,21 +1197,21 @@ app.post('/articles/generate-document', async (context) => {
       return context.json({ error: 'OpenRouter API key is not configured' }, 400);
     }
 
-    const body = (await context.req.json()) as { prompt?: unknown; language?: unknown; agent?: unknown; workspaceId?: unknown; projectId?: unknown };
+    const body = (await context.req.json()) as { prompt?: unknown; language?: unknown; agent?: unknown; agentId?: unknown; workspaceId?: unknown; projectId?: unknown };
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
-    const agent: BoardGenerationAgent = body.agent === 'architecture' ? 'architecture' : 'travel';
     const workspaceId = normalizeWorkspaceId(typeof body.workspaceId === 'string' ? body.workspaceId : undefined);
     const projectId = normalizeProjectId(typeof body.projectId === 'string' ? body.projectId : undefined);
+    const agentId = readRequestedAgentId(body);
+    const generationAgent = await resolveGenerationAgent(userId, agentId, workspaceId, projectId);
     const language = body.language === 'en' ? 'English' : body.language === 'zh' ? 'Chinese' : 'the same language as the user request';
 
     if (!prompt) {
       return context.json({ error: 'Prompt is required' }, 400);
     }
 
-    const agentInstruction =
-      agent === 'architecture'
-        ? 'You are an architecture design assistant. Write a practical architecture document with goals, context, components, interfaces, data/control flow, risks, and implementation plan.'
-        : 'You are a travel planning assistant. Write a practical travel article with route overview, day-by-day plan, transport, food, budget, and tips.';
+    if (!generationAgent) {
+      return context.json({ error: 'Agent not found' }, 400);
+    }
 
     const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
@@ -972,7 +1226,7 @@ app.post('/articles/generate-document', async (context) => {
         messages: [
           {
             role: 'system',
-            content: `${agentInstruction} Use ${language}. Return only valid JSON, no markdown fences, no commentary. Schema: {"title":"short title","excerpt":"one sentence summary","content":"Markdown article content"}.`,
+            content: `${getGenerationInstruction(generationAgent, 'article')} Use ${language}. Return only valid JSON, no markdown fences, no commentary. Schema: {"title":"short title","excerpt":"one sentence summary","content":"Markdown article content"}.`,
           },
           {
             role: 'user',
