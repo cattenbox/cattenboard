@@ -726,7 +726,7 @@ button {
   background: var(--theme);
 }
 
-.create-actions button:last-child:not(.workspace-invite-button) {
+.create-actions button:last-child:not(:first-child):not(.workspace-invite-button) {
   border-color: var(--line);
   background: #ffffff;
 }
