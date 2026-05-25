@@ -11,6 +11,7 @@ import {
   Type,
 } from 'lucide-react';
 import type { ComponentType } from 'react';
+import { Button } from '@/components/ui/button';
 import type { Messages } from '../i18n';
 import type { Tool } from '../types';
 
@@ -41,8 +42,10 @@ export function Toolbar({ activeTool, t, onToolChange, onImageInsert, onArticleI
         const label = t.tools[tool.id];
 
         return (
-          <button
+          <Button
             key={tool.id}
+            variant="ghost"
+            size="icon"
             className={activeTool === tool.id ? 'tool-button active' : 'tool-button'}
             type="button"
             draggable={tool.id !== 'select' && tool.id !== 'hand'}
@@ -55,15 +58,15 @@ export function Toolbar({ activeTool, t, onToolChange, onImageInsert, onArticleI
             }}
           >
             <Icon size={19} />
-          </button>
+          </Button>
         );
       })}
-      <button className="tool-button" type="button" title={t.insertImage} aria-label={t.insertImage} onClick={onImageInsert}>
+      <Button className="tool-button" variant="ghost" size="icon" type="button" title={t.insertImage} aria-label={t.insertImage} onClick={onImageInsert}>
         <ImagePlus size={19} />
-      </button>
-      <button className="tool-button" type="button" title={t.insertArticle} aria-label={t.insertArticle} onClick={onArticleInsert}>
+      </Button>
+      <Button className="tool-button" variant="ghost" size="icon" type="button" title={t.insertArticle} aria-label={t.insertArticle} onClick={onArticleInsert}>
         <FileText size={19} />
-      </button>
+      </Button>
     </aside>
   );
 }

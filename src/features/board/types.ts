@@ -1,0 +1,54 @@
+import type { Messages } from '@/i18n';
+import type { BoardShape, BoardStyle, Point, Tool } from '@/types';
+
+export type CanvasBoardProps = {
+  activeTool: Tool;
+  shapes: BoardShape[];
+  selectedId?: string;
+  style: BoardStyle;
+  t: Messages;
+  onShapesChange: (shapes: BoardShape[]) => void;
+  onSelect: (id?: string) => void;
+  scale: number;
+  position: Point;
+  onViewportChange: (viewport: { scale?: number; position?: Point }) => void;
+  onArticleOpen?: (articleId: string) => void;
+};
+
+
+export type MarkdownBlock = {
+  text: string;
+  fontSize: number;
+  fontStyle: string;
+  fill: string;
+  indent: number;
+  lineHeight: number;
+  quote?: boolean;
+  code?: boolean;
+};
+
+export type EditableShape = Extract<BoardShape, { type: 'sticky' | 'text' | 'rectangle' | 'ellipse' }>;
+
+export type TextEditorState = {
+  shapeId: string;
+  value: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color: string;
+  fontFamily: string;
+  fontSize: number;
+};
+
+export type SnapPreview = {
+  targetId: string;
+  point: Point;
+};
+
+export type BoundedShape = Extract<BoardShape, { x: number; y: number; width: number; height: number }>;
+export type ConnectorSegmentDragState = {
+  connectorId: string;
+  segmentIndex: number;
+  points: Point[];
+};

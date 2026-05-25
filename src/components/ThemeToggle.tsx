@@ -1,6 +1,14 @@
 import { Palette } from 'lucide-react';
 import type { CSSProperties } from 'react';
 import { useEffect, useState } from 'react';
+import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import type { Messages } from '../i18n';
 import type { ThemeColor } from '../types';
 
@@ -35,7 +43,6 @@ type ThemeToggleProps = {
 
 export function ThemeToggle({ t }: ThemeToggleProps) {
   const [theme, setTheme] = useState<ThemeColor>(() => getInitialThemeColor());
-  const [open, setOpen] = useState(false);
 
   useEffect(() => {
     applyThemeColor(theme);
@@ -43,34 +50,27 @@ export function ThemeToggle({ t }: ThemeToggleProps) {
 
   return (
     <div className="theme-toggle">
-      <button
-        type="button"
-        className="icon-button theme-toggle-button"
-        title={t.themeColor}
-        aria-label={t.themeColor}
-        aria-expanded={open}
-        onClick={() => setOpen((current) => !current)}
-      >
-        <Palette size={16} />
-      </button>
-      {open ? (
-        <div className="theme-popover" role="menu" aria-label={t.themeColor}>
-          {themeColors.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={item.id === theme ? 'active' : ''}
-              style={{ '--swatch-color': item.color } as CSSProperties}
-              title={`${t.themeColor}: ${item.id}`}
-              aria-label={`${t.themeColor}: ${item.id}`}
-              onClick={() => {
-                setTheme(item.id);
-                setOpen(false);
-              }}
-            />
-          ))}
-        </div>
-      ) : null}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button type="button" variant="ghost" size="icon" className="icon-button theme-toggle-button" title={t.themeColor} aria-label={t.themeColor}>
+            <Palette size={16} />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent className="theme-popover" align="end" aria-label={t.themeColor}>
+          <DropdownMenuRadioGroup value={theme} onValueChange={(value) => setTheme(value as ThemeColor)}>
+            {themeColors.map((item) => (
+              <DropdownMenuRadioItem
+                key={item.id}
+                value={item.id}
+                className="theme-swatch-item"
+                style={{ '--swatch-color': item.color } as CSSProperties}
+                title={`${t.themeColor}: ${item.id}`}
+                aria-label={`${t.themeColor}: ${item.id}`}
+              />
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { Languages } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import type { Messages } from '../i18n';
 import type { Language } from '../types';
 
@@ -12,14 +13,16 @@ export function LanguageToggle({ language, t, onLanguageChange }: LanguageToggle
   const nextLanguage = language === 'zh' ? 'en' : 'zh';
 
   return (
-    <button
+    <Button
       type="button"
+      variant="ghost"
+      size="icon"
       className="icon-button language-toggle"
       title={`${t.language}: ${language === 'zh' ? '中文' : 'English'}`}
       aria-label={t.language}
       onClick={() => onLanguageChange(nextLanguage)}
     >
       <Languages size={16} />
-    </button>
+    </Button>
   );
 }

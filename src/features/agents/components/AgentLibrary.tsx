@@ -1,0 +1,425 @@
+import { SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { ArrowLeft, Bot, Save, Sparkles } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AuthPanel } from '@/components/AuthPanel';
+import { Button } from '@/components/ui/button';
+import { Textarea } from '@/components/ui/textarea';
+import { LanguageToggle } from '@/components/LanguageToggle';
+import { ThemeToggle } from '@/components/ThemeToggle';
+import type { Messages } from '@/i18n';
+import type { AgentDocument, Language } from '@/types';
+
+type AgentLibraryProps = {
+  agentId?: string;
+  authEnabled: boolean;
+  apiEndpoint?: string;
+  initialProjectId?: string;
+  initialWorkspaceId?: string;
+  language: Language;
+  t: Messages;
+  onBack: () => void;
+  onLanguageChange: (language: Language) => void;
+  onNotify?: (message: string) => void;
+};
+
+const AUTOSAVE_DELAY_MS = 1400;
+
+function createAgentId() {
+  if ('randomUUID' in crypto) return crypto.randomUUID();
+  return `agent-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function makeExcerpt(text: string) {
+  return text.replace(/\s+/g, ' ').trim().slice(0, 180);
+}
+
+function AgentEditorSkeleton() {
+  return (
+    <div className="article-document-skeleton" aria-hidden="true">
+      <span className="article-skeleton-title" />
+      <div className="article-skeleton-block">
+        <span className="article-skeleton-line wide" />
+        <span className="article-skeleton-line" />
+        <span className="article-skeleton-line short" />
+      </div>
+      <div className="article-skeleton-block compact">
+        <span className="article-skeleton-line medium" />
+        <span className="article-skeleton-line wide" />
+        <span className="article-skeleton-line" />
+      </div>
+    </div>
+  );
+}
+
+function AgentEditor({
+  agentId,
+  apiEndpoint,
+  initialProjectId = 'default',
+  initialWorkspaceId = 'default',
+  onNotify,
+  t,
+  language,
+}: Pick<AgentLibraryProps, 'agentId' | 'apiEndpoint' | 'initialProjectId' | 'initialWorkspaceId' | 'language' | 'onNotify' | 't'>) {
+  const { getToken } = useAuth();
+  const queryClient = useQueryClient();
+  const endpoint = apiEndpoint?.replace(/\/$/, '');
+  const nameInputRef = useRef<HTMLTextAreaElement>(null);
+  const [currentAgentId, setCurrentAgentId] = useState(agentId || createAgentId());
+  const [workspaceId, setWorkspaceId] = useState(initialWorkspaceId);
+  const [projectId, setProjectId] = useState(initialProjectId);
+  const [name, setName] = useState<string>(t.untitledAgent);
+  const [prompt, setPrompt] = useState('');
+  const [loading, setLoading] = useState(Boolean(agentId));
+  const [saving, setSaving] = useState(false);
+  const [improving, setImproving] = useState(false);
+  const [saveStatus, setSaveStatus] = useState('');
+  const [changeVersion, setChangeVersion] = useState(0);
+  const changeVersionRef = useRef(0);
+  const lastSavedVersionRef = useRef(0);
+  const loadingRef = useRef(Boolean(agentId));
+  const getAgentToken = useCallback(
+    () => (workspaceId && workspaceId !== 'default' ? getToken({ organizationId: workspaceId, skipCache: true }) : getToken()),
+    [getToken, workspaceId],
+  );
+
+  const markDirty = useCallback(() => {
+    if (loadingRef.current) return;
+    changeVersionRef.current += 1;
+    setChangeVersion(changeVersionRef.current);
+  }, []);
+
+  const markClean = useCallback((version = changeVersionRef.current) => {
+    lastSavedVersionRef.current = version;
+  }, []);
+
+  const loadAgent = useCallback(async (nextAgentId: string) => {
+    if (!endpoint) {
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    setSaveStatus('');
+    loadingRef.current = true;
+    try {
+      const token = await getAgentToken();
+      const response = await fetch(`${endpoint}/agents/${encodeURIComponent(nextAgentId)}`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+
+      if (response.status === 404) {
+        setCurrentAgentId(nextAgentId);
+        setWorkspaceId(initialWorkspaceId);
+        setProjectId(initialProjectId);
+        setName(t.untitledAgent);
+        setPrompt('');
+        markClean();
+        return;
+      }
+      if (!response.ok) throw new Error('Failed to load agent');
+
+      const data = (await response.json()) as { agent?: AgentDocument };
+      if (!data.agent) throw new Error('Missing agent');
+
+      setCurrentAgentId(data.agent.agentId);
+      setWorkspaceId(data.agent.workspaceId || initialWorkspaceId);
+      setProjectId(data.agent.projectId || initialProjectId);
+      setName(data.agent.name || t.untitledAgent);
+      setPrompt(data.agent.prompt || '');
+      markClean();
+    } catch {
+      setCurrentAgentId(nextAgentId);
+      setWorkspaceId(initialWorkspaceId);
+      setProjectId(initialProjectId);
+      setName(t.untitledAgent);
+      setPrompt('');
+      markClean();
+      onNotify?.(t.agentLoadFailed);
+    } finally {
+      loadingRef.current = false;
+      setLoading(false);
+    }
+  }, [endpoint, getAgentToken, initialProjectId, initialWorkspaceId, markClean, onNotify, t.agentLoadFailed, t.untitledAgent]);
+
+  const saveAgent = useCallback(async (mode: 'manual' | 'auto' = 'manual') => {
+    if (!endpoint) {
+      if (mode === 'manual') onNotify?.(t.noDatabase);
+      return;
+    }
+
+    const trimmedPrompt = prompt.trim();
+    if (!trimmedPrompt) {
+      if (mode === 'manual') {
+        setSaveStatus(t.agentPromptRequired);
+        onNotify?.(t.agentPromptRequired);
+      }
+      return;
+    }
+
+    const saveVersion = changeVersionRef.current;
+    setSaving(true);
+    setSaveStatus(mode === 'auto' ? t.autosaving : t.saving);
+    try {
+      const token = await getAgentToken();
+      const response = await fetch(`${endpoint}/agents/${encodeURIComponent(currentAgentId)}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          agent: {
+            name: name.trim() || t.untitledAgent,
+            description: makeExcerpt(trimmedPrompt),
+            prompt: trimmedPrompt,
+            workspaceId,
+            projectId,
+          },
+        }),
+      });
+      if (!response.ok) throw new Error('Failed to save agent');
+
+      lastSavedVersionRef.current = saveVersion;
+      if (changeVersionRef.current === saveVersion) {
+        setSaveStatus(mode === 'auto' ? t.autosaved : t.saved);
+      }
+      void queryClient.invalidateQueries({ queryKey: ['agents'] });
+      if (mode === 'manual') onNotify?.(t.saved);
+    } catch {
+      setSaveStatus(t.agentSaveFailed);
+      if (mode === 'manual') onNotify?.(t.agentSaveFailed);
+    } finally {
+      setSaving(false);
+    }
+  }, [
+    currentAgentId,
+    endpoint,
+    getAgentToken,
+    name,
+    onNotify,
+    projectId,
+    prompt,
+    queryClient,
+    t.agentPromptRequired,
+    t.agentSaveFailed,
+    t.autosaved,
+    t.autosaving,
+    t.noDatabase,
+    t.saved,
+    t.saving,
+    t.untitledAgent,
+    workspaceId,
+  ]);
+
+  const improveAgent = useCallback(async () => {
+    if (!endpoint) {
+      onNotify?.(t.noDatabase);
+      return;
+    }
+
+    const trimmedName = name.trim();
+    const trimmedPrompt = prompt.trim();
+    const hasUsefulName = Boolean(trimmedName && trimmedName !== t.untitledAgent);
+    if (!trimmedPrompt && !hasUsefulName) {
+      setSaveStatus(t.agentImproveRequired);
+      onNotify?.(t.agentImproveRequired);
+      return;
+    }
+
+    setImproving(true);
+    setSaveStatus(t.improvingAgent);
+    onNotify?.(t.improvingAgent);
+    try {
+      const token = await getAgentToken();
+      const response = await fetch(`${endpoint}/agents/optimize-prompt`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          name: hasUsefulName ? trimmedName : '',
+          prompt: trimmedPrompt,
+          language,
+        }),
+      });
+      if (!response.ok) throw new Error('Failed to improve agent');
+
+      const data = (await response.json()) as { agent?: { name?: unknown; prompt?: unknown } };
+      const nextPrompt = typeof data.agent?.prompt === 'string' ? data.agent.prompt.trim() : '';
+      const nextName = typeof data.agent?.name === 'string' ? data.agent.name.trim() : '';
+      if (!nextPrompt) throw new Error('Missing improved prompt');
+
+      if (nextName) setName(nextName);
+      setPrompt(nextPrompt);
+      markDirty();
+      setSaveStatus(t.agentImproved);
+      onNotify?.(t.agentImproved);
+    } catch {
+      setSaveStatus(t.agentImproveFailed);
+      onNotify?.(t.agentImproveFailed);
+    } finally {
+      setImproving(false);
+    }
+  }, [
+    endpoint,
+    getAgentToken,
+    language,
+    markDirty,
+    name,
+    onNotify,
+    prompt,
+    t.agentImproveFailed,
+    t.agentImproveRequired,
+    t.agentImproved,
+    t.improvingAgent,
+    t.noDatabase,
+    t.untitledAgent,
+  ]);
+
+  useEffect(() => {
+    if (agentId) {
+      void loadAgent(agentId);
+      return;
+    }
+
+    loadingRef.current = true;
+    setCurrentAgentId(createAgentId());
+    setWorkspaceId(initialWorkspaceId);
+    setProjectId(initialProjectId);
+    setName(t.untitledAgent);
+    setPrompt('');
+    setSaveStatus('');
+    markClean();
+    loadingRef.current = false;
+    setLoading(false);
+  }, [agentId, initialProjectId, initialWorkspaceId, loadAgent, markClean, t.untitledAgent]);
+
+  useEffect(() => {
+    const nameInput = nameInputRef.current;
+    if (!nameInput || loading) return;
+
+    nameInput.style.height = 'auto';
+    nameInput.style.height = `${nameInput.scrollHeight}px`;
+  }, [loading, name]);
+
+  useEffect(() => {
+    if (loading || saving || improving) return undefined;
+    if (changeVersion <= lastSavedVersionRef.current) return undefined;
+
+    const timer = window.setTimeout(() => {
+      void saveAgent('auto');
+    }, AUTOSAVE_DELAY_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [changeVersion, improving, loading, saveAgent, saving]);
+
+  return (
+    <section className="article-workspace agent-workspace">
+      <div className="article-page agent-page" aria-busy={loading}>
+        {loading ? (
+          <AgentEditorSkeleton />
+        ) : (
+          <>
+            <Textarea
+              ref={nameInputRef}
+              className="article-page-title"
+              value={name}
+              rows={1}
+              aria-label={t.agentName}
+              placeholder={t.untitledAgent}
+              onChange={(event) => {
+                setName(event.target.value);
+                markDirty();
+              }}
+            />
+            <div className="agent-prompt-field">
+              <span>
+                <Bot size={16} />
+                {t.agentPrompt}
+              </span>
+              <div className="agent-prompt-editor">
+                <Textarea
+                  value={prompt}
+                  aria-label={t.agentPrompt}
+                  placeholder={t.agentPromptPlaceholder}
+                  onChange={(event) => {
+                    setPrompt(event.target.value);
+                    markDirty();
+                  }}
+                />
+                <div className="agent-prompt-actions">
+                  {saveStatus ? <span className="save-status">{saveStatus}</span> : null}
+                  <Button type="button" variant="outline" className="ghost-button" disabled={loading || saving || improving} onClick={() => void improveAgent()}>
+                    <Sparkles size={16} />
+                    {improving ? t.improvingAgent : t.improveAgent}
+                  </Button>
+                  <Button type="button" className="primary-button" disabled={loading || saving || improving} onClick={() => void saveAgent('manual')}>
+                    <Save size={16} />
+                    {loading || saving ? t.loading : t.save}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export function AgentLibrary(props: AgentLibraryProps) {
+  const { authEnabled, language, onBack, onLanguageChange, t } = props;
+
+  if (!authEnabled) {
+    return (
+      <main className="board-home agent-library-page">
+        <div className="auth-home-actions">
+          <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
+          <ThemeToggle t={t} />
+        </div>
+        <section className="auth-config-panel">
+          <p className="board-home-status">{t.authSetupRequired}</p>
+        </section>
+      </main>
+    );
+  }
+
+  return (
+    <main className="board-home agent-library-page">
+      <SignedOut>
+        <div className="auth-home-actions">
+          <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
+        </div>
+        <AuthPanel t={t} />
+      </SignedOut>
+      <SignedIn>
+        <header className="board-home-header">
+          <div className="board-home-left">
+            <Button type="button" variant="ghost" className="nav-button" title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
+              <ArrowLeft size={16} />
+              <span>{t.backToBoards}</span>
+            </Button>
+            <div className="brand">
+              <div className="mark" />
+              <div>
+                <h1 className="board-home-title">{t.agentLibrary}</h1>
+                <p>{t.agentLibrarySubtitle}</p>
+              </div>
+            </div>
+          </div>
+          <div className="board-home-actions">
+            <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
+            <ThemeToggle t={t} />
+            <UserButton />
+          </div>
+        </header>
+
+        <AgentEditor {...props} />
+      </SignedIn>
+    </main>
+  );
+}

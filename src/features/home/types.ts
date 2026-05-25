@@ -1,0 +1,71 @@
+import type { ReactNode } from 'react';
+import type { GeneratedDiagram } from '@/diagramGeneration';
+import type { Messages } from '@/i18n';
+import type { AgentLayout, ArticleSummary, BoardSnapshot, Language } from '@/types';
+
+export type HomeViewMode = 'cards' | 'list';
+export type HomeSection = 'generate' | 'boards' | 'articles' | 'agents';
+export type GenerationKind = 'article' | 'board';
+
+export type Scope = {
+  workspaceId: string;
+  projectId: string;
+};
+
+export type GeneratedBoardResponse = {
+  board?: {
+    name?: string;
+    agent?: string;
+    agentId?: string;
+    agentLayout?: AgentLayout;
+    diagram?: GeneratedDiagram;
+    articles?: Array<Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>>;
+  };
+};
+
+export type GeneratedArticleResponse = {
+  article?: Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>;
+};
+
+export type GenerationResult =
+  | {
+      id: string;
+      kind: 'article';
+      title: string;
+      excerpt: string;
+      articleId: string;
+      createdAt: string;
+    }
+  | {
+      id: string;
+      kind: 'board';
+      title: string;
+      excerpt: string;
+      boardId: string;
+      snapshot: BoardSnapshot;
+      createdAt: string;
+    };
+
+export type QuickAction = {
+  title: string;
+  description: string;
+  prompt: string;
+  kind: GenerationKind;
+  tone: 'cyan' | 'pink' | 'violet' | 'orange' | 'blue' | 'lime';
+};
+
+export type BoardHomeProps = {
+  authEnabled: boolean;
+  apiEndpoint?: string;
+  language: Language;
+  t: Messages;
+  onLanguageChange: (language: Language) => void;
+  onNewBoard: (scope?: Scope) => void;
+  onImport: () => void;
+  onOpenAssets: () => void;
+  onOpenAgent: (agentId: string, scope: Scope) => void;
+  onOpenArticle: (articleId: string) => void;
+  onOpenBoard: (boardId: string, snapshot: BoardSnapshot) => void;
+};
+
+export type ViewToggleSlot = ReactNode;

@@ -1,4 +1,5 @@
 import { SignInButton, SignUpButton, SignedIn, SignedOut, UserButton } from '@clerk/clerk-react';
+import { Button } from '@/components/ui/button';
 import type { Messages } from '../i18n';
 
 type ClerkSaveControlsProps = {
@@ -9,9 +10,9 @@ type ClerkSaveControlsProps = {
 
 function OnlineSaveButtons({ t, busy, onSave }: ClerkSaveControlsProps) {
   return (
-    <button type="button" className="ghost-button" disabled={busy} onClick={() => void onSave()}>
+    <Button type="button" variant="outline" className="ghost-button" disabled={busy} onClick={() => void onSave()}>
       {busy ? t.saving : t.save}
-    </button>
+    </Button>
   );
 }
 
@@ -22,14 +23,14 @@ export function ClerkSaveControls(props: ClerkSaveControlsProps) {
     <>
       <SignedOut>
         <SignInButton mode="modal">
-          <button type="button" className="ghost-button">
+          <Button type="button" variant="outline" className="ghost-button">
             {t.signIn}
-          </button>
+          </Button>
         </SignInButton>
         <SignUpButton mode="modal">
-          <button type="button" className="ghost-button">
+          <Button type="button" variant="outline" className="ghost-button">
             {t.signUp}
-          </button>
+          </Button>
         </SignUpButton>
       </SignedOut>
       <SignedIn>

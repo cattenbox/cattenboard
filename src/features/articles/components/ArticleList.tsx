@@ -1,0 +1,191 @@
+import { useAuth } from '@clerk/clerk-react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { FilePlus2, FolderOpen, RefreshCw, Trash2 } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { useState } from 'react';
+import { Button } from '@/components/ui/button';
+import type { HomeViewMode } from '@/features/home/types';
+import type { ArticleSummary } from '@/types';
+import { createArticleId } from '../articleContent';
+import type { ArticleLibraryProps } from '../types';
+import { ArticleCardSkeleton } from './ArticleSkeletons';
+
+export function ArticleList({
+  apiEndpoint,
+  t,
+  onOpenArticle,
+  viewMode = 'cards',
+  viewToggle,
+  workspaceId = 'default',
+  projectId = 'default',
+}: Pick<ArticleLibraryProps, 'apiEndpoint' | 't' | 'onOpenArticle'> & { viewMode?: HomeViewMode; viewToggle?: ReactNode; workspaceId?: string; projectId?: string }) {
+  const { getToken } = useAuth();
+  const queryClient = useQueryClient();
+  const endpoint = apiEndpoint?.replace(/\/$/, '');
+  const [status, setStatus] = useState('');
+  const getArticleToken = () => (workspaceId && workspaceId !== 'default' ? getToken({ organizationId: workspaceId, skipCache: true }) : getToken());
+
+  const articlesQuery = useQuery({
+    queryKey: ['articles', endpoint, workspaceId, projectId],
+    enabled: Boolean(endpoint),
+    queryFn: async () => {
+      if (!endpoint) return [];
+      const token = await getArticleToken();
+      const query = `workspaceId=${encodeURIComponent(workspaceId)}&projectId=${encodeURIComponent(projectId)}`;
+      const response = await fetch(`${endpoint}/articles?${query}`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (!response.ok) throw new Error('Failed to load articles');
+      const data = (await response.json()) as { articles?: ArticleSummary[] };
+      return data.articles ?? [];
+    },
+  });
+
+  const articles = articlesQuery.data ?? [];
+  const loading = articlesQuery.isPending || articlesQuery.isFetching;
+
+  const loadArticles = () => {
+    if (!endpoint) {
+      setStatus(t.noDatabase);
+      return;
+    }
+    setStatus('');
+    void articlesQuery.refetch();
+  };
+
+  const deleteArticleMutation = useMutation({
+    mutationFn: async (articleId: string) => {
+      if (!endpoint) throw new Error('Missing endpoint');
+      const token = await getArticleToken();
+      const response = await fetch(`${endpoint}/articles/${encodeURIComponent(articleId)}`, {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (!response.ok) throw new Error('Failed to delete article');
+    },
+    onSuccess: () => {
+      setStatus(t.deleted);
+      void queryClient.invalidateQueries({ queryKey: ['articles'] });
+    },
+    onError: () => {
+      setStatus(t.articleDeleteFailed);
+    },
+  });
+
+  const deleteArticle = (articleId: string) => {
+    deleteArticleMutation.mutate(articleId);
+  };
+
+  const showSkeleton = articlesQuery.isPending;
+  const isBusy = loading || deleteArticleMutation.isPending;
+
+  return (
+    <section className="board-home-section article-list-section">
+      <div className="board-home-section-header">
+        <h2>{t.articles}</h2>
+        <div className="board-home-actions">
+          {viewToggle}
+          <Button type="button" className="primary-button" onClick={() => onOpenArticle(createArticleId())}>
+            <FilePlus2 size={16} />
+            {t.newArticle}
+          </Button>
+          <Button type="button" variant="outline" className="ghost-button" disabled={isBusy} onClick={loadArticles}>
+            <RefreshCw size={16} />
+            {t.refresh}
+          </Button>
+        </div>
+      </div>
+      {status ? <p className="board-home-status">{status}</p> : null}
+      <div className={viewMode === 'cards' ? 'article-list cards' : 'article-list'}>
+        {articlesQuery.isError ? <div className="empty-state">{t.articleLoadFailed}</div> : null}
+        {showSkeleton ? <ArticleCardSkeleton viewMode={viewMode} /> : null}
+        {articles.length === 0 && !loading && !articlesQuery.isError ? <div className="empty-state">{t.noArticles}</div> : null}
+        {articles.map((article) => (
+          <article
+            key={article.articleId}
+            className="article-card"
+            role="button"
+            tabIndex={0}
+            onClick={() => onOpenArticle(article.articleId)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                onOpenArticle(article.articleId);
+              }
+            }}
+          >
+            {viewMode === 'cards' ? (
+              <>
+                <div className="article-card-preview" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                  <span />
+                </div>
+                <div className="article-card-content">
+                  <strong>{article.title}</strong>
+                  <span>{article.excerpt || t.emptyArticle}</span>
+                </div>
+                <div className="card-actions">
+                  <Button
+                    type="button"
+                    className="primary-button"
+                    disabled={isBusy}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onOpenArticle(article.articleId);
+                    }}
+                  >
+                    <FolderOpen size={16} />
+                    {t.openArticle}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="icon-button"
+                    title={t.deleteArticle}
+                    aria-label={t.deleteArticle}
+                    disabled={isBusy}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      deleteArticle(article.articleId);
+                    }}
+                  >
+                    <Trash2 size={16} />
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="article-card-content">
+                  <strong>{article.title}</strong>
+                  <span>{article.excerpt || t.emptyArticle}</span>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="icon-button"
+                  title={t.deleteArticle}
+                  aria-label={t.deleteArticle}
+                  disabled={isBusy}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    deleteArticle(article.articleId);
+                  }}
+                >
+                  <Trash2 size={16} />
+                </Button>
+              </>
+            )}
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}

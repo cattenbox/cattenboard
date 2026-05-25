@@ -2,16 +2,19 @@ import { useAuth } from '@clerk/clerk-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Navigate, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { AgentLibrary } from './components/AgentLibrary';
-import { AgentSelect } from './components/AgentSelect';
+import { AgentLibrary } from '@/features/agents/components/AgentLibrary';
+import { AgentSelect } from '@/features/agents/components/AgentSelect';
 import { ArticleInsertModal } from './components/ArticleInsertModal';
-import { ArticleLibrary } from './components/ArticleLibrary';
-import { AssetLibrary } from './components/AssetLibrary';
+import { ArticleLibrary } from '@/features/articles/components/ArticleLibrary';
+import { AssetLibrary } from '@/features/assets/components/AssetLibrary';
 import { AuthPanel } from './components/AuthPanel';
-import { BoardHome } from './components/BoardHome';
-import { CanvasBoard } from './components/CanvasBoard';
+import { BoardHome } from '@/features/home/components/BoardHome';
+import { CanvasBoard } from '@/features/board/components/CanvasBoard';
 import { ClerkSaveControls, ClerkUserMenu } from './components/ClerkSaveControls';
-import { ImageInsertModal } from './components/ImageInsertModal';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { ImageInsertModal } from '@/features/assets/components/ImageInsertModal';
 import { Inspector } from './components/Inspector';
 import { Toolbar } from './components/Toolbar';
 import { Topbar } from './components/Topbar';
@@ -957,7 +960,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
 
   return (
     <div className="app">
-      <input ref={importInputRef} className="file-input" type="file" accept=".json,.whiteboard.json,application/json" onChange={handleImportInputChange} />
+      <Input ref={importInputRef} className="file-input" type="file" accept=".json,.whiteboard.json,application/json" onChange={handleImportInputChange} />
       <Routes>
         <Route path="/sign-in/*" element={<AuthRoute mode="sign-in" t={t} />} />
         <Route path="/sign-up/*" element={<AuthRoute mode="sign-up" t={t} />} />
@@ -1095,11 +1098,11 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
                 <h2 id="ai-board-title">{t.aiGenerateBoardTitle}</h2>
                 <p>{t.aiGenerateBoardSubtitle}</p>
               </div>
-              <button type="button" className="icon-button" title={t.close} aria-label={t.close} disabled={aiBoardGenerating} onClick={() => setAiBoardOpen(false)}>
+              <Button type="button" variant="ghost" size="icon" className="icon-button" title={t.close} aria-label={t.close} disabled={aiBoardGenerating} onClick={() => setAiBoardOpen(false)}>
                 X
-              </button>
+              </Button>
             </div>
-            <textarea
+            <Textarea
               value={aiBoardPrompt}
               autoFocus
               placeholder={t.aiBoardPromptPlaceholder}
@@ -1114,12 +1117,12 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
             />
             <AgentSelect agents={availableAiBoardAgents} value={aiBoardAgentId} label={t.aiAgent} emptyLabel={t.noGenerationAgents} disabled={aiBoardGenerating} className="modal-agent-select" onChange={setAiBoardAgentId} />
             <div className="article-ai-command-actions">
-              <button type="button" className="ghost-button" disabled={aiBoardGenerating} onClick={() => setAiBoardOpen(false)}>
+              <Button type="button" variant="outline" className="ghost-button" disabled={aiBoardGenerating} onClick={() => setAiBoardOpen(false)}>
                 {t.close}
-              </button>
-              <button type="button" className="primary-button" disabled={aiBoardGenerating || !aiBoardAgentId} onClick={() => void generateBoardWithAI()}>
+              </Button>
+              <Button type="button" className="primary-button" disabled={aiBoardGenerating || !aiBoardAgentId} onClick={() => void generateBoardWithAI()}>
                 {aiBoardGenerating ? t.generatingBoard : t.generate}
-              </button>
+              </Button>
             </div>
           </section>
         </div>

@@ -1,6 +1,7 @@
 import { SignedIn, SignedOut, SignInButton, SignUpButton, useAuth } from '@clerk/clerk-react';
 import { FileText, RefreshCw, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { Button } from '@/components/ui/button';
 import type { Messages } from '../i18n';
 import type { ArticleSummary } from '../types';
 
@@ -20,14 +21,14 @@ function AuthRequired({ showAuthActions = true, t }: { showAuthActions?: boolean
       {showAuthActions ? (
         <div className="board-home-actions left">
           <SignInButton mode="modal">
-            <button type="button" className="primary-button">
+            <Button type="button" className="primary-button">
               {t.signIn}
-            </button>
+            </Button>
           </SignInButton>
           <SignUpButton mode="modal">
-            <button type="button" className="ghost-button">
+            <Button type="button" variant="outline" className="ghost-button">
               {t.signUp}
-            </button>
+            </Button>
           </SignUpButton>
         </div>
       ) : null}
@@ -79,18 +80,19 @@ function ArticlePicker({ currentBoardId, apiEndpoint, t, onClose, onInsert }: Om
     <>
       <div className="asset-modal-toolbar">
         <span>{availableArticles.length === 0 ? t.noAvailableArticles : `${availableArticles.length} ${t.articles}`}</span>
-        <button type="button" className="ghost-button" disabled={loading} onClick={loadArticles}>
+        <Button type="button" variant="outline" className="ghost-button" disabled={loading} onClick={loadArticles}>
           <RefreshCw size={16} />
           {t.refresh}
-        </button>
+        </Button>
       </div>
       {status ? <p className="board-home-status">{status}</p> : null}
       <div className="article-picker-list">
         {availableArticles.length === 0 && !loading ? <div className="empty-state">{articles.length === 0 ? t.noArticles : t.noAvailableArticles}</div> : null}
         {availableArticles.map((article) => (
-          <button
+          <Button
             key={article.articleId}
             type="button"
+            variant="ghost"
             className="article-picker-card"
             onClick={() => {
               onInsert(article);
@@ -102,7 +104,7 @@ function ArticlePicker({ currentBoardId, apiEndpoint, t, onClose, onInsert }: Om
               <strong>{article.title}</strong>
               <small>{article.excerpt || t.emptyArticle}</small>
             </span>
-          </button>
+          </Button>
         ))}
       </div>
     </>
@@ -118,9 +120,9 @@ export function ArticleInsertModal({ authEnabled, currentBoardId, apiEndpoint, t
             <h2 id="article-insert-title">{t.insertArticle}</h2>
             <p>{t.insertArticleSubtitle}</p>
           </div>
-          <button type="button" className="icon-button" title={t.close} aria-label={t.close} onClick={onClose}>
+          <Button type="button" variant="ghost" size="icon" className="icon-button" title={t.close} aria-label={t.close} onClick={onClose}>
             <X size={16} />
-          </button>
+          </Button>
         </div>
 
         {authEnabled ? (

@@ -1,5 +1,7 @@
 import { ArrowLeft, Download, FilePlus2, FileText, FileUp, Images, Minus, Plus, Share2, Redo2, Sparkles, Undo2 } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { LanguageToggle } from './LanguageToggle';
 import { ThemeToggle } from './ThemeToggle';
 import type { Language } from '../types';
@@ -59,14 +61,14 @@ export function Topbar({
   return (
     <header className="topbar">
       <div className="topbar-left">
-        <button type="button" className="nav-button" title={t.backToBoards} aria-label={t.backToBoards} onClick={onOpenHome}>
+        <Button type="button" variant="ghost" className="nav-button" title={t.backToBoards} aria-label={t.backToBoards} onClick={onOpenHome}>
           <ArrowLeft size={17} />
           <span>{t.backToBoards}</span>
-        </button>
+        </Button>
         <div className="brand">
           <div className="mark" />
           <div>
-            <input
+            <Input
               className="board-name-input"
               aria-label={t.boardNameLabel}
               value={boardName}
@@ -81,22 +83,22 @@ export function Topbar({
       </div>
 
       <div className="topbar-center" aria-label={t.historyAndZoom}>
-        <button type="button" className="icon-button" title={t.undo} aria-label={t.undo} onClick={onUndo} disabled={!canUndo}>
+        <Button type="button" variant="ghost" size="icon" className="icon-button" title={t.undo} aria-label={t.undo} onClick={onUndo} disabled={!canUndo}>
           <Undo2 size={17} />
-        </button>
-        <button type="button" className="icon-button" title={t.redo} aria-label={t.redo} onClick={onRedo} disabled={!canRedo}>
+        </Button>
+        <Button type="button" variant="ghost" size="icon" className="icon-button" title={t.redo} aria-label={t.redo} onClick={onRedo} disabled={!canRedo}>
           <Redo2 size={17} />
-        </button>
+        </Button>
         <div className="zoom-control">
-          <button type="button" title={t.zoomOut} aria-label={t.zoomOut} onClick={onZoomOut}>
+          <Button type="button" variant="ghost" size="icon-sm" title={t.zoomOut} aria-label={t.zoomOut} onClick={onZoomOut}>
             <Minus size={15} />
-          </button>
-          <button type="button" className="zoom-value" onClick={onResetView}>
+          </Button>
+          <Button type="button" variant="ghost" className="zoom-value" onClick={onResetView}>
             {Math.round(zoom * 100)}%
-          </button>
-          <button type="button" title={t.zoomIn} aria-label={t.zoomIn} onClick={onZoomIn}>
+          </Button>
+          <Button type="button" variant="ghost" size="icon-sm" title={t.zoomIn} aria-label={t.zoomIn} onClick={onZoomIn}>
             <Plus size={15} />
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -105,28 +107,28 @@ export function Topbar({
         <div className="topbar-action-scroll">
           <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
           {authControls}
-          <button type="button" className="icon-button action-icon" title={t.newBoard} aria-label={t.newBoard} onClick={onNewBoard}>
+          <Button type="button" variant="ghost" size="icon" className="icon-button action-icon" title={t.newBoard} aria-label={t.newBoard} onClick={onNewBoard}>
             <FilePlus2 size={16} />
-          </button>
-          <button type="button" className="icon-button action-icon" title={t.export} aria-label={t.export} onClick={onExport}>
+          </Button>
+          <Button type="button" variant="ghost" size="icon" className="icon-button action-icon" title={t.export} aria-label={t.export} onClick={onExport}>
             <Download size={16} />
-          </button>
-          <button type="button" className="icon-button action-icon" title={t.import} aria-label={t.import} onClick={onImport}>
+          </Button>
+          <Button type="button" variant="ghost" size="icon" className="icon-button action-icon" title={t.import} aria-label={t.import} onClick={onImport}>
             <FileUp size={16} />
-          </button>
-          <button type="button" className="icon-button action-icon" title={t.aiGenerateBoard} aria-label={t.aiGenerateBoard} onClick={onAIGenerateBoard}>
+          </Button>
+          <Button type="button" variant="ghost" size="icon" className="icon-button action-icon" title={t.aiGenerateBoard} aria-label={t.aiGenerateBoard} onClick={onAIGenerateBoard}>
             <Sparkles size={16} />
-          </button>
-          <button type="button" className="icon-button action-icon" title={t.assetLibrary} aria-label={t.assetLibrary} onClick={onOpenAssets}>
+          </Button>
+          <Button type="button" variant="ghost" size="icon" className="icon-button action-icon" title={t.assetLibrary} aria-label={t.assetLibrary} onClick={onOpenAssets}>
             <Images size={16} />
-          </button>
-          <button type="button" className="icon-button action-icon" title={t.articleLibrary} aria-label={t.articleLibrary} onClick={onOpenArticles}>
+          </Button>
+          <Button type="button" variant="ghost" size="icon" className="icon-button action-icon" title={t.articleLibrary} aria-label={t.articleLibrary} onClick={onOpenArticles}>
             <FileText size={16} />
-          </button>
+          </Button>
           {saveStatus ? <span className="save-status">{saveStatus}</span> : null}
-          <button type="button" className="icon-button action-icon primary-icon" title={t.share} aria-label={t.share}>
+          <Button type="button" variant="ghost" size="icon" className="icon-button action-icon primary-icon" title={t.share} aria-label={t.share}>
             <Share2 size={16} />
-          </button>
+          </Button>
         </div>
         {userControls}
       </div>
