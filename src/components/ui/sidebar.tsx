@@ -466,13 +466,13 @@ function SidebarMenuItem({ className, ...props }: React.ComponentProps<"li">) {
 }
 
 const sidebarMenuButtonVariants = cva(
-  "peer/menu-button group/menu-button flex w-full cursor-pointer items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm text-slate-500 ring-[rgba(var(--theme-rgb),0.24)] outline-hidden transition-[width,height,padding] group-has-data-[sidebar=menu-action]/menu-item:pr-8 group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-2! hover:bg-[rgba(var(--theme-rgb),0.10)] hover:text-[color:var(--theme)] focus-visible:ring-2 active:bg-[rgba(var(--theme-rgb),0.14)] active:text-[color:var(--theme)] disabled:cursor-not-allowed disabled:pointer-events-auto disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:pointer-events-auto aria-disabled:opacity-50 data-open:hover:bg-[rgba(var(--theme-rgb),0.10)] data-open:hover:text-[color:var(--theme)] data-active:bg-[color:var(--theme)] data-active:font-medium data-active:text-white [&.active]:bg-[color:var(--theme)] [&.active]:text-white [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate",
+  "peer/menu-button group/menu-button flex w-full cursor-pointer items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm text-slate-500 ring-[rgba(var(--theme-rgb),0.24)] outline-hidden transition-[width,height,padding] group-has-data-[sidebar=menu-action]/menu-item:pr-8 group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-2! hover:bg-[rgba(var(--theme-rgb),0.10)] hover:text-slate-800 focus-visible:ring-2 active:bg-[rgba(var(--theme-rgb),0.14)] active:text-slate-900 disabled:cursor-not-allowed disabled:pointer-events-auto disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:pointer-events-auto aria-disabled:opacity-50 data-open:hover:bg-[rgba(var(--theme-rgb),0.10)] data-open:hover:text-slate-800 data-active:bg-[color:var(--theme)] data-active:font-medium data-active:text-white [&.active]:bg-[color:var(--theme)] [&.active]:text-white [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate",
   {
     variants: {
       variant: {
-        default: "hover:bg-[rgba(var(--theme-rgb),0.10)] hover:text-[color:var(--theme)]",
+        default: "hover:bg-[rgba(var(--theme-rgb),0.10)] hover:text-slate-800",
         outline:
-          "bg-background shadow-[0_0_0_1px_rgba(var(--theme-rgb),0.22)] hover:bg-[rgba(var(--theme-rgb),0.10)] hover:text-[color:var(--theme)] hover:shadow-[0_0_0_1px_var(--theme)]",
+          "bg-background shadow-[0_0_0_1px_rgba(var(--theme-rgb),0.22)] hover:bg-[rgba(var(--theme-rgb),0.10)] hover:text-slate-800 hover:shadow-[0_0_0_1px_var(--theme)]",
       },
       size: {
         default: "h-8 text-sm",

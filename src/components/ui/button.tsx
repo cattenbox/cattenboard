@@ -11,14 +11,14 @@ const buttonVariants = cva(
       variant: {
         default: "border-[color:var(--theme)] bg-[color:var(--theme)] text-white shadow-[0_10px_22px_rgba(var(--theme-rgb),0.20)] hover:bg-[color:var(--theme-dark)] hover:text-white [a]:hover:bg-[color:var(--theme-dark)]",
         outline:
-          "border-[rgba(var(--theme-rgb),0.28)] bg-white text-[color:var(--theme)] hover:border-[rgba(var(--theme-rgb),0.42)] hover:bg-[rgba(var(--theme-rgb),0.08)] hover:text-[color:var(--theme-dark)] aria-expanded:border-[rgba(var(--theme-rgb),0.42)] aria-expanded:bg-[rgba(var(--theme-rgb),0.10)] aria-expanded:text-[color:var(--theme-dark)]",
+          "border-[rgba(var(--theme-rgb),0.28)] bg-white text-slate-700 hover:border-[rgba(var(--theme-rgb),0.42)] hover:bg-[rgba(var(--theme-rgb),0.08)] hover:text-slate-950 aria-expanded:border-[rgba(var(--theme-rgb),0.42)] aria-expanded:bg-[rgba(var(--theme-rgb),0.10)] aria-expanded:text-slate-950",
         secondary:
-          "border-[rgba(var(--theme-rgb),0.16)] bg-[rgba(var(--theme-rgb),0.10)] text-[color:var(--theme)] hover:bg-[rgba(var(--theme-rgb),0.16)] hover:text-[color:var(--theme-dark)] aria-expanded:bg-[rgba(var(--theme-rgb),0.16)] aria-expanded:text-[color:var(--theme-dark)]",
+          "border-[rgba(var(--theme-rgb),0.16)] bg-[rgba(var(--theme-rgb),0.10)] text-slate-800 hover:bg-[rgba(var(--theme-rgb),0.16)] hover:text-slate-950 aria-expanded:bg-[rgba(var(--theme-rgb),0.16)] aria-expanded:text-slate-950",
         ghost:
-          "text-[color:var(--theme)] hover:bg-[rgba(var(--theme-rgb),0.08)] hover:text-[color:var(--theme-dark)] aria-expanded:bg-[rgba(var(--theme-rgb),0.10)] aria-expanded:text-[color:var(--theme-dark)]",
+          "text-slate-700 hover:bg-[rgba(var(--theme-rgb),0.08)] hover:text-slate-950 aria-expanded:bg-[rgba(var(--theme-rgb),0.10)] aria-expanded:text-slate-950",
         destructive:
           "bg-destructive/10 text-destructive hover:bg-destructive/20 focus-visible:border-destructive/40 focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:hover:bg-destructive/30 dark:focus-visible:ring-destructive/40",
-        link: "text-[color:var(--theme)] underline-offset-4 hover:text-[color:var(--theme-dark)] hover:underline",
+        link: "text-slate-700 underline-offset-4 hover:text-slate-950 hover:underline",
       },
       size: {
         default:

@@ -6,13 +6,16 @@ import { AgentLibrary } from '@/features/agents/components/AgentLibrary';
 import { AgentSelect } from '@/features/agents/components/AgentSelect';
 import { ArticleInsertModal } from './components/ArticleInsertModal';
 import { ArticleLibrary } from '@/features/articles/components/ArticleLibrary';
+import { PublicArticleView } from '@/features/articles/components/PublicArticleView';
 import { AssetLibrary } from '@/features/assets/components/AssetLibrary';
 import { AuthPanel } from './components/AuthPanel';
 import { BoardHome } from '@/features/home/components/BoardHome';
+import { homeSectionPath } from '@/features/home/homeRoutes';
 import { CanvasBoard } from '@/features/board/components/CanvasBoard';
 import { ClerkSaveControls, ClerkUserMenu } from './components/ClerkSaveControls';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Toaster } from '@/components/ui/sonner';
 import { Textarea } from '@/components/ui/textarea';
 import { ImageInsertModal } from '@/features/assets/components/ImageInsertModal';
 import { Inspector } from './components/Inspector';
@@ -25,6 +28,7 @@ import { buildGeneratedDiagramShapes, hasGeneratedDiagramContent } from './diagr
 import type { GeneratedDiagram } from './diagramGeneration';
 import { messages } from './i18n';
 import type { Messages } from './i18n';
+import { showToast, type ToastKind } from '@/lib/notifications';
 import type { AgentLayout, AgentSummary, ArticleSummary, BoardShape, BoardSnapshot, BoardStyle, Language, Point, Tool } from './types';
 
 const initialStyle: BoardStyle = {
@@ -212,7 +216,7 @@ function EditorRoute({
         onUndo={onUndo}
         onRedo={onRedo}
         onNewBoard={() => navigate(`/boards/${encodeURIComponent(onNewBoard())}`)}
-        onOpenHome={() => navigate('/')}
+        onOpenHome={() => navigate(homeSectionPath('boards'))}
         onBoardNameChange={onBoardNameChange}
         onLanguageChange={onLanguageChange}
         onExport={onExport}
@@ -274,7 +278,7 @@ type ArticleRouteProps = {
   apiEndpoint?: string;
   language: Language;
   t: Messages;
-  onNotify: (message: string) => void;
+  onNotify: (message: string, kind?: ToastKind) => void;
   onLanguageChange: (language: Language) => void;
 };
 
@@ -286,11 +290,17 @@ function ArticleRoute(props: ArticleRouteProps) {
     <ArticleLibrary
       {...props}
       articleId={params.articleId}
-      onBack={() => navigate('/')}
+      onBack={() => navigate(homeSectionPath('articles'))}
       onOpenArticle={(articleId) => navigate(`/articles/${encodeURIComponent(articleId)}`)}
       onOpenBoard={(nextBoardId) => navigate(`/boards/${encodeURIComponent(nextBoardId)}`)}
     />
   );
+}
+
+function PublicArticleRoute({ apiEndpoint, t }: Pick<ArticleRouteProps, 'apiEndpoint' | 't'>) {
+  const params = useParams();
+
+  return <PublicArticleView apiEndpoint={apiEndpoint} shareId={params.shareId} t={t} />;
 }
 
 type AgentRouteProps = {
@@ -298,7 +308,7 @@ type AgentRouteProps = {
   apiEndpoint?: string;
   language: Language;
   t: Messages;
-  onNotify: (message: string) => void;
+  onNotify: (message: string, kind?: ToastKind) => void;
   onLanguageChange: (language: Language) => void;
 };
 
@@ -313,7 +323,7 @@ function AgentRoute(props: AgentRouteProps) {
       agentId={params.agentId}
       initialWorkspaceId={searchParams.get('workspaceId') || 'default'}
       initialProjectId={searchParams.get('projectId') || 'default'}
-      onBack={() => navigate('/')}
+      onBack={() => navigate(homeSectionPath('agents'))}
     />
   );
 }
@@ -339,7 +349,6 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   const [saveStatus, setSaveStatus] = useState('');
   const [boardSaving, setBoardSaving] = useState(false);
   const [boardChangeVersion, setBoardChangeVersion] = useState(0);
-  const [toastMessage, setToastMessage] = useState('');
   const [imageInsertOpen, setImageInsertOpen] = useState(false);
   const [articleInsertOpen, setArticleInsertOpen] = useState(false);
   const [aiBoardOpen, setAiBoardOpen] = useState(false);
@@ -363,8 +372,8 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     }
   }, [isSignedIn, orgId, workspaceId]);
 
-  const notify = useCallback((message: string) => {
-    setToastMessage(message);
+  const notify = useCallback((message: string, kind: ToastKind = 'info') => {
+    showToast(message, kind);
   }, []);
 
   const markBoardDirty = useCallback(() => {
@@ -375,13 +384,6 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   const markBoardSaved = useCallback((version = boardChangeVersionRef.current) => {
     lastSavedBoardVersionRef.current = version;
   }, []);
-
-  useEffect(() => {
-    if (!toastMessage) return undefined;
-
-    const timer = window.setTimeout(() => setToastMessage(''), 2600);
-    return () => window.clearTimeout(timer);
-  }, [toastMessage]);
 
   const selectedShape = useMemo(() => shapes.find((shape) => shape.id === selectedId), [selectedId, shapes]);
   const availableAiBoardAgents = useMemo(() => getGenerationAgents(aiBoardAgents), [aiBoardAgents]);
@@ -423,12 +425,13 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
       } catch (error) {
         if (error instanceof DOMException && error.name === 'AbortError') return;
         setAiBoardAgents([]);
+        notify(t.agentsLoadFailed, 'error');
       }
     };
 
     void loadAgents();
     return () => controller.abort();
-  }, [aiBoardOpen, apiEndpoint, getActiveWorkspaceToken, isSignedIn, projectId, workspaceId]);
+  }, [aiBoardOpen, apiEndpoint, getActiveWorkspaceToken, isSignedIn, notify, projectId, t.agentsLoadFailed, workspaceId]);
 
   useEffect(() => {
     if (!availableAiBoardAgents.length) {
@@ -442,6 +445,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     async (mode: 'manual' | 'auto' = 'manual') => {
       if (!authEnabled || !apiEndpoint || !isSignedIn) {
         setSaveStatus(authEnabled ? t.authSetupRequired : t.noDatabase);
+        if (mode === 'manual') notify(authEnabled ? t.authSetupRequired : t.noDatabase, 'error');
         return;
       }
 
@@ -470,13 +474,15 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
         if (boardChangeVersionRef.current === saveVersion) {
           setSaveStatus(mode === 'auto' ? t.autosaved : t.saved);
         }
+        if (mode === 'manual') notify(t.saved, 'success');
       } catch {
         setSaveStatus(t.saveFailed);
+        notify(t.saveFailed, 'error');
       } finally {
         setBoardSaving(false);
       }
     },
-    [apiEndpoint, authEnabled, getActiveWorkspaceToken, isSignedIn, snapshot, t.authSetupRequired, t.autosaved, t.autosaving, t.noDatabase, t.saveFailed, t.saved, t.saving],
+    [apiEndpoint, authEnabled, getActiveWorkspaceToken, isSignedIn, notify, snapshot, t.authSetupRequired, t.autosaved, t.autosaving, t.noDatabase, t.saveFailed, t.saved, t.saving],
   );
 
   useEffect(() => {
@@ -620,6 +626,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     link.click();
     URL.revokeObjectURL(url);
     setSaveStatus(t.exported);
+    notify(t.exported, 'success');
   };
 
   const importBoard = (file: File) => {
@@ -630,13 +637,16 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
         const parsed = JSON.parse(String(reader.result)) as BoardSnapshot;
         if (parsed.version !== 1 || !Array.isArray(parsed.shapes) || !parsed.viewport?.position) {
           setSaveStatus(t.importFailed);
+          notify(t.importFailed, 'error');
           return;
         }
         restoreSnapshot({ ...parsed, boardId: parsed.boardId || createBoardId() });
         markBoardDirty();
         setSaveStatus(t.imported);
+        notify(t.imported, 'success');
       } catch {
         setSaveStatus(t.importFailed);
+        notify(t.importFailed, 'error');
       }
     };
 
@@ -775,20 +785,20 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     const prompt = aiBoardPrompt.trim();
 
     if (!endpoint) {
-      notify(t.noDatabase);
+      notify(t.noDatabase, 'error');
       return;
     }
     if (!prompt) {
-      notify(t.promptRequired);
+      notify(t.promptRequired, 'warning');
       return;
     }
     if (!aiBoardAgentId) {
-      notify(t.aiAgentRequired);
+      notify(t.aiAgentRequired, 'warning');
       return;
     }
 
     setAiBoardGenerating(true);
-    notify(t.generatingBoard);
+    notify(t.generatingBoard, 'loading');
     try {
       const token = await getActiveWorkspaceToken();
       const response = await fetch(`${endpoint}/boards/generate-content`, {
@@ -833,10 +843,10 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
       markBoardDirty();
       setAiBoardPrompt('');
       setAiBoardOpen(false);
-      notify(t.boardGenerated);
+      notify(t.boardGenerated, 'success');
       navigate(`/boards/${encodeURIComponent(nextBoardId)}`);
     } catch {
-      notify(t.boardGenerateFailed);
+      notify(t.boardGenerateFailed, 'error');
     } finally {
       setAiBoardGenerating(false);
     }
@@ -983,6 +993,10 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
           }
         />
         <Route
+          path="/public/articles/:shareId"
+          element={<PublicArticleRoute apiEndpoint={apiEndpoint} t={t} />}
+        />
+        <Route
           path="/assets"
           element={
             <AssetLibrary
@@ -995,7 +1009,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
             />
           }
         />
-        <Route path="/articles" element={<Navigate to="/" replace />} />
+        <Route path="/articles" element={<Navigate to={homeSectionPath('articles')} replace />} />
         <Route
           path="/articles/:articleId"
           element={
@@ -1009,7 +1023,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
             />
           }
         />
-        <Route path="/agents" element={<Navigate to="/" replace />} />
+        <Route path="/agents" element={<Navigate to={homeSectionPath('agents')} replace />} />
         <Route
           path="/agents/:agentId"
           element={
@@ -1053,7 +1067,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
               onImport={() => importInputRef.current?.click()}
               onAIGenerateBoard={() => setAiBoardOpen(true)}
               onOpenAssets={() => navigate('/assets')}
-              onOpenArticles={() => navigate('/')}
+              onOpenArticles={() => navigate(homeSectionPath('articles'))}
               onLanguageChange={handleLanguageChange}
               onNewBoard={createNewBoard}
               onRedo={handleRedo}
@@ -1127,11 +1141,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
           </section>
         </div>
       ) : null}
-      {toastMessage ? (
-        <div className="fixed bottom-6 left-1/2 z-[120] -translate-x-1/2 rounded-lg border border-slate-200 bg-white/95 px-4 py-3 text-sm font-bold text-slate-900 shadow-xl backdrop-blur" role="status" aria-live="polite">
-          {toastMessage}
-        </div>
-      ) : null}
+      <Toaster richColors position="bottom-center" />
     </div>
   );
 }

@@ -2,9 +2,10 @@ import { useAuth } from '@clerk/clerk-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FilePlus2, FileUp, FolderOpen, RefreshCw, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { EmptyListState } from '@/components/EmptyListState';
 import { Button } from '@/components/ui/button';
+import { showToast } from '@/lib/notifications';
 import type { BoardSummary } from '@/types';
 import { getWorkspaceToken, isBoardSnapshot } from '../homeUtils';
 import type { BoardHomeProps, HomeViewMode, Scope } from '../types';
@@ -69,17 +70,35 @@ export function SavedBoardList({
   const boards = boardsQuery.data ?? [];
   const loading = boardsQuery.isPending || boardsQuery.isFetching;
 
+  useEffect(() => {
+    if (boardsQuery.isError) showToast(t.loadFailed, 'error');
+  }, [boardsQuery.isError, t.loadFailed]);
+
   const loadBoards = () => {
     if (!listUrl) {
       setStatus(t.noDatabase);
+      showToast(t.noDatabase, 'error');
       return;
     }
     setStatus('');
-    void boardsQuery.refetch();
+    void boardsQuery.refetch().then((result) => {
+      if (result.isError) {
+        setStatus(t.loadFailed);
+        showToast(t.loadFailed, 'error');
+        return;
+      }
+
+      setStatus(t.loaded);
+      showToast(t.loaded, 'success');
+    });
   };
 
   const openBoard = async (boardId: string) => {
-    if (!apiEndpoint) return;
+    if (!apiEndpoint) {
+      setStatus(t.noDatabase);
+      showToast(t.noDatabase, 'error');
+      return;
+    }
 
     setOpeningBoardId(boardId);
     try {
@@ -94,11 +113,14 @@ export function SavedBoardList({
       const data = (await response.json()) as { snapshot?: unknown };
       if (!isBoardSnapshot(data.snapshot)) {
         setStatus(t.noSavedBoard);
+        showToast(t.noSavedBoard, 'error');
         return;
       }
+      showToast(t.loaded, 'success');
       onOpenBoard(boardId, data.snapshot);
     } catch {
       setStatus(t.loadFailed);
+      showToast(t.loadFailed, 'error');
     } finally {
       setOpeningBoardId(undefined);
     }
@@ -118,10 +140,12 @@ export function SavedBoardList({
     },
     onSuccess: () => {
       setStatus(t.deleted);
+      showToast(t.deleted, 'success');
       void queryClient.invalidateQueries({ queryKey: ['boards'] });
     },
     onError: () => {
       setStatus(t.boardDeleteFailed);
+      showToast(t.boardDeleteFailed, 'error');
     },
   });
 

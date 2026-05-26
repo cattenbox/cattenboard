@@ -172,6 +172,8 @@ export type ArticleSummary = {
   excerpt: string;
   boardId?: string | null;
   embeddedBoardIds?: string[];
+  publicShareId?: string | null;
+  publishedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 };

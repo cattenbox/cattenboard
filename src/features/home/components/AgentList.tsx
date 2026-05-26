@@ -2,9 +2,10 @@ import { useAuth } from '@clerk/clerk-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FilePlus2, FolderOpen, RefreshCw, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { EmptyListState } from '@/components/EmptyListState';
 import { Button } from '@/components/ui/button';
+import { showToast } from '@/lib/notifications';
 import type { AgentSummary } from '@/types';
 import { createAgentId, getWorkspaceToken } from '../homeUtils';
 import type { BoardHomeProps, HomeViewMode, Scope } from '../types';
@@ -67,13 +68,27 @@ export function AgentList({
   const agents = agentsQuery.data ?? [];
   const loading = agentsQuery.isPending || agentsQuery.isFetching;
 
+  useEffect(() => {
+    if (agentsQuery.isError) showToast(t.agentsLoadFailed, 'error');
+  }, [agentsQuery.isError, t.agentsLoadFailed]);
+
   const loadAgents = () => {
     if (!listUrl) {
       setStatus(t.noDatabase);
+      showToast(t.noDatabase, 'error');
       return;
     }
     setStatus('');
-    void agentsQuery.refetch();
+    void agentsQuery.refetch().then((result) => {
+      if (result.isError) {
+        setStatus(t.agentsLoadFailed);
+        showToast(t.agentsLoadFailed, 'error');
+        return;
+      }
+
+      setStatus(t.loaded);
+      showToast(t.loaded, 'success');
+    });
   };
 
   const deleteAgentMutation = useMutation({
@@ -90,10 +105,12 @@ export function AgentList({
     },
     onSuccess: () => {
       setStatus(t.deleted);
+      showToast(t.deleted, 'success');
       void queryClient.invalidateQueries({ queryKey: ['agents'] });
     },
     onError: () => {
       setStatus(t.agentDeleteFailed);
+      showToast(t.agentDeleteFailed, 'error');
     },
   });
 

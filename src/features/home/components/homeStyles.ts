@@ -106,7 +106,7 @@ export const boardPreviewClassName =
 export const articlePreviewClassName =
   `${previewBaseClassName} relative block bg-white [background:linear-gradient(90deg,rgba(251,146,60,0.12)_1px,transparent_1px),linear-gradient(rgba(251,146,60,0.12)_1px,transparent_1px),linear-gradient(135deg,#fff7ed,#f8fafc_58%,#eef2ff)] [background-size:18px_18px,18px_18px,auto]`;
 
-export const agentPreviewClassName = `${boardPreviewClassName} place-items-center text-[color:var(--theme)]`;
+export const agentPreviewClassName = `${boardPreviewClassName} place-items-center text-slate-700`;
 
 export const assetGridClassName = 'grid flex-1 grid-cols-[repeat(auto-fill,minmax(240px,280px))] items-start justify-start gap-4';
 

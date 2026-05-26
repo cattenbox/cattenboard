@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import { showToast, type ToastKind } from '@/lib/notifications';
 import {
   cardShellClassName,
   modalBackdropClassName,
@@ -33,7 +34,7 @@ type AuthenticatedImageTabsProps = Pick<ImageInsertModalProps, 'apiEndpoint' | '
   setLoading: (loading: boolean) => void;
   setPrompt: (prompt: string) => void;
   setSize: (size: string) => void;
-  setStatus: (status: string) => void;
+  setStatus: (status: string, kind?: ToastKind) => void;
 };
 
 function readFileAsDataUrl(file: File) {
@@ -85,9 +86,9 @@ function AuthenticatedImageTabs({
   const [assets, setAssets] = useState<AssetItem[]>([]);
   const endpoint = apiEndpoint?.replace(/\/$/, '');
 
-  const loadAssets = async () => {
+  const loadAssets = async ({ notifyResult = false }: { notifyResult?: boolean } = {}) => {
     if (!endpoint) {
-      setStatus(t.noDatabase);
+      setStatus(t.noDatabase, 'error');
       return;
     }
 
@@ -105,8 +106,9 @@ function AuthenticatedImageTabs({
       const data = (await response.json()) as { assets?: AssetItem[] };
       setAssets((data.assets ?? []).filter((asset) => asset.kind === 'image'));
       setStatus('');
+      if (notifyResult) showToast(t.loaded, 'success');
     } catch {
-      setStatus(t.assetsLoadFailed);
+      setStatus(t.assetsLoadFailed, 'error');
     } finally {
       setLoading(false);
     }
@@ -114,13 +116,13 @@ function AuthenticatedImageTabs({
 
   const optimizePrompt = async () => {
     if (!endpoint) {
-      setStatus(t.noDatabase);
+      setStatus(t.noDatabase, 'error');
       return;
     }
 
     const trimmedPrompt = prompt.trim();
     if (!trimmedPrompt) {
-      setStatus(t.promptRequired);
+      setStatus(t.promptRequired, 'warning');
       return;
     }
 
@@ -141,10 +143,10 @@ function AuthenticatedImageTabs({
       const data = (await response.json()) as { prompt?: string };
       if (data.prompt) {
         setPrompt(data.prompt);
-        setStatus(t.promptOptimized);
+        setStatus(t.promptOptimized, 'success');
       }
     } catch {
-      setStatus(t.promptOptimizeFailed);
+      setStatus(t.promptOptimizeFailed, 'error');
     } finally {
       setLoading(false);
     }
@@ -152,13 +154,13 @@ function AuthenticatedImageTabs({
 
   const generateImage = async () => {
     if (!endpoint) {
-      setStatus(t.noDatabase);
+      setStatus(t.noDatabase, 'error');
       return;
     }
 
     const trimmedPrompt = prompt.trim();
     if (!trimmedPrompt) {
-      setStatus(t.promptRequired);
+      setStatus(t.promptRequired, 'warning');
       return;
     }
 
@@ -181,10 +183,10 @@ function AuthenticatedImageTabs({
 
       onInsert(data.asset.dataUrl, data.asset.name);
       setPrompt('');
-      setStatus(t.generated);
+      setStatus(t.generated, 'success');
       onClose();
     } catch {
-      setStatus(t.generateFailed);
+      setStatus(t.generateFailed, 'error');
     } finally {
       setLoading(false);
     }
@@ -201,7 +203,7 @@ function AuthenticatedImageTabs({
       <div className="grid gap-3">
         <div className="flex items-center gap-2">
           <span>{assets.length === 0 ? t.noImageAssets : `${assets.length} ${t.imageAsset}`}</span>
-          <Button type="button" variant="outline" disabled={loading} onClick={loadAssets}>
+          <Button type="button" variant="outline" disabled={loading} onClick={() => void loadAssets({ notifyResult: true })}>
             <RefreshCw size={16} />
             {t.refresh}
           </Button>
@@ -262,10 +264,15 @@ export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInser
   const [size, setSize] = useState('1024x1024');
   const [status, setStatus] = useState('');
 
+  const setRequestStatus = (message: string, kind?: ToastKind) => {
+    setStatus(message);
+    if (kind) showToast(message, kind);
+  };
+
   const uploadFiles = async (files: FileList | File[] | null) => {
     const file = Array.from(files ?? []).find((item) => item.type.startsWith('image/'));
     if (!file) {
-      setStatus(t.unsupportedAsset);
+      setRequestStatus(t.unsupportedAsset, 'warning');
       return;
     }
 
@@ -273,9 +280,10 @@ export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInser
     try {
       const dataUrl = await readFileAsDataUrl(file);
       onInsert(dataUrl, file.name);
+      showToast(t.imported, 'success');
       onClose();
     } catch {
-      setStatus(t.importFailed);
+      setRequestStatus(t.importFailed, 'error');
     } finally {
       setLoading(false);
     }
@@ -367,7 +375,7 @@ export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInser
                 setLoading={setLoading}
                 setPrompt={setPrompt}
                 setSize={setSize}
-                setStatus={setStatus}
+                setStatus={setRequestStatus}
               />
             </SignedIn>
           </>

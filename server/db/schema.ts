@@ -1,4 +1,4 @@
-import { jsonb, pgTable, primaryKey, text, timestamp } from 'drizzle-orm/pg-core';
+import { jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 
 export const workspaces = pgTable(
   'workspaces',
@@ -76,11 +76,14 @@ export const articles = pgTable(
     content: jsonb('content').notNull(),
     html: text('html').notNull().default(''),
     boardId: text('board_id'),
+    publicShareId: text('public_share_id'),
+    publishedAt: timestamp('published_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
     pk: primaryKey({ columns: [table.userId, table.articleId] }),
+    publicShareIdIdx: uniqueIndex('articles_public_share_id_unique').on(table.publicShareId),
   }),
 );
 

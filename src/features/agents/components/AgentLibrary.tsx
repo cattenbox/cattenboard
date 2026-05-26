@@ -37,6 +37,7 @@ import {
   subpageHeaderClassName,
 } from '@/features/home/components/homeStyles';
 import type { Messages } from '@/i18n';
+import type { ToastKind } from '@/lib/notifications';
 import type { AgentDocument, Language } from '@/types';
 
 type AgentLibraryProps = {
@@ -49,7 +50,7 @@ type AgentLibraryProps = {
   t: Messages;
   onBack: () => void;
   onLanguageChange: (language: Language) => void;
-  onNotify?: (message: string) => void;
+  onNotify?: (message: string, kind?: ToastKind) => void;
 };
 
 const AUTOSAVE_DELAY_MS = 1400;
@@ -159,6 +160,7 @@ function AgentEditor({
       setName(data.agent.name || t.untitledAgent);
       setPrompt(data.agent.prompt || '');
       markClean();
+      onNotify?.(t.loaded, 'success');
     } catch {
       setCurrentAgentId(nextAgentId);
       setWorkspaceId(initialWorkspaceId);
@@ -166,16 +168,16 @@ function AgentEditor({
       setName(t.untitledAgent);
       setPrompt('');
       markClean();
-      onNotify?.(t.agentLoadFailed);
+      onNotify?.(t.agentLoadFailed, 'error');
     } finally {
       loadingRef.current = false;
       setLoading(false);
     }
-  }, [endpoint, getAgentToken, initialProjectId, initialWorkspaceId, markClean, onNotify, t.agentLoadFailed, t.untitledAgent]);
+  }, [endpoint, getAgentToken, initialProjectId, initialWorkspaceId, markClean, onNotify, t.agentLoadFailed, t.loaded, t.untitledAgent]);
 
   const saveAgent = useCallback(async (mode: 'manual' | 'auto' = 'manual') => {
     if (!endpoint) {
-      if (mode === 'manual') onNotify?.(t.noDatabase);
+      if (mode === 'manual') onNotify?.(t.noDatabase, 'error');
       return;
     }
 
@@ -183,7 +185,7 @@ function AgentEditor({
     if (!trimmedPrompt) {
       if (mode === 'manual') {
         setSaveStatus(t.agentPromptRequired);
-        onNotify?.(t.agentPromptRequired);
+        onNotify?.(t.agentPromptRequired, 'warning');
       }
       return;
     }
@@ -216,10 +218,10 @@ function AgentEditor({
         setSaveStatus(mode === 'auto' ? t.autosaved : t.saved);
       }
       void queryClient.invalidateQueries({ queryKey: ['agents'] });
-      if (mode === 'manual') onNotify?.(t.saved);
+      if (mode === 'manual') onNotify?.(t.saved, 'success');
     } catch {
       setSaveStatus(t.agentSaveFailed);
-      if (mode === 'manual') onNotify?.(t.agentSaveFailed);
+      onNotify?.(t.agentSaveFailed, 'error');
     } finally {
       setSaving(false);
     }
@@ -245,7 +247,7 @@ function AgentEditor({
 
   const improveAgent = useCallback(async () => {
     if (!endpoint) {
-      onNotify?.(t.noDatabase);
+      onNotify?.(t.noDatabase, 'error');
       return;
     }
 
@@ -254,13 +256,13 @@ function AgentEditor({
     const hasUsefulName = Boolean(trimmedName && trimmedName !== t.untitledAgent);
     if (!trimmedPrompt && !hasUsefulName) {
       setSaveStatus(t.agentImproveRequired);
-      onNotify?.(t.agentImproveRequired);
+      onNotify?.(t.agentImproveRequired, 'warning');
       return;
     }
 
     setImproving(true);
     setSaveStatus(t.improvingAgent);
-    onNotify?.(t.improvingAgent);
+    onNotify?.(t.improvingAgent, 'loading');
     try {
       const token = await getAgentToken();
       const response = await fetch(`${endpoint}/agents/optimize-prompt`, {
@@ -286,10 +288,10 @@ function AgentEditor({
       setPrompt(nextPrompt);
       markDirty();
       setSaveStatus(t.agentImproved);
-      onNotify?.(t.agentImproved);
+      onNotify?.(t.agentImproved, 'success');
     } catch {
       setSaveStatus(t.agentImproveFailed);
-      onNotify?.(t.agentImproveFailed);
+      onNotify?.(t.agentImproveFailed, 'error');
     } finally {
       setImproving(false);
     }

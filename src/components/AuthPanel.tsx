@@ -20,7 +20,7 @@ export function AuthPanel({ mode = 'sign-in', routed = false, t }: AuthPanelProp
     },
     elements: {
       card: 'w-full max-w-[380px] rounded-lg border border-[color:var(--line)] bg-white/95 shadow-sm backdrop-blur-md',
-      footerActionLink: 'font-bold text-[color:var(--theme)]',
+      footerActionLink: 'font-bold text-slate-900 hover:text-slate-950',
       formButtonPrimary: 'min-h-10 rounded-lg font-bold',
       formFieldInput: 'min-h-10 rounded-lg border-slate-300 shadow-none focus:border-[color:var(--theme)] focus:ring-2 focus:ring-[rgba(var(--theme-rgb),0.12)]',
       rootBox: 'w-full max-w-[380px]',

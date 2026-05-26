@@ -18,6 +18,7 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { LanguageToggle } from '@/components/LanguageToggle';
 import { ThemeToggle } from '@/components/ThemeToggle';
+import { showToast, type ToastKind } from '@/lib/notifications';
 import {
   appShellClassName,
   assetCardBodyClassName,
@@ -115,9 +116,14 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
   const [dragActive, setDragActive] = useState(false);
   const endpoint = apiEndpoint?.replace(/\/$/, '');
 
-  const loadAssets = async () => {
+  const setRequestStatus = (message: string, kind?: ToastKind) => {
+    setStatus(message);
+    if (kind) showToast(message, kind);
+  };
+
+  const loadAssets = async ({ notifyResult = false }: { notifyResult?: boolean } = {}) => {
     if (!endpoint) {
-      setStatus(t.noDatabase);
+      setRequestStatus(t.noDatabase, 'error');
       return;
     }
 
@@ -136,8 +142,9 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
       const data = (await response.json()) as { assets?: AssetItem[] };
       setAssets(data.assets ?? []);
       setStatus('');
+      if (notifyResult) showToast(t.loaded, 'success');
     } catch {
-      setStatus(t.assetsLoadFailed);
+      setRequestStatus(t.assetsLoadFailed, 'error');
     } finally {
       setAssetsLoading(false);
       setLoading(false);
@@ -146,7 +153,7 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
 
   const saveAsset = async (asset: Omit<AssetItem, 'createdAt' | 'updatedAt'>) => {
     if (!endpoint) {
-      setStatus(t.noDatabase);
+      setRequestStatus(t.noDatabase, 'error');
       return;
     }
 
@@ -164,10 +171,10 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
       });
       if (!response.ok) throw new Error('Failed to save asset');
 
-      setStatus(t.saved);
+      setRequestStatus(t.saved, 'success');
       await loadAssets();
     } catch {
-      setStatus(t.assetSaveFailed);
+      setRequestStatus(t.assetSaveFailed, 'error');
     } finally {
       setLoading(false);
     }
@@ -180,25 +187,32 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
     for (const file of nextFiles) {
       const kind = file.type.startsWith('video/') ? 'video' : file.type.startsWith('image/') ? 'image' : undefined;
       if (!kind) {
-        setStatus(t.unsupportedAsset);
+        setRequestStatus(t.unsupportedAsset, 'warning');
         continue;
       }
 
-      const dataUrl = await readFileAsDataUrl(file);
-      await saveAsset({
-        assetId: createAssetId(),
-        kind,
-        name: file.name,
-        mimeType: file.type,
-        dataUrl,
-      });
+      try {
+        const dataUrl = await readFileAsDataUrl(file);
+        await saveAsset({
+          assetId: createAssetId(),
+          kind,
+          name: file.name,
+          mimeType: file.type,
+          dataUrl,
+        });
+      } catch {
+        setRequestStatus(t.importFailed, 'error');
+      }
     }
 
     setIsAddOpen(false);
   };
 
   const deleteAsset = async (assetId: string) => {
-    if (!endpoint) return;
+    if (!endpoint) {
+      setRequestStatus(t.noDatabase, 'error');
+      return;
+    }
 
     setLoading(true);
     try {
@@ -212,9 +226,9 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
       if (!response.ok) throw new Error('Failed to delete asset');
 
       setAssets((current) => current.filter((asset) => asset.assetId !== assetId));
-      setStatus(t.deleted);
+      setRequestStatus(t.deleted, 'success');
     } catch {
-      setStatus(t.assetDeleteFailed);
+      setRequestStatus(t.assetDeleteFailed, 'error');
     } finally {
       setLoading(false);
     }
@@ -222,13 +236,13 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
 
   const generateImage = async () => {
     if (!endpoint) {
-      setStatus(t.noDatabase);
+      setRequestStatus(t.noDatabase, 'error');
       return;
     }
 
     const trimmedPrompt = prompt.trim();
     if (!trimmedPrompt) {
-      setStatus(t.promptRequired);
+      setRequestStatus(t.promptRequired, 'warning');
       return;
     }
 
@@ -254,9 +268,9 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
       }
       setPrompt('');
       setIsAddOpen(false);
-      setStatus(t.generated);
+      setRequestStatus(t.generated, 'success');
     } catch {
-      setStatus(t.generateFailed);
+      setRequestStatus(t.generateFailed, 'error');
     } finally {
       setLoading(false);
     }
@@ -264,13 +278,13 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
 
   const optimizePrompt = async () => {
     if (!endpoint) {
-      setStatus(t.noDatabase);
+      setRequestStatus(t.noDatabase, 'error');
       return;
     }
 
     const trimmedPrompt = prompt.trim();
     if (!trimmedPrompt) {
-      setStatus(t.promptRequired);
+      setRequestStatus(t.promptRequired, 'warning');
       return;
     }
 
@@ -291,10 +305,10 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
       const data = (await response.json()) as { prompt?: string };
       if (data.prompt) {
         setPrompt(data.prompt);
-        setStatus(t.promptOptimized);
+        setRequestStatus(t.promptOptimized, 'success');
       }
     } catch {
-      setStatus(t.promptOptimizeFailed);
+      setRequestStatus(t.promptOptimizeFailed, 'error');
     } finally {
       setLoading(false);
     }
@@ -346,7 +360,7 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
               <Plus size={16} />
               {t.addAsset}
             </Button>
-            <Button type="button" variant="outline" disabled={loading} onClick={loadAssets}>
+              <Button type="button" variant="outline" disabled={loading} onClick={() => void loadAssets({ notifyResult: true })}>
               <RefreshCw size={16} />
               {t.refresh}
             </Button>

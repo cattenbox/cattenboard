@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { WavyBackground } from '@/components/ui/wavy-background';
 import { AgentSelect } from '@/features/agents/components/AgentSelect';
+import { showToast } from '@/lib/notifications';
 import { getAgentLayout, getGenerationAgents } from '@/agents';
 import {
   buildGeneratedDiagramShapes,
@@ -140,6 +141,10 @@ export function HomeGenerationBox({
   );
 
   useEffect(() => {
+    if (agentsQuery.isError) showToast(t.agentsLoadFailed, 'error');
+  }, [agentsQuery.isError, t.agentsLoadFailed]);
+
+  useEffect(() => {
     if (!generationAgents.length) {
       setAgentId('');
     } else if (!generationAgents.some((agent) => agent.agentId === agentId)) {
@@ -199,19 +204,23 @@ export function HomeGenerationBox({
     const trimmedPrompt = prompt.trim();
     if (!endpoint) {
       setStatus(t.noDatabase);
+      showToast(t.noDatabase, 'error');
       return;
     }
     if (!trimmedPrompt) {
       setStatus(t.promptRequired);
+      showToast(t.promptRequired, 'warning');
       return;
     }
     if (!agentId) {
       setStatus(t.aiAgentRequired);
+      showToast(t.aiAgentRequired, 'warning');
       return;
     }
 
     setGenerating(true);
     setStatus(kind === 'board' ? t.generatingBoard : t.generatingContent);
+    showToast(kind === 'board' ? t.generatingBoard : t.generatingContent, 'loading');
     try {
       const token = await getWorkspaceToken(getToken, scope.workspaceId);
       const response = await fetch(
@@ -252,6 +261,7 @@ export function HomeGenerationBox({
         void queryClient.invalidateQueries({ queryKey: ['articles'] });
         setPrompt('');
         setStatus(t.contentGenerated);
+        showToast(t.contentGenerated, 'success');
         return;
       }
 
@@ -313,10 +323,11 @@ export function HomeGenerationBox({
       void queryClient.invalidateQueries({ queryKey: ['articles'] });
       setPrompt('');
       setStatus(t.boardGenerated);
+      showToast(t.boardGenerated, 'success');
     } catch {
-      setStatus(
-        kind === 'board' ? t.boardGenerateFailed : t.contentGenerateFailed,
-      );
+      const failedMessage = kind === 'board' ? t.boardGenerateFailed : t.contentGenerateFailed;
+      setStatus(failedMessage);
+      showToast(failedMessage, 'error');
     } finally {
       setGenerating(false);
     }
@@ -326,7 +337,7 @@ export function HomeGenerationBox({
     <div className={generationPageClassName}>
       <section className="relative overflow-visible rounded-none border-0 bg-transparent p-0 shadow-none">
         <div className="mb-4 flex items-start gap-3">
-          <Sparkles className="mt-1 text-(--theme)" size={18} />
+          <Sparkles className="mt-1 text-slate-700" size={18} />
           <div>
             <h2 className="m-0 text-base font-bold text-slate-950">
               {t.homeComposerTitle}

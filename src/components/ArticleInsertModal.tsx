@@ -2,6 +2,7 @@ import { SignedIn, SignedOut, SignInButton, SignUpButton, useAuth } from '@clerk
 import { FileText, RefreshCw, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { showToast, type ToastKind } from '@/lib/notifications';
 import {
   cardShellClassName,
   modalBackdropClassName,
@@ -52,9 +53,14 @@ function ArticlePicker({ currentBoardId, apiEndpoint, t, onClose, onInsert }: Om
   const [status, setStatus] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const loadArticles = async () => {
+  const setRequestStatus = (message: string, kind?: ToastKind) => {
+    setStatus(message);
+    if (kind) showToast(message, kind);
+  };
+
+  const loadArticles = async ({ notifyResult = false }: { notifyResult?: boolean } = {}) => {
     if (!endpoint) {
-      setStatus(t.noDatabase);
+      setRequestStatus(t.noDatabase, 'error');
       return;
     }
 
@@ -72,8 +78,9 @@ function ArticlePicker({ currentBoardId, apiEndpoint, t, onClose, onInsert }: Om
       const data = (await response.json()) as { articles?: ArticleSummary[] };
       setArticles(data.articles ?? []);
       setStatus('');
+      if (notifyResult) showToast(t.loaded, 'success');
     } catch {
-      setStatus(t.articleLoadFailed);
+      setRequestStatus(t.articleLoadFailed, 'error');
     } finally {
       setLoading(false);
     }
@@ -89,7 +96,7 @@ function ArticlePicker({ currentBoardId, apiEndpoint, t, onClose, onInsert }: Om
     <>
       <div className="flex items-center gap-2">
         <span>{availableArticles.length === 0 ? t.noAvailableArticles : `${availableArticles.length} ${t.articles}`}</span>
-        <Button type="button" variant="outline" disabled={loading} onClick={loadArticles}>
+        <Button type="button" variant="outline" disabled={loading} onClick={() => void loadArticles({ notifyResult: true })}>
           <RefreshCw size={16} />
           {t.refresh}
         </Button>

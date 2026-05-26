@@ -7,7 +7,8 @@ import {
   useUser,
 } from '@clerk/clerk-react';
 import { Bot, FileText, Images, LayoutGrid, Sparkles } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Sidebar,
   SidebarContent,
@@ -27,6 +28,7 @@ import type {
   HomeViewMode,
   Scope,
 } from '../types';
+import { parseHomeSection } from '../homeRoutes';
 import { AgentList } from './AgentList';
 import { HomeGenerationBox } from './HomeGenerationBox';
 import { HomeLoadingShell } from './HomeSkeletons';
@@ -73,10 +75,12 @@ export function BoardHome({
   onOpenBoard,
 }: BoardHomeProps) {
   const { user } = useUser();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const sectionParam = searchParams.get('section');
   const [boardViewMode, setBoardViewMode] = useState<HomeViewMode>('cards');
   const [articleViewMode, setArticleViewMode] = useState<HomeViewMode>('cards');
   const [agentViewMode, setAgentViewMode] = useState<HomeViewMode>('cards');
-  const [activeSection, setActiveSection] = useState<HomeSection>('generate');
+  const [activeSection, setActiveSection] = useState<HomeSection>(() => parseHomeSection(sectionParam));
   const [scope, setScope] = useState<Scope>({
     workspaceId: 'default',
     projectId: 'default',
@@ -85,6 +89,15 @@ export function BoardHome({
   const greeting = username
     ? `${t.homeGreeting}${language === 'zh' ? '，' : ', '}${username}`
     : t.homeGreeting;
+  const selectSection = (section: HomeSection) => {
+    setActiveSection(section);
+    setSearchParams(section === 'generate' ? {} : { section }, { replace: true });
+  };
+
+  useEffect(() => {
+    const nextSection = parseHomeSection(sectionParam);
+    setActiveSection((currentSection) => (currentSection === nextSection ? currentSection : nextSection));
+  }, [sectionParam]);
 
   if (!authEnabled) {
     return (
@@ -150,7 +163,7 @@ export function BoardHome({
                           }
                           title={t.homeComposerNav}
                           aria-label={t.homeComposerNav}
-                          onClick={() => setActiveSection('generate')}
+                          onClick={() => selectSection('generate')}
                         >
                           <Sparkles size={16} />
                           <span>{t.homeComposerNav}</span>
@@ -163,7 +176,7 @@ export function BoardHome({
                           className={activeSection === 'boards' ? `${railButtonClassName} active` : railButtonClassName}
                           title={t.boards}
                           aria-label={t.boards}
-                          onClick={() => setActiveSection('boards')}
+                          onClick={() => selectSection('boards')}
                         >
                           <LayoutGrid size={16} />
                           <span>{t.boards}</span>
@@ -178,7 +191,7 @@ export function BoardHome({
                           }
                           title={t.articles}
                           aria-label={t.articles}
-                          onClick={() => setActiveSection('articles')}
+                          onClick={() => selectSection('articles')}
                         >
                           <FileText size={16} />
                           <span>{t.articles}</span>
@@ -191,7 +204,7 @@ export function BoardHome({
                           className={activeSection === 'agents' ? `${railButtonClassName} active` : railButtonClassName}
                           title={t.agents}
                           aria-label={t.agents}
-                          onClick={() => setActiveSection('agents')}
+                          onClick={() => selectSection('agents')}
                         >
                           <Bot size={16} />
                           <span>{t.agents}</span>

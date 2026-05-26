@@ -1,6 +1,7 @@
 import { OrganizationSwitcher, useAuth, useOrganizationList } from '@clerk/clerk-react';
 import type { ReactNode } from 'react';
 import { useEffect, useState } from 'react';
+import { showToast } from '@/lib/notifications';
 import type { BoardHomeProps, Scope } from '../types';
 import { HomeLoadingShell } from './HomeSkeletons';
 import {
@@ -41,12 +42,13 @@ export function OrganizationWorkspaceGate({
       if (cancelled) return;
       setPendingWorkspaceId(null);
       setActivationFailed(true);
+      showToast(t.loadFailed, 'error');
     });
 
     return () => {
       cancelled = true;
     };
-  }, [auth.isSignedIn, auth.orgId, firstWorkspaceId, isLoaded, pendingWorkspaceId, setActive]);
+  }, [auth.isSignedIn, auth.orgId, firstWorkspaceId, isLoaded, pendingWorkspaceId, setActive, t.loadFailed]);
 
   useEffect(() => {
     if (auth.isSignedIn && auth.orgId && scope.workspaceId !== auth.orgId) {

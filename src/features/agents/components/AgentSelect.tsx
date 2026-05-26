@@ -38,7 +38,7 @@ export function AgentSelect({
 
   return (
     <div className={[fieldClassName, className].filter(Boolean).join(' ')}>
-      <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-bold text-(--theme)">
+      <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-bold text-slate-700">
         <Bot size={14} />
         {label}
       </span>

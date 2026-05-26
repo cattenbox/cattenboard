@@ -7,6 +7,7 @@ import { serveStatic } from 'hono/bun';
 import { cors } from 'hono/cors';
 import { db } from './db/client';
 import { agents, articles, assets, boards, projects } from './db/schema';
+import { buildPublicArticlePath, createPublicShareId } from './publicArticles';
 
 const app = new Hono();
 const port = Number(process.env.SERVER_PORT ?? 8787);
@@ -1317,6 +1318,8 @@ app.get('/articles', async (context) => {
         title: articles.title,
         excerpt: articles.excerpt,
         boardId: articles.boardId,
+        publicShareId: articles.publicShareId,
+        publishedAt: articles.publishedAt,
         content: articles.content,
         createdAt: articles.createdAt,
         updatedAt: articles.updatedAt,
@@ -1333,6 +1336,8 @@ app.get('/articles', async (context) => {
         title: article.title,
         excerpt: article.excerpt,
         boardId: article.boardId,
+        publicShareId: article.publicShareId,
+        publishedAt: article.publishedAt,
         embeddedBoardIds: Array.from(new Set([...(article.boardId ? [article.boardId] : []), ...extractEmbeddedBoardIds(article.content)])),
         createdAt: article.createdAt,
         updatedAt: article.updatedAt,
@@ -1341,6 +1346,40 @@ app.get('/articles', async (context) => {
   } catch (error) {
     console.error(error);
     return context.json({ error: 'Failed to list articles' }, 500);
+  }
+});
+
+app.get('/public-articles/:shareId', async (context) => {
+  try {
+    const shareId = context.req.param('shareId').trim();
+    if (!/^article_[a-f0-9]{32}$/.test(shareId)) {
+      return context.json({ error: 'No public article' }, 404);
+    }
+
+    const [article] = await db
+      .select({
+        articleId: articles.articleId,
+        title: articles.title,
+        excerpt: articles.excerpt,
+        content: articles.content,
+        html: articles.html,
+        publicShareId: articles.publicShareId,
+        publishedAt: articles.publishedAt,
+        createdAt: articles.createdAt,
+        updatedAt: articles.updatedAt,
+      })
+      .from(articles)
+      .where(eq(articles.publicShareId, shareId))
+      .limit(1);
+
+    if (!article || !article.publishedAt) {
+      return context.json({ error: 'No public article' }, 404);
+    }
+
+    return context.json({ article });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to load public article' }, 500);
   }
 });
 
@@ -1420,6 +1459,51 @@ app.put('/articles/:articleId', async (context) => {
   } catch (error) {
     console.error(error);
     return context.json({ error: 'Failed to save article' }, 500);
+  }
+});
+
+app.post('/articles/:articleId/share', async (context) => {
+  try {
+    const body = (await context.req.json().catch(() => ({}))) as { workspaceId?: unknown };
+    const requestedWorkspaceId = typeof body.workspaceId === 'string' ? body.workspaceId : undefined;
+    const auth = await getAuthScope(context.req.header('authorization'), requestedWorkspaceId);
+    if (!auth.ok) return context.json({ error: auth.error }, auth.status);
+
+    const userId = auth.scope.dataOwnerId;
+    const workspaceId = auth.scope.workspaceId;
+    const articleId = normalizeArticleId(context.req.param('articleId'));
+    const [article] = await db
+      .select({
+        publicShareId: articles.publicShareId,
+        publishedAt: articles.publishedAt,
+      })
+      .from(articles)
+      .where(and(eq(articles.userId, userId), eq(articles.workspaceId, workspaceId), eq(articles.articleId, articleId)))
+      .limit(1);
+
+    if (!article) {
+      return context.json({ error: 'No saved article' }, 404);
+    }
+
+    const now = new Date();
+    const publicShareId = article.publicShareId || createPublicShareId();
+    await db
+      .update(articles)
+      .set({
+        publicShareId,
+        publishedAt: article.publishedAt || now,
+        updatedAt: now,
+      })
+      .where(and(eq(articles.userId, userId), eq(articles.articleId, articleId)));
+
+    return context.json({
+      ok: true,
+      publicShareId,
+      publicPath: buildPublicArticlePath(publicShareId),
+    });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to share article' }, 500);
   }
 });
 

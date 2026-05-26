@@ -2,10 +2,11 @@ import { useAuth } from '@clerk/clerk-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FilePlus2, FolderOpen, RefreshCw, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { EmptyListState } from '@/components/EmptyListState';
 import { Button } from '@/components/ui/button';
 import { ArticlePreviewPlaceholder } from '@/features/home/components/CardPreviews';
+import { showToast } from '@/lib/notifications';
 import {
   cardActionsClassName,
   cardAsTileClassName,
@@ -64,13 +65,27 @@ export function ArticleList({
   const articles = articlesQuery.data ?? [];
   const loading = articlesQuery.isPending || articlesQuery.isFetching;
 
+  useEffect(() => {
+    if (articlesQuery.isError) showToast(t.articleLoadFailed, 'error');
+  }, [articlesQuery.isError, t.articleLoadFailed]);
+
   const loadArticles = () => {
     if (!endpoint) {
       setStatus(t.noDatabase);
+      showToast(t.noDatabase, 'error');
       return;
     }
     setStatus('');
-    void articlesQuery.refetch();
+    void articlesQuery.refetch().then((result) => {
+      if (result.isError) {
+        setStatus(t.articleLoadFailed);
+        showToast(t.articleLoadFailed, 'error');
+        return;
+      }
+
+      setStatus(t.loaded);
+      showToast(t.loaded, 'success');
+    });
   };
 
   const deleteArticleMutation = useMutation({
@@ -87,10 +102,12 @@ export function ArticleList({
     },
     onSuccess: () => {
       setStatus(t.deleted);
+      showToast(t.deleted, 'success');
       void queryClient.invalidateQueries({ queryKey: ['articles'] });
     },
     onError: () => {
       setStatus(t.articleDeleteFailed);
+      showToast(t.articleDeleteFailed, 'error');
     },
   });
 

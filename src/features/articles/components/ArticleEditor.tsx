@@ -12,7 +12,7 @@ import { TableRow } from '@tiptap/extension-table-row';
 import { TextStyle } from '@tiptap/extension-text-style';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import { Code2, FolderOpen, Heading1, Heading2, Heading3, ImagePlus, List as ListIcon, ListOrdered, MessageSquare, Minus, Pilcrow, Quote, Save, Sparkles, Table2 } from 'lucide-react';
+import { Check, Code2, Copy, FolderOpen, Heading1, Heading2, Heading3, ImagePlus, List as ListIcon, ListOrdered, MessageSquare, Minus, Pilcrow, Quote, Save, Share2, Sparkles, Table2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Extension, type JSONContent } from '@tiptap/core';
 import { Plugin } from '@tiptap/pm/state';
@@ -33,7 +33,7 @@ const articleEditorSurfaceClassName = [
   '[&_h1]:mb-3 [&_h1]:mt-6 [&_h1]:text-3xl [&_h1]:font-black [&_h1]:text-slate-950',
   '[&_h2]:mb-3 [&_h2]:mt-6 [&_h2]:text-2xl [&_h2]:font-black [&_h2]:text-slate-950',
   '[&_h3]:mb-3 [&_h3]:mt-6 [&_h3]:text-xl [&_h3]:font-black [&_h3]:text-slate-950',
-  '[&_p]:my-3 [&_a]:text-[color:var(--theme)] [&_a]:underline [&_a]:underline-offset-4',
+  '[&_p]:my-3 [&_a]:text-slate-950 [&_a]:underline [&_a]:decoration-slate-300 [&_a]:underline-offset-4',
   '[&_img]:my-5 [&_img]:block [&_img]:max-h-[520px] [&_img]:max-w-full [&_img]:rounded-lg [&_img]:shadow-lg',
   '[&_table]:my-5 [&_table]:w-full [&_table]:table-fixed [&_table]:overflow-hidden [&_table]:rounded-lg [&_table]:border [&_table]:border-slate-300',
   '[&_td]:relative [&_td]:min-w-[72px] [&_td]:border [&_td]:border-slate-300 [&_td]:px-3 [&_td]:py-2 [&_td]:align-top',
@@ -46,6 +46,18 @@ const articleEditorSurfaceClassName = [
   '[&_.article-board-embed]:my-4 [&_.article-board-embed]:grid [&_.article-board-embed]:cursor-pointer [&_.article-board-embed]:grid-cols-[120px_minmax(0,1fr)] [&_.article-board-embed]:gap-4 [&_.article-board-embed]:rounded-lg [&_.article-board-embed]:border [&_.article-board-embed]:border-slate-200 [&_.article-board-embed]:bg-white [&_.article-board-embed]:p-3 [&_.article-board-embed]:shadow-sm',
   '[&_.article-board-embed-preview]:h-20 [&_.article-board-embed-preview]:rounded-lg [&_.article-board-embed-preview]:bg-slate-100 [&_.article-board-embed-content]:grid [&_.article-board-embed-content]:content-center [&_.article-board-embed-content]:gap-1',
 ].join(' ');
+
+const articleCommandItemClassName =
+  'h-auto min-h-12 w-full items-start justify-start gap-2.5 whitespace-normal px-2 py-2 text-left leading-snug';
+
+const articleCommandIconClassName = 'mt-0.5 shrink-0';
+const articleCommandCopyClassName = 'grid min-w-0 flex-1 gap-0.5';
+const articleCommandTitleClassName = 'block truncate text-sm font-semibold leading-5 text-slate-900';
+const articleCommandDescriptionClassName = 'block truncate text-xs leading-4 text-slate-500';
+
+function buildPublicArticleUrl(publicShareId: string) {
+  return `${window.location.origin}/public/articles/${encodeURIComponent(publicShareId)}`;
+}
 
 function hasTableBlock(nodes: JSONContent[]) {
   const visit = (node: JSONContent): boolean => node.type === 'table' || Boolean(node.content?.some(visit));
@@ -98,6 +110,9 @@ export function ArticleEditor({
   const [saving, setSaving] = useState(false);
   const [articleSaveStatus, setArticleSaveStatus] = useState('');
   const [articleChangeVersion, setArticleChangeVersion] = useState(0);
+  const [publicArticleUrl, setPublicArticleUrl] = useState('');
+  const [shareConfirmOpen, setShareConfirmOpen] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const [optimizing, setOptimizing] = useState(false);
   const [generatingContent, setGeneratingContent] = useState(false);
   const [aiPromptOpen, setAiPromptOpen] = useState(false);
@@ -343,18 +358,18 @@ export function ArticleEditor({
 
   const generateContent = async () => {
     if (!endpoint || !editor) {
-      onNotify?.(t.noDatabase);
+      onNotify?.(t.noDatabase, 'error');
       return;
     }
 
     const instruction = aiInstruction.trim();
     if (!instruction) {
-      onNotify?.(t.aiInstructionRequired);
+      onNotify?.(t.aiInstructionRequired, 'warning');
       return;
     }
 
     setGeneratingContent(true);
-    onNotify?.(t.generatingContent);
+    onNotify?.(t.generatingContent, 'loading');
     try {
       const token = await getToken();
       const response = await fetch(`${endpoint}/articles/generate-content`, {
@@ -418,9 +433,9 @@ export function ArticleEditor({
       if (!generatedText.trim()) throw new Error('Missing generated text');
       setAiInstruction('');
       setAiPromptOpen(false);
-      onNotify?.(t.contentGenerated);
+      onNotify?.(t.contentGenerated, 'success');
     } catch {
-      onNotify?.(t.contentGenerateFailed);
+      onNotify?.(t.contentGenerateFailed, 'error');
     } finally {
       setGeneratingContent(false);
     }
@@ -452,16 +467,20 @@ export function ArticleEditor({
   const loadBoards = async () => {
     if (!endpoint) return;
 
-    const token = await getToken();
-    const response = await fetch(`${endpoint}/boards`, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    });
-    if (!response.ok) return;
+    try {
+      const token = await getToken();
+      const response = await fetch(`${endpoint}/boards`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (!response.ok) throw new Error('Failed to load boards');
 
-    const data = (await response.json()) as { boards?: BoardSummary[] };
-    setBoards(data.boards ?? []);
+      const data = (await response.json()) as { boards?: BoardSummary[] };
+      setBoards(data.boards ?? []);
+    } catch {
+      onNotify?.(t.loadFailed, 'error');
+    }
   };
 
   const loadArticle = async (nextArticleId: string) => {
@@ -483,6 +502,7 @@ export function ArticleEditor({
       if (response.status === 404) {
         setCurrentArticleId(nextArticleId);
         setTitle(t.untitledArticle);
+        setPublicArticleUrl('');
         editor.commands.setContent(emptyContent, { emitUpdate: false });
         markArticleClean();
         return;
@@ -496,24 +516,27 @@ export function ArticleEditor({
       setArticleWorkspaceId(data.article.workspaceId || 'default');
       setArticleProjectId(data.article.projectId || 'default');
       setTitle(data.article.title);
+      setPublicArticleUrl(data.article.publicShareId ? buildPublicArticleUrl(data.article.publicShareId) : '');
       editor.commands.setContent(data.article.content as JSONContent, { emitUpdate: false });
       markArticleClean();
+      onNotify?.(t.loaded, 'success');
     } catch {
       setCurrentArticleId(nextArticleId);
       setTitle(t.untitledArticle);
+      setPublicArticleUrl('');
       editor.commands.setContent(emptyContent, { emitUpdate: false });
       markArticleClean();
-      onNotify?.(t.articleLoadFailed);
+      onNotify?.(t.articleLoadFailed, 'error');
     } finally {
       articleLoadingRef.current = false;
       setArticleLoading(false);
     }
   };
 
-  const saveArticle = useCallback(async (mode: 'manual' | 'auto' = 'manual') => {
+  const saveArticle = useCallback(async (mode: 'manual' | 'auto' | 'share' = 'manual') => {
     if (!endpoint || !editor) {
-      if (mode === 'manual') onNotify?.(t.noDatabase);
-      return;
+      if (mode !== 'auto') onNotify?.(t.noDatabase, 'error');
+      return false;
     }
 
     const saveVersion = articleChangeVersionRef.current;
@@ -546,10 +569,12 @@ export function ArticleEditor({
       if (articleChangeVersionRef.current === saveVersion) {
         setArticleSaveStatus(mode === 'auto' ? t.autosaved : t.saved);
       }
-      if (mode === 'manual') onNotify?.(t.saved);
+      if (mode === 'manual') onNotify?.(t.saved, 'success');
+      return true;
     } catch {
       setArticleSaveStatus(t.articleSaveFailed);
-      if (mode === 'manual') onNotify?.(t.articleSaveFailed);
+      onNotify?.(t.articleSaveFailed, 'error');
+      return false;
     } finally {
       setSaving(false);
     }
@@ -571,9 +596,80 @@ export function ArticleEditor({
     title,
   ]);
 
+  const copyPublicArticleUrl = useCallback(async (url: string) => {
+    if (!url) return false;
+    if (!navigator.clipboard) return false;
+
+    try {
+      await navigator.clipboard.writeText(url);
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const shareArticle = useCallback(async () => {
+    if (!endpoint || !editor) {
+      onNotify?.(t.noDatabase, 'error');
+      return;
+    }
+
+    setSharing(true);
+    setArticleSaveStatus(t.sharingArticle);
+    try {
+      const saved = await saveArticle('share');
+      if (!saved) return;
+
+      const token = await getToken();
+      const response = await fetch(`${endpoint}/articles/${encodeURIComponent(currentArticleId)}/share`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          workspaceId: articleWorkspaceId,
+          projectId: articleProjectId,
+        }),
+      });
+      if (!response.ok) throw new Error('Failed to share article');
+
+      const data = (await response.json()) as { publicShareId?: string; publicPath?: string };
+      if (!data.publicShareId) throw new Error('Missing public share id');
+
+      const nextUrl = data.publicPath ? `${window.location.origin}${data.publicPath}` : buildPublicArticleUrl(data.publicShareId);
+      setPublicArticleUrl(nextUrl);
+      setArticleSaveStatus(t.articleShared);
+      setShareConfirmOpen(false);
+
+      const copied = await copyPublicArticleUrl(nextUrl);
+      onNotify?.(copied ? t.linkCopied : t.articleShared, 'success');
+    } catch {
+      setArticleSaveStatus(t.articleShareFailed);
+      onNotify?.(t.articleShareFailed, 'error');
+    } finally {
+      setSharing(false);
+    }
+  }, [
+    articleProjectId,
+    articleWorkspaceId,
+    copyPublicArticleUrl,
+    currentArticleId,
+    editor,
+    endpoint,
+    getToken,
+    onNotify,
+    saveArticle,
+    t.articleShareFailed,
+    t.articleShared,
+    t.linkCopied,
+    t.noDatabase,
+    t.sharingArticle,
+  ]);
+
   const optimizeSelection = async () => {
     if (!endpoint || !editor) {
-      onNotify?.(t.noDatabase);
+      onNotify?.(t.noDatabase, 'error');
       return;
     }
 
@@ -581,12 +677,12 @@ export function ArticleEditor({
     const selectedText = editor.state.doc.textBetween(from, to, '\n').trim();
 
     if (empty || !selectedText) {
-      onNotify?.(t.noTextSelection);
+      onNotify?.(t.noTextSelection, 'warning');
       return;
     }
 
     setOptimizing(true);
-    onNotify?.(t.optimizingText);
+    onNotify?.(t.optimizingText, 'loading');
     try {
       const token = await getToken();
       const response = await fetch(`${endpoint}/articles/optimize-selection`, {
@@ -606,9 +702,9 @@ export function ArticleEditor({
       if (!data.text) throw new Error('Missing optimized text');
 
       editor.chain().focus().insertContent(data.text).run();
-      onNotify?.(t.textOptimized);
+      onNotify?.(t.textOptimized, 'success');
     } catch {
-      onNotify?.(t.textOptimizeFailed);
+      onNotify?.(t.textOptimizeFailed, 'error');
     } finally {
       setOptimizing(false);
     }
@@ -631,13 +727,14 @@ export function ArticleEditor({
       setArticleSaveStatus('');
       setCurrentArticleId(createArticleId());
       setTitle(t.untitledArticle);
+      setPublicArticleUrl('');
       editor.commands.setContent(emptyContent, { emitUpdate: false });
       markArticleClean();
       articleLoadingRef.current = false;
     }
   }, [articleId, editor]);
 
-  const toolbarDisabled = !editor || articleLoading || saving || optimizing || generatingContent;
+  const toolbarDisabled = !editor || articleLoading || saving || sharing || optimizing || generatingContent;
 
   useEffect(() => {
     const titleInput = titleInputRef.current;
@@ -659,25 +756,15 @@ export function ArticleEditor({
   }, [articleChangeVersion, articleLoading, editor, generatingContent, optimizing, saveArticle]);
 
   return (
-    <section className="grid min-h-[calc(100vh-150px)] w-full items-start justify-center p-0">
-      <div className="mb-3 flex w-full justify-end">
-        <div className="flex items-center gap-2">
-          <Button type="button" disabled={articleLoading || saving} onClick={() => void saveArticle('manual')}>
-            <Save size={16} />
-            {articleLoading || saving ? t.loading : t.save}
-          </Button>
-          {articleSaveStatus ? <span className="m-0 text-sm text-slate-500">{articleSaveStatus}</span> : null}
-        </div>
-      </div>
-
-      <div className="mx-auto w-[min(860px,calc(100vw-104px))] rounded-lg border border-slate-200 bg-white p-10 shadow-sm max-[680px]:w-full max-[680px]:p-5" aria-busy={articleLoading}>
+    <section className="grid min-h-[calc(100vh-150px)] w-full grid-cols-[minmax(0,860px)_176px] items-start justify-center gap-4 p-0 max-[1100px]:grid-cols-1">
+      <div className="mx-auto w-full rounded-lg border border-slate-200 bg-white p-10 shadow-sm max-[680px]:p-5" aria-busy={articleLoading}>
         {articleLoading ? (
           <ArticleEditorSkeleton />
         ) : (
           <>
             <Textarea
               ref={titleInputRef}
-              className="mb-5 w-full resize-none border-0 bg-transparent p-0 text-4xl font-black leading-tight text-slate-950 shadow-none outline-none focus-visible:ring-0 max-[680px]:text-3xl"
+              className="mb-6 w-full resize-none border-0 bg-transparent p-0 text-3xl font-black leading-[1.08] text-slate-950 shadow-none outline-none focus-visible:ring-0 md:text-5xl max-[680px]:text-3xl"
               value={title}
               rows={1}
               aria-label={t.articleTitle}
@@ -744,11 +831,11 @@ export function ArticleEditor({
           <div className="fixed left-1/2 top-28 z-[130] grid w-[min(520px,calc(100vw-40px))] -translate-x-1/2 gap-2 rounded-lg border border-slate-200 bg-white p-2 shadow-xl">
             {availableBoards.length === 0 ? <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">{t.noAvailableBoards}</div> : null}
             {availableBoards.map((board) => (
-              <Button key={board.boardId} type="button" variant="ghost" className="w-full justify-start text-left" onClick={() => insertBoardEmbed(board)}>
-                <FolderOpen size={16} />
-                <span>
-                  <strong>{board.name}</strong>
-                  <small>{new Date(board.updatedAt).toLocaleString()}</small>
+              <Button key={board.boardId} type="button" variant="ghost" className={articleCommandItemClassName} onClick={() => insertBoardEmbed(board)}>
+                <FolderOpen size={16} className={articleCommandIconClassName} />
+                <span className={articleCommandCopyClassName}>
+                  <strong className={articleCommandTitleClassName}>{board.name}</strong>
+                  <small className={articleCommandDescriptionClassName}>{new Date(board.updatedAt).toLocaleString()}</small>
                 </span>
               </Button>
             ))}
@@ -760,11 +847,11 @@ export function ArticleEditor({
             {(visibleSlashCommands.length ? visibleSlashCommands : slashCommands).map((command) => {
               const Icon = command.icon;
               return (
-                <Button key={command.id} type="button" variant="ghost" className="w-full justify-start text-left" onMouseDown={(event) => event.preventDefault()} onClick={() => runSlashCommand(command.id)}>
-                  <Icon size={16} />
-                  <span>
-                    <strong>{command.label}</strong>
-                    <small>{command.description}</small>
+                <Button key={command.id} type="button" variant="ghost" className={articleCommandItemClassName} onMouseDown={(event) => event.preventDefault()} onClick={() => runSlashCommand(command.id)}>
+                  <Icon size={16} className={articleCommandIconClassName} />
+                  <span className={articleCommandCopyClassName}>
+                    <strong className={articleCommandTitleClassName}>{command.label}</strong>
+                    <small className={articleCommandDescriptionClassName}>{command.description}</small>
                   </span>
                 </Button>
               );
@@ -781,6 +868,55 @@ export function ArticleEditor({
           />
         ) : null}
       </div>
+
+      <aside className="sticky top-6 z-20 grid w-44 gap-3 rounded-lg border border-slate-200 bg-white/95 p-3 shadow-sm backdrop-blur max-[1100px]:static max-[1100px]:order-first max-[1100px]:mx-auto max-[1100px]:w-[min(860px,100%)] max-[1100px]:grid-cols-[auto_auto_minmax(0,1fr)] max-[680px]:grid-cols-1" aria-label={t.articleActions}>
+        <div className="grid gap-1 max-[1100px]:col-span-3 max-[680px]:col-span-1">
+          <span className="text-xs font-black uppercase tracking-[0.16em] text-slate-500">{t.articleActions}</span>
+          {articleSaveStatus ? <span className="text-xs font-semibold text-slate-500">{articleSaveStatus}</span> : null}
+        </div>
+        <Button type="button" className="w-full justify-start" disabled={articleLoading || saving || sharing} onClick={() => void saveArticle('manual')}>
+          <Save size={16} />
+          {articleLoading || saving ? t.loading : t.save}
+        </Button>
+        <Button type="button" className="w-full justify-start" variant="outline" disabled={articleLoading || saving || sharing} onClick={() => setShareConfirmOpen(true)}>
+          <Share2 size={16} />
+          {sharing ? t.sharingArticle : t.shareArticle}
+        </Button>
+        {publicArticleUrl ? (
+          <div className="grid gap-2 max-[1100px]:col-span-3 max-[680px]:col-span-1">
+            <span className="text-xs font-semibold text-slate-500">{t.publicLink}</span>
+            <div className="grid grid-cols-[minmax(0,1fr)_36px] gap-2">
+              <input className="min-w-0 rounded-md border border-slate-200 bg-slate-50 px-2 py-2 text-xs text-slate-600 outline-none" readOnly value={publicArticleUrl} aria-label={t.publicLink} />
+              <Button type="button" size="icon" variant="outline" aria-label={t.copyLink} title={t.copyLink} onClick={() => void copyPublicArticleUrl(publicArticleUrl).then((copied) => copied && onNotify?.(t.linkCopied, 'success'))}>
+                <Copy size={15} />
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </aside>
+
+      {shareConfirmOpen ? (
+        <div className="fixed inset-0 z-[150] grid place-items-center bg-slate-950/40 p-5" role="presentation" onMouseDown={() => !sharing && setShareConfirmOpen(false)}>
+          <div className="grid w-[min(420px,100%)] gap-4 rounded-lg border border-slate-200 bg-white p-5 shadow-xl" role="dialog" aria-modal="true" aria-labelledby="share-article-title" onMouseDown={(event) => event.stopPropagation()}>
+            <div className="grid gap-2">
+              <div className="grid size-10 place-items-center rounded-full bg-[rgba(var(--theme-rgb),0.12)] text-[color:var(--theme)]">
+                <Share2 size={18} />
+              </div>
+              <h2 id="share-article-title" className="text-lg font-black text-slate-950">{t.shareArticleConfirmTitle}</h2>
+              <p className="text-sm leading-6 text-slate-600">{t.shareArticleConfirmDescription}</p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <Button type="button" variant="outline" disabled={sharing} onClick={() => setShareConfirmOpen(false)}>
+                {t.cancel}
+              </Button>
+              <Button type="button" disabled={sharing} onClick={() => void shareArticle()}>
+                <Check size={16} />
+                {sharing ? t.sharingArticle : t.confirmShareArticle}
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }
