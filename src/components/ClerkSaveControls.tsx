@@ -10,7 +10,7 @@ type ClerkSaveControlsProps = {
 
 function OnlineSaveButtons({ t, busy, onSave }: ClerkSaveControlsProps) {
   return (
-    <Button type="button" variant="outline" className="ghost-button" disabled={busy} onClick={() => void onSave()}>
+    <Button type="button" variant="outline" disabled={busy} onClick={() => void onSave()}>
       {busy ? t.saving : t.save}
     </Button>
   );
@@ -23,12 +23,12 @@ export function ClerkSaveControls(props: ClerkSaveControlsProps) {
     <>
       <SignedOut>
         <SignInButton mode="modal">
-          <Button type="button" variant="outline" className="ghost-button">
+          <Button type="button" variant="outline">
             {t.signIn}
           </Button>
         </SignInButton>
         <SignUpButton mode="modal">
-          <Button type="button" variant="outline" className="ghost-button">
+          <Button type="button" variant="outline">
             {t.signUp}
           </Button>
         </SignUpButton>

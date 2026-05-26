@@ -15,9 +15,8 @@ export function LanguageToggle({ language, t, onLanguageChange }: LanguageToggle
   return (
     <Button
       type="button"
-      variant="ghost"
+      variant="outline"
       size="icon"
-      className="icon-button language-toggle"
       title={`${t.language}: ${language === 'zh' ? '中文' : 'English'}`}
       aria-label={t.language}
       onClick={() => onLanguageChange(nextLanguage)}

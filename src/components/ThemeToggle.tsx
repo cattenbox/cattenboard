@@ -48,22 +48,22 @@ export function ThemeToggle({ t }: ThemeToggleProps) {
   }, [theme]);
 
   return (
-    <div className="theme-toggle">
+    <div>
       <DropdownMenu open={open} onOpenChange={setOpen}>
         <DropdownMenuTrigger asChild>
-          <Button type="button" variant="ghost" size="icon" className="icon-button theme-toggle-button" title={t.themeColor} aria-label={t.themeColor}>
+          <Button type="button" variant="outline" size="icon" title={t.themeColor} aria-label={t.themeColor}>
             <Palette size={16} />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent className="theme-popover" align="end" aria-label={t.themeColor}>
-          <div className="theme-swatch-grid" aria-label={t.themeColor}>
+        <DropdownMenuContent className="w-auto min-w-0 rounded-xl p-2" align="end" aria-label={t.themeColor}>
+          <div className="grid grid-cols-3 gap-2" aria-label={t.themeColor}>
             {themeColors.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 role="menuitemradio"
                 aria-checked={theme === item.id}
-                className="theme-swatch-item cursor-pointer"
+                className="grid size-8 cursor-pointer place-items-center rounded-lg border border-white/80 bg-[var(--swatch-color)] text-white shadow-sm transition hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 aria-checked:ring-2 aria-checked:ring-[color:var(--theme)] aria-checked:ring-offset-2 [&_svg]:drop-shadow"
                 style={{ '--swatch-color': item.color } as CSSProperties}
                 title={`${t.themeColor}: ${item.id}`}
                 aria-label={`${t.themeColor}: ${item.id}`}

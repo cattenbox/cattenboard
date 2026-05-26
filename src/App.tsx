@@ -257,8 +257,8 @@ function EditorRoute({
         onTextChange={onTextChange}
         onClear={clearBoard}
       />
-      <div className="statusbar">
-        <span>{t.tools[activeTool]}</span>
+      <div className="fixed bottom-4 left-5 z-40 flex items-center gap-3 rounded-lg border border-[color:var(--line)] bg-white/95 px-4 py-2 text-sm font-semibold text-slate-500 shadow-sm backdrop-blur-md">
+        <span className="text-cyan-700">{t.tools[activeTool]}</span>
         <span>{Math.round(scale * 100)}%</span>
         <span>
           {shapes.length}
@@ -959,8 +959,8 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   };
 
   return (
-    <div className="app">
-      <Input ref={importInputRef} className="file-input" type="file" accept=".json,.whiteboard.json,application/json" onChange={handleImportInputChange} />
+    <div className="relative h-screen w-screen overflow-hidden bg-transparent">
+      <Input ref={importInputRef} className="hidden" type="file" accept=".json,.whiteboard.json,application/json" onChange={handleImportInputChange} />
       <Routes>
         <Route path="/sign-in/*" element={<AuthRoute mode="sign-in" t={t} />} />
         <Route path="/sign-up/*" element={<AuthRoute mode="sign-up" t={t} />} />
@@ -1091,14 +1091,14 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
         />
       ) : null}
       {aiBoardOpen ? (
-        <div className="modal-backdrop" role="presentation" onMouseDown={() => (aiBoardGenerating ? undefined : setAiBoardOpen(false))}>
-          <section className="asset-modal ai-board-modal" role="dialog" aria-modal="true" aria-labelledby="ai-board-title" onMouseDown={(event) => event.stopPropagation()}>
-            <div className="asset-modal-header">
+        <div className="fixed inset-0 z-[110] grid place-items-center bg-slate-950/35 p-5 backdrop-blur-sm" role="presentation" onMouseDown={() => (aiBoardGenerating ? undefined : setAiBoardOpen(false))}>
+          <section className="grid max-h-[min(840px,calc(100vh-40px))] w-[min(720px,calc(100vw-40px))] gap-4 overflow-auto rounded-lg border border-[color:var(--line)] bg-white/95 p-5 shadow-sm backdrop-blur-md" role="dialog" aria-modal="true" aria-labelledby="ai-board-title" onMouseDown={(event) => event.stopPropagation()}>
+            <div className="flex items-start justify-between gap-4 max-[680px]:flex-col">
               <div>
-                <h2 id="ai-board-title">{t.aiGenerateBoardTitle}</h2>
-                <p>{t.aiGenerateBoardSubtitle}</p>
+                <h2 className="m-0 text-xl font-black text-slate-950" id="ai-board-title">{t.aiGenerateBoardTitle}</h2>
+                <p className="m-0 text-sm text-slate-500">{t.aiGenerateBoardSubtitle}</p>
               </div>
-              <Button type="button" variant="ghost" size="icon" className="icon-button" title={t.close} aria-label={t.close} disabled={aiBoardGenerating} onClick={() => setAiBoardOpen(false)}>
+              <Button type="button" variant="ghost" size="icon" title={t.close} aria-label={t.close} disabled={aiBoardGenerating} onClick={() => setAiBoardOpen(false)}>
                 X
               </Button>
             </div>
@@ -1115,12 +1115,12 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
                 }
               }}
             />
-            <AgentSelect agents={availableAiBoardAgents} value={aiBoardAgentId} label={t.aiAgent} emptyLabel={t.noGenerationAgents} disabled={aiBoardGenerating} className="modal-agent-select" onChange={setAiBoardAgentId} />
-            <div className="article-ai-command-actions">
-              <Button type="button" variant="outline" className="ghost-button" disabled={aiBoardGenerating} onClick={() => setAiBoardOpen(false)}>
+            <AgentSelect agents={availableAiBoardAgents} value={aiBoardAgentId} label={t.aiAgent} emptyLabel={t.noGenerationAgents} disabled={aiBoardGenerating} onChange={setAiBoardAgentId} />
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="outline" disabled={aiBoardGenerating} onClick={() => setAiBoardOpen(false)}>
                 {t.close}
               </Button>
-              <Button type="button" className="primary-button" disabled={aiBoardGenerating || !aiBoardAgentId} onClick={() => void generateBoardWithAI()}>
+              <Button type="button" disabled={aiBoardGenerating || !aiBoardAgentId} onClick={() => void generateBoardWithAI()}>
                 {aiBoardGenerating ? t.generatingBoard : t.generate}
               </Button>
             </div>
@@ -1128,7 +1128,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
         </div>
       ) : null}
       {toastMessage ? (
-        <div className="global-toast" role="status" aria-live="polite">
+        <div className="fixed bottom-6 left-1/2 z-[120] -translate-x-1/2 rounded-lg border border-slate-200 bg-white/95 px-4 py-3 text-sm font-bold text-slate-900 shadow-xl backdrop-blur" role="status" aria-live="polite">
           {toastMessage}
         </div>
       ) : null}

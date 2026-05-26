@@ -2,6 +2,7 @@ import { ArrowLeft, Download, FilePlus2, FileText, FileUp, Images, Minus, Plus, 
 import type { ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { brandMarkClassName } from '@/features/home/components/homeStyles';
 import { LanguageToggle } from './LanguageToggle';
 import { ThemeToggle } from './ThemeToggle';
 import type { Language } from '../types';
@@ -59,17 +60,17 @@ export function Topbar({
   saveStatus,
 }: TopbarProps) {
   return (
-    <header className="topbar">
-      <div className="topbar-left">
-        <Button type="button" variant="ghost" className="nav-button" title={t.backToBoards} aria-label={t.backToBoards} onClick={onOpenHome}>
+    <header className="fixed left-4 right-4 top-3 z-[60] grid min-h-14 grid-cols-[minmax(280px,0.9fr)_auto_minmax(460px,1.2fr)] items-center gap-3 rounded-lg border border-[color:var(--line)] bg-white/95 px-2.5 py-2 shadow-sm backdrop-blur-md max-[1050px]:grid-cols-1">
+      <div className="flex items-center gap-2">
+        <Button type="button" variant="outline" title={t.backToBoards} aria-label={t.backToBoards} onClick={onOpenHome}>
           <ArrowLeft size={17} />
           <span>{t.backToBoards}</span>
         </Button>
-        <div className="brand">
-          <div className="mark" />
+        <div className="flex items-center gap-2">
+          <div className={brandMarkClassName} />
           <div>
             <Input
-              className="board-name-input"
+              className="m-0 block min-w-[118px] max-w-[240px] resize-none border-0 bg-transparent p-0 text-[15px] font-bold leading-tight text-slate-950 shadow-none outline-none"
               aria-label={t.boardNameLabel}
               value={boardName}
               onChange={(event) => onBoardNameChange(event.target.value)}
@@ -82,18 +83,18 @@ export function Topbar({
         </div>
       </div>
 
-      <div className="topbar-center" aria-label={t.historyAndZoom}>
-        <Button type="button" variant="ghost" size="icon" className="icon-button" title={t.undo} aria-label={t.undo} onClick={onUndo} disabled={!canUndo}>
+      <div className="flex items-center justify-center gap-2" aria-label={t.historyAndZoom}>
+        <Button type="button" variant="outline" size="icon" title={t.undo} aria-label={t.undo} onClick={onUndo} disabled={!canUndo}>
           <Undo2 size={17} />
         </Button>
-        <Button type="button" variant="ghost" size="icon" className="icon-button" title={t.redo} aria-label={t.redo} onClick={onRedo} disabled={!canRedo}>
+        <Button type="button" variant="outline" size="icon" title={t.redo} aria-label={t.redo} onClick={onRedo} disabled={!canRedo}>
           <Redo2 size={17} />
         </Button>
-        <div className="zoom-control">
+        <div className="flex h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-1">
           <Button type="button" variant="ghost" size="icon-sm" title={t.zoomOut} aria-label={t.zoomOut} onClick={onZoomOut}>
             <Minus size={15} />
           </Button>
-          <Button type="button" variant="ghost" className="zoom-value" onClick={onResetView}>
+          <Button type="button" variant="ghost" className="min-w-16 text-sm font-bold text-slate-800" onClick={onResetView}>
             {Math.round(zoom * 100)}%
           </Button>
           <Button type="button" variant="ghost" size="icon-sm" title={t.zoomIn} aria-label={t.zoomIn} onClick={onZoomIn}>
@@ -102,31 +103,31 @@ export function Topbar({
         </div>
       </div>
 
-      <div className="topbar-actions">
+      <div className="flex min-w-0 items-center justify-end gap-2 overflow-hidden">
         <ThemeToggle t={t} />
-        <div className="topbar-action-scroll">
+        <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
           <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
           {authControls}
-          <Button type="button" variant="ghost" size="icon" className="icon-button action-icon" title={t.newBoard} aria-label={t.newBoard} onClick={onNewBoard}>
+          <Button type="button" variant="outline" size="icon" title={t.newBoard} aria-label={t.newBoard} onClick={onNewBoard}>
             <FilePlus2 size={16} />
           </Button>
-          <Button type="button" variant="ghost" size="icon" className="icon-button action-icon" title={t.export} aria-label={t.export} onClick={onExport}>
+          <Button type="button" variant="outline" size="icon" title={t.export} aria-label={t.export} onClick={onExport}>
             <Download size={16} />
           </Button>
-          <Button type="button" variant="ghost" size="icon" className="icon-button action-icon" title={t.import} aria-label={t.import} onClick={onImport}>
+          <Button type="button" variant="outline" size="icon" title={t.import} aria-label={t.import} onClick={onImport}>
             <FileUp size={16} />
           </Button>
-          <Button type="button" variant="ghost" size="icon" className="icon-button action-icon" title={t.aiGenerateBoard} aria-label={t.aiGenerateBoard} onClick={onAIGenerateBoard}>
+          <Button type="button" variant="outline" size="icon" title={t.aiGenerateBoard} aria-label={t.aiGenerateBoard} onClick={onAIGenerateBoard}>
             <Sparkles size={16} />
           </Button>
-          <Button type="button" variant="ghost" size="icon" className="icon-button action-icon" title={t.assetLibrary} aria-label={t.assetLibrary} onClick={onOpenAssets}>
+          <Button type="button" variant="outline" size="icon" title={t.assetLibrary} aria-label={t.assetLibrary} onClick={onOpenAssets}>
             <Images size={16} />
           </Button>
-          <Button type="button" variant="ghost" size="icon" className="icon-button action-icon" title={t.articleLibrary} aria-label={t.articleLibrary} onClick={onOpenArticles}>
+          <Button type="button" variant="outline" size="icon" title={t.articleLibrary} aria-label={t.articleLibrary} onClick={onOpenArticles}>
             <FileText size={16} />
           </Button>
-          {saveStatus ? <span className="save-status">{saveStatus}</span> : null}
-          <Button type="button" variant="ghost" size="icon" className="icon-button action-icon share-icon" title={t.share} aria-label={t.share}>
+          {saveStatus ? <span className="m-0 text-sm text-slate-500">{saveStatus}</span> : null}
+          <Button type="button" variant="outline" size="icon" title={t.share} aria-label={t.share}>
             <Share2 size={16} />
           </Button>
         </div>

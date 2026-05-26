@@ -33,7 +33,7 @@ export function ArticleBubbleMenu({
   setImageInsertOpen,
 }: ArticleBubbleMenuProps) {
   return (
-    <BubbleMenu editor={editor} options={{ placement: 'top', offset: 8 }} className="article-bubble-menu">
+    <BubbleMenu editor={editor} options={{ placement: 'top', offset: 8 }} className="fixed z-[130] flex items-center gap-2 rounded-lg border border-slate-200 bg-white p-2 shadow-xl">
       <Select
         value={editor.isActive('heading', { level: 1 }) ? 'h1' : editor.isActive('heading', { level: 2 }) ? 'h2' : editor.isActive('heading', { level: 3 }) ? 'h3' : 'paragraph'}
         disabled={toolbarDisabled}
@@ -44,7 +44,7 @@ export function ArticleBubbleMenu({
           if (value === 'paragraph') editor.chain().focus().setParagraph().run();
         }}
       >
-        <SelectTrigger size="sm" className="article-toolbar-select" aria-label={t.commandHeading}>
+        <SelectTrigger size="sm" className="min-w-20" aria-label={t.commandHeading}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -55,7 +55,7 @@ export function ArticleBubbleMenu({
         </SelectContent>
       </Select>
       <Select value={(editor.getAttributes('textStyle').fontFamily as string | undefined) ?? fontFamilies[0].value} disabled={toolbarDisabled} onValueChange={(value) => editor.chain().focus().setFontFamily(value).run()}>
-        <SelectTrigger size="sm" className="article-toolbar-select" title={t.fontFamily} aria-label={t.fontFamily}>
+        <SelectTrigger size="sm" className="min-w-28" title={t.fontFamily} aria-label={t.fontFamily}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -66,14 +66,14 @@ export function ArticleBubbleMenu({
           ))}
         </SelectContent>
       </Select>
-      <span className="article-toolbar-separator" />
+      <span className="h-6 w-px bg-slate-200" />
       <Button type="button" variant="ghost" size="icon-sm" title="Bold" disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleBold().run()}>
         <Bold size={14} />
       </Button>
       <Button type="button" variant="ghost" size="icon-sm" title="Italic" disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleItalic().run()}>
         <Italic size={14} />
       </Button>
-      <span className="article-toolbar-separator" />
+      <span className="h-6 w-px bg-slate-200" />
       <Button type="button" variant="ghost" size="icon-sm" title="Bullet list" disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleBulletList().run()}>
         <ListIcon size={14} />
       </Button>
@@ -83,7 +83,7 @@ export function ArticleBubbleMenu({
       <Button type="button" variant="ghost" size="icon-sm" title="Quote" disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleBlockquote().run()}>
         <Quote size={14} />
       </Button>
-      <span className="article-toolbar-separator" />
+      <span className="h-6 w-px bg-slate-200" />
       <Button type="button" variant="ghost" size="icon-sm" title={t.setLink} disabled={toolbarDisabled} onClick={onSetSelectedLink}>
         <LinkIcon size={14} />
       </Button>
@@ -96,8 +96,8 @@ export function ArticleBubbleMenu({
       <Button type="button" variant="ghost" size="icon-sm" title={t.commandTable} disabled={toolbarDisabled} onClick={() => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()}>
         <Table2 size={14} />
       </Button>
-      <span className="article-toolbar-separator" />
-      <div className="article-color-control">
+      <span className="h-6 w-px bg-slate-200" />
+      <div className="relative">
         <Button
           type="button"
           variant="ghost"
@@ -109,17 +109,17 @@ export function ArticleBubbleMenu({
           onClick={() => setColorMenuOpen((current) => (current === 'text' ? null : 'text'))}
         >
           <Palette size={14} />
-          <span className="article-current-color" style={{ background: activeTextColor }} />
+          <span className="absolute bottom-0 right-0 size-2 rounded-full border border-white" style={{ background: activeTextColor }} />
         </Button>
         {colorMenuOpen === 'text' ? (
-          <div className="article-color-popover" role="menu" aria-label={t.textColor}>
+          <div className="absolute right-0 top-9 z-[140] grid grid-cols-6 gap-1 rounded-lg border border-slate-200 bg-white p-2 shadow-xl" role="menu" aria-label={t.textColor}>
             {textColors.map((color) => (
               <Button
                 key={color}
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                className={color === activeTextColor ? 'article-color-swatch selected' : 'article-color-swatch'}
+                className={color === activeTextColor ? 'size-6 rounded-md outline outline-2 outline-offset-2 outline-[color:var(--theme)]' : 'size-6 rounded-md'}
                 style={{ background: color }}
                 disabled={toolbarDisabled}
                 aria-label={`${t.textColor} ${color}`}
@@ -134,7 +134,7 @@ export function ArticleBubbleMenu({
               type="button"
               variant="ghost"
               size="sm"
-              className="article-color-clear"
+              className="col-span-6"
               disabled={toolbarDisabled}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
@@ -147,7 +147,7 @@ export function ArticleBubbleMenu({
           </div>
         ) : null}
       </div>
-      <div className="article-color-control">
+      <div className="relative">
         <Button
           type="button"
           variant="ghost"
@@ -158,18 +158,18 @@ export function ArticleBubbleMenu({
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => setColorMenuOpen((current) => (current === 'highlight' ? null : 'highlight'))}
         >
-          <span className="article-highlight-icon">A</span>
-          <span className="article-current-color" style={{ background: activeHighlightColor }} />
+          <span>A</span>
+          <span className="absolute bottom-0 right-0 size-2 rounded-full border border-white" style={{ background: activeHighlightColor }} />
         </Button>
         {colorMenuOpen === 'highlight' ? (
-          <div className="article-color-popover" role="menu" aria-label={t.highlightColor}>
+          <div className="absolute right-0 top-9 z-[140] grid grid-cols-6 gap-1 rounded-lg border border-slate-200 bg-white p-2 shadow-xl" role="menu" aria-label={t.highlightColor}>
             {highlightColors.map((color) => (
               <Button
                 key={color}
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                className={color === activeHighlightColor ? 'article-color-swatch selected' : 'article-color-swatch'}
+                className={color === activeHighlightColor ? 'size-6 rounded-md outline outline-2 outline-offset-2 outline-[color:var(--theme)]' : 'size-6 rounded-md'}
                 style={{ background: color }}
                 disabled={toolbarDisabled}
                 aria-label={`${t.highlightColor} ${color}`}
@@ -184,7 +184,7 @@ export function ArticleBubbleMenu({
               type="button"
               variant="ghost"
               size="sm"
-              className="article-color-clear"
+              className="col-span-6"
               disabled={toolbarDisabled}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
@@ -197,7 +197,7 @@ export function ArticleBubbleMenu({
           </div>
         ) : null}
       </div>
-      <Button type="button" className="article-ai-button" disabled={toolbarDisabled} onClick={onOptimizeSelection}>
+      <Button type="button" disabled={toolbarDisabled} onClick={onOptimizeSelection}>
         <Sparkles size={14} />
       </Button>
     </BubbleMenu>

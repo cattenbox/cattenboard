@@ -36,7 +36,7 @@ const tools: Array<{ id: Tool; icon: ComponentType<{ size?: number }> }> = [
 
 export function Toolbar({ activeTool, t, onToolChange, onImageInsert, onArticleInsert }: ToolbarProps) {
   return (
-    <aside className="toolbar" aria-label={t.drawingTools}>
+    <aside className="fixed left-4 top-[104px] z-50 flex w-[50px] flex-col gap-1.5 rounded-lg border border-[color:var(--line)] bg-white/95 p-2 shadow-sm backdrop-blur-md max-[1050px]:top-[88px]" aria-label={t.drawingTools}>
       {tools.map((tool) => {
         const Icon = tool.icon;
         const label = t.tools[tool.id];
@@ -46,7 +46,7 @@ export function Toolbar({ activeTool, t, onToolChange, onImageInsert, onArticleI
             key={tool.id}
             variant="ghost"
             size="icon"
-            className={activeTool === tool.id ? 'tool-button active' : 'tool-button'}
+            className={activeTool === tool.id ? 'grid size-9 place-items-center rounded-lg p-0 text-slate-700 hover:bg-slate-100 active' : 'grid size-9 place-items-center rounded-lg p-0 text-slate-700 hover:bg-slate-100'}
             type="button"
             draggable={tool.id !== 'select' && tool.id !== 'hand'}
             title={label}
@@ -61,10 +61,10 @@ export function Toolbar({ activeTool, t, onToolChange, onImageInsert, onArticleI
           </Button>
         );
       })}
-      <Button className="tool-button" variant="ghost" size="icon" type="button" title={t.insertImage} aria-label={t.insertImage} onClick={onImageInsert}>
+      <Button className="grid size-9 place-items-center rounded-lg p-0 text-slate-700 hover:bg-slate-100" variant="ghost" size="icon" type="button" title={t.insertImage} aria-label={t.insertImage} onClick={onImageInsert}>
         <ImagePlus size={19} />
       </Button>
-      <Button className="tool-button" variant="ghost" size="icon" type="button" title={t.insertArticle} aria-label={t.insertArticle} onClick={onArticleInsert}>
+      <Button className="grid size-9 place-items-center rounded-lg p-0 text-slate-700 hover:bg-slate-100" variant="ghost" size="icon" type="button" title={t.insertArticle} aria-label={t.insertArticle} onClick={onArticleInsert}>
         <FileText size={19} />
       </Button>
     </aside>

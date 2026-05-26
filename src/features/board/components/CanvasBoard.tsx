@@ -681,7 +681,7 @@ export function CanvasBoard({
 
   return (
     <main
-      className={spacePressed ? 'canvas-shell panning' : 'canvas-shell'}
+      className={`absolute inset-0 bg-[#f7f8fa] [background:linear-gradient(90deg,rgba(31,35,40,0.055)_1px,transparent_1px),linear-gradient(rgba(31,35,40,0.055)_1px,transparent_1px),#f7f8fa] [background-size:40px_40px] ${spacePressed ? 'cursor-grab active:cursor-grabbing' : ''}`}
       onDragOver={(event) => {
         if (event.dataTransfer.types.includes('application/x-whiteboard-tool')) {
           event.preventDefault();
@@ -715,7 +715,7 @@ export function CanvasBoard({
       </Stage>
       {textEditor ? (
         <Textarea
-          className="canvas-text-editor"
+          className="fixed z-30 resize-none rounded-lg border-2 border-cyan-600 bg-white/95 px-3 py-2.5 text-slate-700 shadow-[0_14px_38px_rgba(15,23,42,0.18)] outline-none"
           value={textEditor.value}
           autoFocus
           style={{
