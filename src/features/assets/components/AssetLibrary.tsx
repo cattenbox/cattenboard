@@ -1,5 +1,5 @@
 import { SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
-import { ArrowLeft, ImagePlus, Plus, RefreshCw, Sparkles, Trash2, Upload, WandSparkles, X } from 'lucide-react';
+import { ImagePlus, PanelsTopLeft, Plus, RefreshCw, Sparkles, Trash2, Upload, WandSparkles, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { AuthPanel } from '@/components/AuthPanel';
 import { EmptyListState } from '@/components/EmptyListState';
@@ -13,14 +13,12 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
-  SidebarProvider,
 } from '@/components/ui/sidebar';
 import { Textarea } from '@/components/ui/textarea';
 import { LanguageToggle } from '@/components/LanguageToggle';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { showToast, type ToastKind } from '@/lib/notifications';
 import {
-  appShellClassName,
   assetCardBodyClassName,
   assetCardClassName,
   assetGridClassName,
@@ -33,6 +31,8 @@ import {
   cardTitleClassName,
   emptyGridClassName,
   eyebrowClassName,
+  getRailButtonClassName,
+  getRailNavClassName,
   gridPageClassName,
   headerActionsClassName,
   mainClassName,
@@ -43,8 +43,6 @@ import {
   modalTitleClassName,
   pageTitleClassName,
   railBrandClassName,
-  railButtonClassName,
-  railNavClassName,
   sectionActionsClassName,
   sectionFillClassName,
   sectionHeaderClassName,
@@ -55,6 +53,7 @@ import {
   subpageContentClassName,
   subpageHeaderClassName,
 } from '@/features/home/components/homeStyles';
+import { ResizableSidebarProvider } from '@/features/home/components/ResizableSidebar';
 import type { Messages } from '@/i18n';
 import type { AssetItem, Language } from '@/types';
 
@@ -398,7 +397,7 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
                     <span>{asset.kind === 'image' ? t.imageAsset : t.videoAsset}</span>
                     <span>{new Date(asset.updatedAt).toLocaleString()}</span>
                   </p>
-                  {asset.prompt ? <p className="text-xs text-slate-500">{asset.prompt}</p> : null}
+                  {asset.prompt ? <p className={cardMetaClassName}>{asset.prompt}</p> : null}
                 </div>
               </Button>
               <Button
@@ -569,43 +568,55 @@ export function AssetLibrary({ authEnabled, apiEndpoint, language, t, onBack, on
         <AuthPanel t={t} />
       </SignedOut>
       <SignedIn>
-        <SidebarProvider className={appShellClassName}>
-          <Sidebar className={sidebarClassName} collapsible="none" aria-label={t.assetLibrary}>
-            <SidebarContent className={sidebarContentClassName}>
-              <div className={railBrandClassName} aria-hidden="true">
-                <div className={brandMarkClassName} />
-              </div>
-              <SidebarMenu className={`${railNavClassName} mt-4`} aria-label={t.assetLibrary}>
-                <SidebarMenuItem>
-                  <SidebarMenuButton type="button" className={railButtonClassName} title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
-                    <ArrowLeft size={16} />
-                    <span>{t.backToBoards}</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              </SidebarMenu>
-            </SidebarContent>
-          </Sidebar>
+        <ResizableSidebarProvider
+          collapseLabel={t.collapseSidebar}
+          expandLabel={t.expandSidebar}
+          resizeLabel={t.resizeSidebar}
+        >
+          {({ labelsVisible, resizeHandle, toggleButton }) => (
+            <>
+              <Sidebar className={sidebarClassName} collapsible="none" aria-label={t.assetLibrary}>
+                <SidebarContent className={sidebarContentClassName}>
+                  <div className={railBrandClassName} aria-hidden="true">
+                    <div className={brandMarkClassName} />
+                  </div>
+                  <SidebarMenu className={`${getRailNavClassName(labelsVisible)} mt-4`} aria-label={t.assetLibrary}>
+                    <SidebarMenuItem>
+                      {toggleButton}
+                    </SidebarMenuItem>
+                    <SidebarMenuItem>
+                      <SidebarMenuButton type="button" className={getRailButtonClassName(labelsVisible)} title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
+                        <PanelsTopLeft size={16} />
+                        <span>{t.backToBoards}</span>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  </SidebarMenu>
+                </SidebarContent>
+                {resizeHandle}
+              </Sidebar>
 
-          <div className={mainClassName}>
-            <header className={subpageHeaderClassName}>
-              <div className={brandClassName}>
-                <div>
-                  <span className={eyebrowClassName}>{t.assets}</span>
-                  <h1 className={pageTitleClassName}>{t.assetLibrary}</h1>
-                  <p className={statusTextClassName}>{t.assetLibrarySubtitle}</p>
+              <div className={mainClassName}>
+                <header className={subpageHeaderClassName}>
+                  <div className={brandClassName}>
+                    <div>
+                      <span className={eyebrowClassName}>{t.assets}</span>
+                      <h1 className={pageTitleClassName}>{t.assetLibrary}</h1>
+                      <p className={statusTextClassName}>{t.assetLibrarySubtitle}</p>
+                    </div>
+                  </div>
+                  <div className={headerActionsClassName}>
+                    <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
+                    <ThemeToggle t={t} />
+                    <UserButton />
+                  </div>
+                </header>
+                <div className={subpageContentClassName}>
+                  <AssetLibraryContent apiEndpoint={apiEndpoint} t={t} />
                 </div>
               </div>
-              <div className={headerActionsClassName}>
-                <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
-                <ThemeToggle t={t} />
-                <UserButton />
-              </div>
-            </header>
-            <div className={subpageContentClassName}>
-              <AssetLibraryContent apiEndpoint={apiEndpoint} t={t} />
-            </div>
-          </div>
-        </SidebarProvider>
+            </>
+          )}
+        </ResizableSidebarProvider>
       </SignedIn>
     </main>
   );

@@ -1,6 +1,6 @@
 import { SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Bot, Save, Sparkles } from 'lucide-react';
+import { Bot, PanelsTopLeft, Save, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AuthPanel } from '@/components/AuthPanel';
 import { Button } from '@/components/ui/button';
@@ -11,31 +11,30 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
-  SidebarProvider,
 } from '@/components/ui/sidebar';
 import { Textarea } from '@/components/ui/textarea';
 import { LanguageToggle } from '@/components/LanguageToggle';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import {
-  appShellClassName,
   authActionsClassName,
   authConfigPanelClassName,
   brandClassName,
   brandMarkClassName,
   eyebrowClassName,
+  getRailButtonClassName,
+  getRailNavClassName,
   gridPageClassName,
   headerActionsClassName,
   mainClassName,
   pageTitleClassName,
   railBrandClassName,
-  railButtonClassName,
-  railNavClassName,
   sidebarClassName,
   sidebarContentClassName,
   statusTextClassName,
   subpageContentClassName,
   subpageHeaderClassName,
 } from '@/features/home/components/homeStyles';
+import { ResizableSidebarProvider } from '@/features/home/components/ResizableSidebar';
 import type { Messages } from '@/i18n';
 import type { ToastKind } from '@/lib/notifications';
 import type { AgentDocument, Language } from '@/types';
@@ -430,43 +429,55 @@ export function AgentLibrary(props: AgentLibraryProps) {
         <AuthPanel t={t} />
       </SignedOut>
       <SignedIn>
-        <SidebarProvider className={appShellClassName}>
-          <Sidebar className={sidebarClassName} collapsible="none" aria-label={t.agentLibrary}>
-            <SidebarContent className={sidebarContentClassName}>
-              <div className={railBrandClassName} aria-hidden="true">
-                <div className={brandMarkClassName} />
-              </div>
-              <SidebarMenu className={`${railNavClassName} mt-4`} aria-label={t.agentLibrary}>
-                <SidebarMenuItem>
-                  <SidebarMenuButton type="button" className={railButtonClassName} title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
-                    <ArrowLeft size={16} />
-                    <span>{t.backToBoards}</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              </SidebarMenu>
-            </SidebarContent>
-          </Sidebar>
+        <ResizableSidebarProvider
+          collapseLabel={t.collapseSidebar}
+          expandLabel={t.expandSidebar}
+          resizeLabel={t.resizeSidebar}
+        >
+          {({ labelsVisible, resizeHandle, toggleButton }) => (
+            <>
+              <Sidebar className={sidebarClassName} collapsible="none" aria-label={t.agentLibrary}>
+                <SidebarContent className={sidebarContentClassName}>
+                  <div className={railBrandClassName} aria-hidden="true">
+                    <div className={brandMarkClassName} />
+                  </div>
+                  <SidebarMenu className={`${getRailNavClassName(labelsVisible)} mt-4`} aria-label={t.agentLibrary}>
+                    <SidebarMenuItem>
+                      {toggleButton}
+                    </SidebarMenuItem>
+                    <SidebarMenuItem>
+                      <SidebarMenuButton type="button" className={getRailButtonClassName(labelsVisible)} title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
+                        <PanelsTopLeft size={16} />
+                        <span>{t.backToBoards}</span>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  </SidebarMenu>
+                </SidebarContent>
+                {resizeHandle}
+              </Sidebar>
 
-          <div className={mainClassName}>
-            <header className={subpageHeaderClassName}>
-              <div className={brandClassName}>
-                <div>
-                  <span className={eyebrowClassName}>{t.agents}</span>
-                  <h1 className={pageTitleClassName}>{t.agentLibrary}</h1>
-                  <p className={statusTextClassName}>{t.agentLibrarySubtitle}</p>
+              <div className={mainClassName}>
+                <header className={subpageHeaderClassName}>
+                  <div className={brandClassName}>
+                    <div>
+                      <span className={eyebrowClassName}>{t.agents}</span>
+                      <h1 className={pageTitleClassName}>{t.agentLibrary}</h1>
+                      <p className={statusTextClassName}>{t.agentLibrarySubtitle}</p>
+                    </div>
+                  </div>
+                  <div className={headerActionsClassName}>
+                    <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
+                    <ThemeToggle t={t} />
+                    <UserButton />
+                  </div>
+                </header>
+                <div className={subpageContentClassName}>
+                  <AgentEditor {...props} />
                 </div>
               </div>
-              <div className={headerActionsClassName}>
-                <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
-                <ThemeToggle t={t} />
-                <UserButton />
-              </div>
-            </header>
-            <div className={subpageContentClassName}>
-              <AgentEditor {...props} />
-            </div>
-          </div>
-        </SidebarProvider>
+            </>
+          )}
+        </ResizableSidebarProvider>
       </SignedIn>
     </main>
   );

@@ -13,7 +13,7 @@ export const statusTextClassName = 'm-0 text-sm text-slate-500';
 export const appShellClassName = 'flex min-h-screen w-full [min-height:100dvh] max-[1050px]:flex-col';
 
 export const sidebarClassName =
-  'sticky top-0 z-50 flex w-16 shrink-0 basis-16 self-stretch flex-col items-center gap-2 rounded-none border-0 border-r border-[color:var(--line)] bg-white/95 px-2.5 py-3 text-sidebar-foreground shadow-none backdrop-blur [min-height:100dvh] max-[1050px]:h-auto max-[1050px]:min-h-0 max-[1050px]:w-full max-[1050px]:basis-auto max-[1050px]:flex-row max-[1050px]:border-r-0 max-[1050px]:border-b max-[1050px]:px-3 max-[1050px]:py-2';
+  'relative sticky top-0 z-50 flex w-[var(--sidebar-width,64px)] shrink-0 basis-[var(--sidebar-width,64px)] self-stretch flex-col items-center gap-2 rounded-none border-0 border-r border-[color:var(--line)] bg-white/95 px-2.5 py-3 text-sidebar-foreground shadow-none backdrop-blur [min-height:100dvh] max-[1050px]:h-auto max-[1050px]:min-h-0 max-[1050px]:w-full max-[1050px]:basis-auto max-[1050px]:flex-row max-[1050px]:border-r-0 max-[1050px]:border-b max-[1050px]:px-3 max-[1050px]:py-2';
 
 export const sidebarContentClassName = 'w-full items-center p-0';
 
@@ -21,9 +21,26 @@ export const railBrandClassName = 'grid size-10 place-items-center';
 
 export const railNavClassName = 'grid w-full place-items-center gap-4 max-[1050px]:flex max-[1050px]:w-auto';
 
+export const railNavExpandedClassName = 'grid w-full gap-3 max-[1050px]:flex max-[1050px]:w-auto';
+
 export const railSpacerClassName = 'flex-1';
 
 export const railButtonClassName = 'grid size-10 place-items-center rounded-lg p-0 [&>span]:sr-only';
+
+export const railButtonExpandedClassName =
+  'h-10 min-w-0 justify-start rounded-lg px-2 [&>span]:min-w-0 [&>span]:truncate max-[1050px]:grid max-[1050px]:size-10 max-[1050px]:place-items-center max-[1050px]:p-0 max-[1050px]:[&>span]:sr-only';
+
+export const sidebarResizeHandleClassName =
+  'absolute -right-1 top-0 hidden h-full w-2 cursor-col-resize touch-none rounded-none bg-transparent p-0 outline-none after:absolute after:inset-y-3 after:left-1/2 after:w-px after:-translate-x-1/2 after:rounded-full after:bg-transparent hover:after:bg-[rgba(var(--theme-rgb),0.40)] focus-visible:after:bg-[color:var(--theme)] active:after:bg-[color:var(--theme)] min-[1051px]:block';
+
+export function getRailNavClassName(labelsVisible: boolean) {
+  return labelsVisible ? railNavExpandedClassName : railNavClassName;
+}
+
+export function getRailButtonClassName(labelsVisible: boolean, isActive = false) {
+  const className = labelsVisible ? railButtonExpandedClassName : railButtonClassName;
+  return isActive ? `${className} active` : className;
+}
 
 export const brandMarkClassName =
   'h-[30px] w-[30px] overflow-hidden rounded-lg border border-[color:var(--line)] bg-white bg-[url(/assets/cattenbox-icon.png)] bg-cover bg-center shadow-sm';
@@ -71,27 +88,27 @@ export const cardShellClassName =
 
 export const quickActionCardClassName = `${cardShellClassName} grid gap-4 overflow-hidden p-4`;
 
-export const quickActionCopyClassName = 'grid gap-2';
+export const quickActionCopyClassName = 'grid gap-2 text-left';
 
-export const cardTitleClassName = 'm-0 text-base font-bold text-slate-950';
+export const cardTitleClassName = 'm-0 text-[15px] font-semibold leading-5 text-slate-800';
 
-export const cardDescriptionClassName = 'm-0 text-sm text-slate-500';
+export const cardDescriptionClassName = 'm-0 text-[13px] font-normal leading-5 text-slate-600';
 
-export const listGridClassName = 'grid gap-3 flex-1';
+export const listGridClassName = 'grid flex-1 auto-rows-max content-start gap-3';
 
 export const cardsGridClassName = `${listGridClassName} grid-cols-[repeat(auto-fill,minmax(260px,1fr))] items-start`;
 
 export const emptyGridClassName = 'min-h-[360px] grid-cols-1 place-items-center content-center';
 
-export const cardClassName = `${cardShellClassName} flex items-center justify-between gap-4 p-3`;
+export const cardClassName = `${cardShellClassName} flex items-center justify-between gap-4 p-3 text-left`;
 
 export const cardAsTileClassName = `${cardClassName} min-h-[238px] flex-col items-center`;
 
-export const cardContentClassName = 'grid min-w-0 gap-1';
+export const cardContentClassName = 'grid w-full min-w-0 flex-1 gap-1 text-left';
 
-export const cardStrongClassName = 'truncate text-sm font-bold text-slate-950';
+export const cardStrongClassName = 'truncate text-[15px] font-semibold leading-5 text-slate-800';
 
-export const cardMetaClassName = 'm-0 text-sm text-slate-500';
+export const cardMetaClassName = 'm-0 text-[13px] font-normal leading-5 text-slate-600';
 
 export const cardActionsClassName = 'flex w-full max-w-[360px] items-center justify-between gap-2';
 
@@ -114,7 +131,7 @@ export const assetCardClassName = `${cardShellClassName} relative grid min-w-0 o
 
 export const assetPreviewClassName = 'grid min-h-[164px] w-full place-items-center overflow-hidden bg-slate-100';
 
-export const assetCardBodyClassName = 'grid gap-2 p-3';
+export const assetCardBodyClassName = 'grid gap-2 p-3 text-left';
 
 export const modalBackdropClassName = 'fixed inset-0 z-[110] grid place-items-center bg-slate-950/35 p-5 backdrop-blur-sm';
 

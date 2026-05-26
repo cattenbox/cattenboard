@@ -6,7 +6,7 @@ import {
   UserButton,
   useUser,
 } from '@clerk/clerk-react';
-import { Bot, FileText, Images, LayoutGrid, Sparkles } from 'lucide-react';
+import { Bot, FileText, Images, PanelsTopLeft, Sparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
@@ -16,7 +16,6 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
-  SidebarProvider,
 } from '@/components/ui/sidebar';
 import { ArticleList } from '@/features/articles/components/ArticleList';
 import { AuthPanel } from '@/components/AuthPanel';
@@ -33,7 +32,6 @@ import { AgentList } from './AgentList';
 import { HomeGenerationBox } from './HomeGenerationBox';
 import { HomeLoadingShell } from './HomeSkeletons';
 import {
-  appShellClassName,
   authActionsClassName,
   authConfigPanelClassName,
   brandClassName,
@@ -44,14 +42,15 @@ import {
   headerActionsClassName,
   homeHeaderClassName,
   mainClassName,
+  getRailButtonClassName,
+  getRailNavClassName,
   railBrandClassName,
-  railButtonClassName,
-  railNavClassName,
   railSpacerClassName,
   sidebarClassName,
   sidebarContentClassName,
   statusTextClassName,
 } from './homeStyles';
+import { ResizableSidebarProvider } from './ResizableSidebar';
 import { SavedBoardList } from './SavedBoardList';
 import { ViewModeToggle } from './ViewModeToggle';
 import {
@@ -140,7 +139,13 @@ export function BoardHome({
             onScopeChange={setScope}
           >
             {(activeScope) => (
-              <SidebarProvider className={appShellClassName}>
+              <ResizableSidebarProvider
+                collapseLabel={t.collapseSidebar}
+                expandLabel={t.expandSidebar}
+                resizeLabel={t.resizeSidebar}
+              >
+                {({ labelsVisible, resizeHandle, toggleButton }) => (
+                  <>
                 <Sidebar
                   className={sidebarClassName}
                   collapsible="none"
@@ -151,16 +156,17 @@ export function BoardHome({
                       <div className={brandMarkClassName} />
                     </div>
                     <SidebarMenu
-                      className={`${railNavClassName} mt-4`}
+                      className={`${getRailNavClassName(labelsVisible)} mt-4`}
                       aria-label={t.boardLibrary}
                     >
+                      <SidebarMenuItem>
+                        {toggleButton}
+                      </SidebarMenuItem>
                       <SidebarMenuItem>
                         <SidebarMenuButton
                           type="button"
                           isActive={activeSection === 'generate'}
-                          className={
-                            activeSection === 'generate' ? `${railButtonClassName} active` : railButtonClassName
-                          }
+                          className={getRailButtonClassName(labelsVisible, activeSection === 'generate')}
                           title={t.homeComposerNav}
                           aria-label={t.homeComposerNav}
                           onClick={() => selectSection('generate')}
@@ -173,12 +179,12 @@ export function BoardHome({
                         <SidebarMenuButton
                           type="button"
                           isActive={activeSection === 'boards'}
-                          className={activeSection === 'boards' ? `${railButtonClassName} active` : railButtonClassName}
+                          className={getRailButtonClassName(labelsVisible, activeSection === 'boards')}
                           title={t.boards}
                           aria-label={t.boards}
                           onClick={() => selectSection('boards')}
                         >
-                          <LayoutGrid size={16} />
+                          <PanelsTopLeft size={16} />
                           <span>{t.boards}</span>
                         </SidebarMenuButton>
                       </SidebarMenuItem>
@@ -186,9 +192,7 @@ export function BoardHome({
                         <SidebarMenuButton
                           type="button"
                           isActive={activeSection === 'articles'}
-                          className={
-                            activeSection === 'articles' ? `${railButtonClassName} active` : railButtonClassName
-                          }
+                          className={getRailButtonClassName(labelsVisible, activeSection === 'articles')}
                           title={t.articles}
                           aria-label={t.articles}
                           onClick={() => selectSection('articles')}
@@ -201,7 +205,7 @@ export function BoardHome({
                         <SidebarMenuButton
                           type="button"
                           isActive={activeSection === 'agents'}
-                          className={activeSection === 'agents' ? `${railButtonClassName} active` : railButtonClassName}
+                          className={getRailButtonClassName(labelsVisible, activeSection === 'agents')}
                           title={t.agents}
                           aria-label={t.agents}
                           onClick={() => selectSection('agents')}
@@ -218,7 +222,7 @@ export function BoardHome({
                       <SidebarMenuItem>
                         <SidebarMenuButton
                           type="button"
-                          className={railButtonClassName}
+                          className={getRailButtonClassName(labelsVisible)}
                           title={t.assetLibrary}
                           aria-label={t.assetLibrary}
                           onClick={onOpenAssets}
@@ -229,6 +233,7 @@ export function BoardHome({
                       </SidebarMenuItem>
                     </SidebarMenu>
                   </SidebarFooter>
+                  {resizeHandle}
                 </Sidebar>
 
                 <div className={mainClassName}>
@@ -314,7 +319,9 @@ export function BoardHome({
                     )}
                   </div>
                 </div>
-              </SidebarProvider>
+                  </>
+                )}
+              </ResizableSidebarProvider>
             )}
           </OrganizationWorkspaceGate>
         </SignedIn>
