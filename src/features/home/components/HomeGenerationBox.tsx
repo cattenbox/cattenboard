@@ -2,6 +2,7 @@ import { useAuth } from '@clerk/clerk-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, FileText, FolderOpen, LayoutGrid, Send, Sparkles } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { EmptyListState } from '@/components/EmptyListState';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { AgentSelect } from '@/features/agents/components/AgentSelect';
@@ -33,6 +34,8 @@ export function HomeGenerationBox({
   const [generating, setGenerating] = useState(false);
   const [results, setResults] = useState<GenerationResult[]>([]);
   const endpoint = apiEndpoint?.replace(/\/$/, '');
+  const showResultsEmptyState = !generating && results.length === 0;
+  const resultsListClassName = ['board-list article-list cards generated-results-list', showResultsEmptyState ? 'is-empty' : ''].filter(Boolean).join(' ');
   const agentsQuery = useQuery({
     queryKey: ['agents', endpoint, scope.workspaceId, scope.projectId],
     enabled: Boolean(endpoint),
@@ -298,9 +301,9 @@ export function HomeGenerationBox({
         <div className="board-home-section-header">
           <h2>{t.generatedResults}</h2>
         </div>
-        <div className="board-list article-list cards generated-results-list">
+        <div className={resultsListClassName}>
           {generating ? <BoardCardSkeleton viewMode="cards" /> : null}
-          {!generating && results.length === 0 ? <div className="empty-state">{t.noGeneratedResults}</div> : null}
+          {showResultsEmptyState ? <EmptyListState message={t.noGeneratedResults} /> : null}
           {results.map((result) =>
             result.kind === 'board' ? (
               <article

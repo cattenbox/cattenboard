@@ -1,4 +1,4 @@
-import { ClerkLoaded, ClerkLoading, SignedIn, SignedOut, UserButton } from '@clerk/clerk-react';
+import { ClerkLoaded, ClerkLoading, SignedIn, SignedOut, UserButton, useUser } from '@clerk/clerk-react';
 import { Bot, FileText, Images, LayoutGrid, Sparkles } from 'lucide-react';
 import { useState } from 'react';
 import {
@@ -37,11 +37,14 @@ export function BoardHome({
   onOpenArticle,
   onOpenBoard,
 }: BoardHomeProps) {
+  const { user } = useUser();
   const [boardViewMode, setBoardViewMode] = useState<HomeViewMode>('cards');
   const [articleViewMode, setArticleViewMode] = useState<HomeViewMode>('cards');
   const [agentViewMode, setAgentViewMode] = useState<HomeViewMode>('cards');
   const [activeSection, setActiveSection] = useState<HomeSection>('generate');
   const [scope, setScope] = useState<Scope>({ workspaceId: 'default', projectId: 'default' });
+  const username = user?.username?.trim();
+  const greeting = username ? `${t.homeGreeting}${language === 'zh' ? '，' : ', '}${username}` : t.homeGreeting;
 
   if (!authEnabled) {
     return (
@@ -122,7 +125,7 @@ export function BoardHome({
                   <header className="board-home-header">
                     <div className="brand">
                       <div>
-                        <span className="home-eyebrow">{t.homeGreeting}</span>
+                        <span className="home-eyebrow">{greeting}</span>
                         <WorkspaceSwitcher scope={activeScope} t={t} onScopeChange={setScope} />
                       </div>
                     </div>

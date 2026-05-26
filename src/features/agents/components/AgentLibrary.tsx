@@ -4,6 +4,14 @@ import { ArrowLeft, Bot, Save, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AuthPanel } from '@/components/AuthPanel';
 import { Button } from '@/components/ui/button';
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarProvider,
+} from '@/components/ui/sidebar';
 import { Textarea } from '@/components/ui/textarea';
 import { LanguageToggle } from '@/components/LanguageToggle';
 import { ThemeToggle } from '@/components/ThemeToggle';
@@ -376,7 +384,7 @@ export function AgentLibrary(props: AgentLibraryProps) {
 
   if (!authEnabled) {
     return (
-      <main className="board-home agent-library-page">
+      <main className="board-home board-home-dashboard agent-library-page">
         <div className="auth-home-actions">
           <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
           <ThemeToggle t={t} />
@@ -389,36 +397,58 @@ export function AgentLibrary(props: AgentLibraryProps) {
   }
 
   return (
-    <main className="board-home agent-library-page">
+    <main className="board-home board-home-dashboard agent-library-page">
       <SignedOut>
         <div className="auth-home-actions">
           <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
+          <ThemeToggle t={t} />
         </div>
         <AuthPanel t={t} />
       </SignedOut>
       <SignedIn>
-        <header className="board-home-header">
-          <div className="board-home-left">
-            <Button type="button" variant="ghost" className="nav-button" title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
-              <ArrowLeft size={16} />
-              <span>{t.backToBoards}</span>
-            </Button>
-            <div className="brand">
-              <div className="mark" />
-              <div>
-                <h1 className="board-home-title">{t.agentLibrary}</h1>
-                <p>{t.agentLibrarySubtitle}</p>
+        <SidebarProvider className="home-app-shell subpage-app-shell agent-app-shell">
+          <Sidebar className="home-sidebar agent-sidebar" collapsible="none" aria-label={t.agentLibrary}>
+            <SidebarContent>
+              <div className="home-rail-brand" aria-hidden="true">
+                <div className="mark" />
               </div>
+              <SidebarMenu className="home-rail-nav" aria-label={t.agentLibrary}>
+                <SidebarMenuItem>
+                  <SidebarMenuButton type="button" title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
+                    <ArrowLeft size={16} />
+                    <span>{t.backToBoards}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton type="button" isActive className="active" title={t.agentLibrary} aria-label={t.agentLibrary}>
+                    <Bot size={16} />
+                    <span>{t.agentLibrary}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              </SidebarMenu>
+            </SidebarContent>
+          </Sidebar>
+
+          <div className="home-main subpage-main agent-main">
+            <header className="board-home-header subpage-main-header agent-main-header">
+              <div className="brand">
+                <div>
+                  <span className="home-eyebrow">{t.agents}</span>
+                  <h1 className="board-home-title">{t.agentLibrary}</h1>
+                  <p>{t.agentLibrarySubtitle}</p>
+                </div>
+              </div>
+              <div className="board-home-actions">
+                <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
+                <ThemeToggle t={t} />
+                <UserButton />
+              </div>
+            </header>
+            <div className="home-content subpage-content agent-editor-page">
+              <AgentEditor {...props} />
             </div>
           </div>
-          <div className="board-home-actions">
-            <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
-            <ThemeToggle t={t} />
-            <UserButton />
-          </div>
-        </header>
-
-        <AgentEditor {...props} />
+        </SidebarProvider>
       </SignedIn>
     </main>
   );

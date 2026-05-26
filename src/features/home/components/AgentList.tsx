@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bot, FilePlus2, FolderOpen, RefreshCw, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
+import { EmptyListState } from '@/components/EmptyListState';
 import { Button } from '@/components/ui/button';
 import type { AgentSummary } from '@/types';
 import { createAgentId, getWorkspaceToken } from '../homeUtils';
@@ -80,6 +81,8 @@ export function AgentList({
   });
 
   const isBusy = loading || deleteAgentMutation.isPending;
+  const showEmptyState = agents.length === 0 && !loading && !agentsQuery.isError;
+  const listClassName = [viewMode === 'cards' ? 'article-list cards agent-list' : 'article-list agent-list', showEmptyState ? 'is-empty' : ''].filter(Boolean).join(' ');
 
   return (
     <section className="board-home-section agent-list-section">
@@ -98,10 +101,10 @@ export function AgentList({
         </div>
       </div>
       {status ? <p className="board-home-status">{status}</p> : null}
-      <div className={viewMode === 'cards' ? 'article-list cards agent-list' : 'article-list agent-list'}>
+      <div className={listClassName}>
         {agentsQuery.isError ? <div className="empty-state">{t.agentsLoadFailed}</div> : null}
         {agentsQuery.isPending ? <AgentCardSkeleton viewMode={viewMode} /> : null}
-        {agents.length === 0 && !loading && !agentsQuery.isError ? <div className="empty-state">{t.noAgents}</div> : null}
+        {showEmptyState ? <EmptyListState message={t.noAgents} /> : null}
         {agents.map((agent) => (
           <article
             key={agent.agentId}

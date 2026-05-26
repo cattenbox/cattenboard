@@ -1,7 +1,8 @@
 import { OrganizationSwitcher, useAuth, useOrganizationList } from '@clerk/clerk-react';
 import type { ReactNode } from 'react';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import type { BoardHomeProps, Scope } from '../types';
+import { HomeLoadingShell } from './HomeSkeletons';
 
 export function OrganizationWorkspaceGate({
   children,
@@ -17,11 +18,31 @@ export function OrganizationWorkspaceGate({
   const { isLoaded, setActive, userMemberships } = useOrganizationList({ userMemberships: true });
   const memberships = userMemberships.data ?? [];
   const firstWorkspaceId = memberships[0]?.organization.id;
+  const [pendingWorkspaceId, setPendingWorkspaceId] = useState<string | null>(null);
+  const [activationFailed, setActivationFailed] = useState(false);
 
   useEffect(() => {
-    if (!auth.isSignedIn || !isLoaded || auth.orgId || !firstWorkspaceId || !setActive) return;
-    void setActive({ organization: firstWorkspaceId });
-  }, [auth.isSignedIn, auth.orgId, firstWorkspaceId, isLoaded, setActive]);
+    if (!auth.orgId) return;
+    setPendingWorkspaceId(null);
+    setActivationFailed(false);
+  }, [auth.orgId]);
+
+  useEffect(() => {
+    if (!auth.isSignedIn || !isLoaded || auth.orgId || !firstWorkspaceId || !setActive || pendingWorkspaceId === firstWorkspaceId) return;
+
+    let cancelled = false;
+    setPendingWorkspaceId(firstWorkspaceId);
+    setActivationFailed(false);
+    void setActive({ organization: firstWorkspaceId }).catch(() => {
+      if (cancelled) return;
+      setPendingWorkspaceId(null);
+      setActivationFailed(true);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [auth.isSignedIn, auth.orgId, firstWorkspaceId, isLoaded, pendingWorkspaceId, setActive]);
 
   useEffect(() => {
     if (auth.isSignedIn && auth.orgId && scope.workspaceId !== auth.orgId) {
@@ -29,12 +50,10 @@ export function OrganizationWorkspaceGate({
     }
   }, [auth.isSignedIn, auth.orgId, onScopeChange, scope.workspaceId]);
 
-  if (!auth.isLoaded || !isLoaded || userMemberships.isLoading) {
-    return (
-      <section className="auth-config-panel">
-        <p className="board-home-status">{t.loading}</p>
-      </section>
-    );
+  const isResolvingWorkspace = auth.isSignedIn && !auth.orgId && Boolean(firstWorkspaceId) && !activationFailed;
+
+  if (!auth.isLoaded || !isLoaded || userMemberships.isLoading || isResolvingWorkspace || pendingWorkspaceId) {
+    return <HomeLoadingShell t={t} />;
   }
 
   if (!auth.orgId) {

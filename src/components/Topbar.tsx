@@ -126,7 +126,7 @@ export function Topbar({
             <FileText size={16} />
           </Button>
           {saveStatus ? <span className="save-status">{saveStatus}</span> : null}
-          <Button type="button" variant="ghost" size="icon" className="icon-button action-icon primary-icon" title={t.share} aria-label={t.share}>
+          <Button type="button" variant="ghost" size="icon" className="icon-button action-icon share-icon" title={t.share} aria-label={t.share}>
             <Share2 size={16} />
           </Button>
         </div>

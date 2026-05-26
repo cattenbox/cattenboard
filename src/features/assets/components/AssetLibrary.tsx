@@ -1,10 +1,19 @@
 import { SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
-import { ArrowLeft, ImagePlus, Plus, RefreshCw, Sparkles, Trash2, Upload, WandSparkles, X } from 'lucide-react';
+import { ArrowLeft, ImagePlus, Images, Plus, RefreshCw, Sparkles, Trash2, Upload, WandSparkles, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { AuthPanel } from '@/components/AuthPanel';
+import { EmptyListState } from '@/components/EmptyListState';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarProvider,
+} from '@/components/ui/sidebar';
 import { Textarea } from '@/components/ui/textarea';
 import { LanguageToggle } from '@/components/LanguageToggle';
 import { ThemeToggle } from '@/components/ThemeToggle';
@@ -277,6 +286,7 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
   }, [isAddOpen, previewAsset]);
 
   const showAssetSkeletons = assetsLoading && assets.length === 0;
+  const showEmptyState = assets.length === 0 && !loading && !showAssetSkeletons;
 
   return (
     <>
@@ -308,9 +318,9 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
 
         {status ? <p className="board-home-status">{status}</p> : null}
 
-        <div className="asset-grid">
+        <div className={showEmptyState ? 'asset-grid is-empty' : 'asset-grid'}>
           {showAssetSkeletons ? <AssetCardSkeleton /> : null}
-          {assets.length === 0 && !loading && !showAssetSkeletons ? <div className="empty-state">{t.noAssets}</div> : null}
+          {showEmptyState ? <EmptyListState message={t.noAssets} /> : null}
           {!showAssetSkeletons ? assets.map((asset) => (
             <article key={asset.assetId} className="asset-card">
               <Button
@@ -484,41 +494,74 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
 }
 
 export function AssetLibrary({ authEnabled, apiEndpoint, language, t, onBack, onLanguageChange }: AssetLibraryProps) {
-  return (
-    <main className="board-home">
-      <header className="board-home-header">
-        <div className="board-home-left">
-          <Button type="button" variant="ghost" className="nav-button" title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
-            <ArrowLeft size={16} />
-            <span>{t.backToBoards}</span>
-          </Button>
-          <div className="brand">
-            <div className="mark" />
-            <div>
-              <h1 className="board-home-title">{t.assetLibrary}</h1>
-              <p>{t.assetLibrarySubtitle}</p>
-            </div>
-          </div>
-        </div>
-        <div className="board-home-actions">
+  if (!authEnabled) {
+    return (
+      <main className="board-home board-home-dashboard asset-library-page">
+        <div className="auth-home-actions">
           <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
           <ThemeToggle t={t} />
-          {authEnabled ? <UserButton /> : null}
         </div>
-      </header>
+        <section className="auth-config-panel">
+          <p className="board-home-status">{t.authSetupRequired}</p>
+        </section>
+      </main>
+    );
+  }
 
-      {!authEnabled ? <section className="board-home-section"><p className="board-home-status">{t.authSetupRequired}</p></section> : null}
+  return (
+    <main className="board-home board-home-dashboard asset-library-page">
+      <SignedOut>
+        <div className="auth-home-actions">
+          <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
+          <ThemeToggle t={t} />
+        </div>
+        <AuthPanel t={t} />
+      </SignedOut>
+      <SignedIn>
+        <SidebarProvider className="home-app-shell subpage-app-shell asset-app-shell">
+          <Sidebar className="home-sidebar asset-sidebar" collapsible="none" aria-label={t.assetLibrary}>
+            <SidebarContent>
+              <div className="home-rail-brand" aria-hidden="true">
+                <div className="mark" />
+              </div>
+              <SidebarMenu className="home-rail-nav" aria-label={t.assetLibrary}>
+                <SidebarMenuItem>
+                  <SidebarMenuButton type="button" title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
+                    <ArrowLeft size={16} />
+                    <span>{t.backToBoards}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton type="button" isActive className="active" title={t.assetLibrary} aria-label={t.assetLibrary}>
+                    <Images size={16} />
+                    <span>{t.assetLibrary}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              </SidebarMenu>
+            </SidebarContent>
+          </Sidebar>
 
-      {authEnabled ? (
-        <>
-          <SignedOut>
-            <AuthPanel t={t} />
-          </SignedOut>
-          <SignedIn>
-            <AssetLibraryContent apiEndpoint={apiEndpoint} t={t} />
-          </SignedIn>
-        </>
-      ) : null}
+          <div className="home-main subpage-main asset-main">
+            <header className="board-home-header subpage-main-header asset-main-header">
+              <div className="brand">
+                <div>
+                  <span className="home-eyebrow">{t.assets}</span>
+                  <h1 className="board-home-title">{t.assetLibrary}</h1>
+                  <p>{t.assetLibrarySubtitle}</p>
+                </div>
+              </div>
+              <div className="board-home-actions">
+                <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
+                <ThemeToggle t={t} />
+                <UserButton />
+              </div>
+            </header>
+            <div className="home-content subpage-content asset-home-content">
+              <AssetLibraryContent apiEndpoint={apiEndpoint} t={t} />
+            </div>
+          </div>
+        </SidebarProvider>
+      </SignedIn>
     </main>
   );
 }

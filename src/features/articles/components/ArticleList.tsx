@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FilePlus2, FolderOpen, RefreshCw, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
+import { EmptyListState } from '@/components/EmptyListState';
 import { Button } from '@/components/ui/button';
 import type { HomeViewMode } from '@/features/home/types';
 import type { ArticleSummary } from '@/types';
@@ -82,6 +83,8 @@ export function ArticleList({
 
   const showSkeleton = articlesQuery.isPending;
   const isBusy = loading || deleteArticleMutation.isPending;
+  const showEmptyState = articles.length === 0 && !loading && !articlesQuery.isError;
+  const listClassName = [viewMode === 'cards' ? 'article-list cards' : 'article-list', showEmptyState ? 'is-empty' : ''].filter(Boolean).join(' ');
 
   return (
     <section className="board-home-section article-list-section">
@@ -100,10 +103,10 @@ export function ArticleList({
         </div>
       </div>
       {status ? <p className="board-home-status">{status}</p> : null}
-      <div className={viewMode === 'cards' ? 'article-list cards' : 'article-list'}>
+      <div className={listClassName}>
         {articlesQuery.isError ? <div className="empty-state">{t.articleLoadFailed}</div> : null}
         {showSkeleton ? <ArticleCardSkeleton viewMode={viewMode} /> : null}
-        {articles.length === 0 && !loading && !articlesQuery.isError ? <div className="empty-state">{t.noArticles}</div> : null}
+        {showEmptyState ? <EmptyListState message={t.noArticles} /> : null}
         {articles.map((article) => (
           <article
             key={article.articleId}

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FilePlus2, FileUp, FolderOpen, RefreshCw, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
+import { EmptyListState } from '@/components/EmptyListState';
 import { Button } from '@/components/ui/button';
 import type { BoardSummary } from '@/types';
 import { getWorkspaceToken, isBoardSnapshot } from '../homeUtils';
@@ -113,9 +114,11 @@ export function SavedBoardList({
 
   const showSkeleton = boardsQuery.isPending;
   const isBusy = loading || deleteBoardMutation.isPending || Boolean(openingBoardId);
+  const showEmptyState = boards.length === 0 && !loading && !boardsQuery.isError;
+  const listClassName = [viewMode === 'cards' ? 'board-list cards' : 'board-list', showEmptyState ? 'is-empty' : ''].filter(Boolean).join(' ');
 
   return (
-    <section className="board-home-section">
+    <section className="board-home-section board-list-section">
       <div className="board-home-section-header">
         <h2>{t.savedBoards}</h2>
         <div className="board-home-actions">
@@ -137,10 +140,10 @@ export function SavedBoardList({
 
       {status ? <p className="board-home-status">{status}</p> : null}
 
-      <div className={viewMode === 'cards' ? 'board-list cards' : 'board-list'}>
+      <div className={listClassName}>
         {boardsQuery.isError ? <div className="empty-state">{t.loadFailed}</div> : null}
         {showSkeleton ? <BoardCardSkeleton viewMode={viewMode} /> : null}
-        {boards.length === 0 && !loading && !boardsQuery.isError ? <div className="empty-state">{t.noSavedBoards}</div> : null}
+        {showEmptyState ? <EmptyListState message={t.noSavedBoards} /> : null}
         {boards.map((board) => (
           <article
             key={board.boardId}
