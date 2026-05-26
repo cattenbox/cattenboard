@@ -53,6 +53,23 @@ type AgentLibraryProps = {
 };
 
 const AUTOSAVE_DELAY_MS = 1400;
+const TYPEWRITER_STEP_MS = 12;
+const TYPEWRITER_CHARS_PER_STEP = 4;
+
+export const agentEditorLayoutClassName =
+  'grid min-h-[calc(100vh-150px)] w-full grid-cols-[minmax(0,860px)_176px] items-start justify-center gap-4 p-0 max-[1100px]:grid-cols-1';
+
+export const agentEditorDocumentClassName =
+  'mx-auto w-full rounded-lg border border-slate-200 bg-white p-10 shadow-sm max-[680px]:p-5';
+
+export const agentActionsAsideClassName =
+  'sticky top-6 z-20 grid w-44 gap-3 rounded-lg border border-slate-200 bg-white/95 p-3 shadow-sm backdrop-blur max-[1100px]:static max-[1100px]:order-first max-[1100px]:mx-auto max-[1100px]:w-[min(860px,100%)] max-[1100px]:grid-cols-[auto_auto_minmax(0,1fr)] max-[680px]:grid-cols-1';
+
+export const agentNameTextareaClassName =
+  'mb-6 min-h-[72px] w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-3xl font-black leading-[1.08] text-slate-950 shadow-none outline-none focus-visible:ring-0 md:text-5xl max-[680px]:text-3xl';
+
+export const agentPromptTextareaClassName =
+  'min-h-[560px] resize-none border-0 bg-transparent p-0 text-base leading-7 text-slate-800 shadow-none outline-none focus-visible:ring-0';
 
 function createAgentId() {
   if ('randomUUID' in crypto) return crypto.randomUUID();
@@ -61,6 +78,10 @@ function createAgentId() {
 
 function makeExcerpt(text: string) {
   return text.replace(/\s+/g, ' ').trim().slice(0, 180);
+}
+
+function waitForTypewriterFrame() {
+  return new Promise((resolve) => window.setTimeout(resolve, TYPEWRITER_STEP_MS));
 }
 
 function AgentEditorSkeleton() {
@@ -274,13 +295,57 @@ function AgentEditor({
           name: hasUsefulName ? trimmedName : '',
           prompt: trimmedPrompt,
           language,
+          stream: true,
         }),
       });
       if (!response.ok) throw new Error('Failed to improve agent');
 
-      const data = (await response.json()) as { agent?: { name?: unknown; prompt?: unknown } };
-      const nextPrompt = typeof data.agent?.prompt === 'string' ? data.agent.prompt.trim() : '';
-      const nextName = typeof data.agent?.name === 'string' ? data.agent.name.trim() : '';
+      const contentType = response.headers.get('content-type') ?? '';
+      let nextPrompt = '';
+      let nextName = '';
+
+      if (contentType.includes('application/json')) {
+        const data = (await response.json()) as { agent?: { name?: unknown; prompt?: unknown } };
+        nextPrompt = typeof data.agent?.prompt === 'string' ? data.agent.prompt.trim() : '';
+        nextName = typeof data.agent?.name === 'string' ? data.agent.name.trim() : '';
+      } else {
+        if (!response.body) throw new Error('Missing improved prompt stream');
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let generatedPrompt = '';
+        let renderedPrompt = '';
+
+        const renderTypewriterText = async (targetText: string) => {
+          while (renderedPrompt.length < targetText.length) {
+            renderedPrompt = targetText.slice(0, Math.min(targetText.length, renderedPrompt.length + TYPEWRITER_CHARS_PER_STEP));
+            setPrompt(renderedPrompt);
+            await waitForTypewriterFrame();
+          }
+        };
+
+        setPrompt('');
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          const chunk = decoder.decode(value, { stream: true });
+          if (!chunk) continue;
+
+          generatedPrompt += chunk;
+          await renderTypewriterText(generatedPrompt);
+        }
+
+        const remaining = decoder.decode();
+        if (remaining) {
+          generatedPrompt += remaining;
+          await renderTypewriterText(generatedPrompt);
+        }
+
+        nextPrompt = generatedPrompt.trim();
+      }
+
       if (!nextPrompt) throw new Error('Missing improved prompt');
 
       if (nextName) setName(nextName);
@@ -348,15 +413,15 @@ function AgentEditor({
   }, [changeVersion, improving, loading, saveAgent, saving]);
 
   return (
-    <section className="grid min-h-[calc(100vh-150px)] w-full items-start justify-center p-0">
-      <div className="mx-auto w-[min(920px,calc(100vw-104px))] rounded-lg border border-slate-200 bg-white p-10 shadow-sm max-[680px]:w-full max-[680px]:p-5" aria-busy={loading}>
+    <section className={agentEditorLayoutClassName}>
+      <div className={agentEditorDocumentClassName} aria-busy={loading}>
         {loading ? (
           <AgentEditorSkeleton />
         ) : (
           <>
             <Textarea
               ref={nameInputRef}
-              className="mb-5 w-full resize-none border-0 bg-transparent p-0 text-4xl font-black leading-tight text-slate-950 shadow-none outline-none focus-visible:ring-0 max-[680px]:text-3xl"
+              className={agentNameTextareaClassName}
               value={name}
               rows={1}
               aria-label={t.agentName}
@@ -367,37 +432,39 @@ function AgentEditor({
               }}
             />
             <div className="grid gap-3">
-              <span>
+              <span className="flex items-center gap-2 text-sm font-semibold text-slate-600">
                 <Bot size={16} />
                 {t.agentPrompt}
               </span>
-              <div className="grid gap-3">
-                <Textarea
-                  className="min-h-[460px]"
-                  value={prompt}
-                  aria-label={t.agentPrompt}
-                  placeholder={t.agentPromptPlaceholder}
-                  onChange={(event) => {
-                    setPrompt(event.target.value);
-                    markDirty();
-                  }}
-                />
-                <div className="flex items-center gap-2">
-                  {saveStatus ? <span className="m-0 text-sm text-slate-500">{saveStatus}</span> : null}
-                  <Button type="button" variant="outline" disabled={loading || saving || improving} onClick={() => void improveAgent()}>
-                    <Sparkles size={16} />
-                    {improving ? t.improvingAgent : t.improveAgent}
-                  </Button>
-                  <Button type="button" disabled={loading || saving || improving} onClick={() => void saveAgent('manual')}>
-                    <Save size={16} />
-                    {loading || saving ? t.loading : t.save}
-                  </Button>
-                </div>
-              </div>
+              <Textarea
+                className={agentPromptTextareaClassName}
+                value={prompt}
+                aria-label={t.agentPrompt}
+                placeholder={t.agentPromptPlaceholder}
+                onChange={(event) => {
+                  setPrompt(event.target.value);
+                  markDirty();
+                }}
+              />
             </div>
           </>
         )}
       </div>
+
+      <aside className={agentActionsAsideClassName} aria-label={t.agentActions}>
+        <div className="grid gap-1 max-[1100px]:col-span-3 max-[680px]:col-span-1">
+          <span className="text-xs font-black uppercase tracking-[0.16em] text-slate-500">{t.agentActions}</span>
+          {saveStatus ? <span className="text-xs font-semibold text-slate-500">{saveStatus}</span> : null}
+        </div>
+        <Button type="button" className="w-full justify-start" variant="outline" disabled={loading || saving || improving} onClick={() => void improveAgent()}>
+          <Sparkles size={16} />
+          {improving ? t.improvingAgent : t.improveAgent}
+        </Button>
+        <Button type="button" className="w-full justify-start" disabled={loading || saving || improving} onClick={() => void saveAgent('manual')}>
+          <Save size={16} />
+          {loading || saving ? t.loading : t.save}
+        </Button>
+      </aside>
     </section>
   );
 }

@@ -7,6 +7,7 @@ import { serveStatic } from 'hono/bun';
 import { cors } from 'hono/cors';
 import { db } from './db/client';
 import { agents, articles, assets, boards, projects } from './db/schema';
+import { createOpenRouterTextStream } from './openRouterStream';
 import { buildPublicArticlePath, createPublicShareId } from './publicArticles';
 
 const app = new Hono();
@@ -940,10 +941,11 @@ app.post('/agents/optimize-prompt', async (context) => {
       return context.json({ error: 'OpenRouter API key is not configured' }, 400);
     }
 
-    const body = (await context.req.json()) as { name?: unknown; prompt?: unknown; language?: unknown };
+    const body = (await context.req.json()) as { name?: unknown; prompt?: unknown; language?: unknown; stream?: unknown };
     const name = typeof body.name === 'string' ? body.name.trim().slice(0, 120) : '';
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 6000) : '';
     const language = body.language === 'en' ? 'English' : body.language === 'zh' ? 'Chinese' : 'the same language as the input';
+    const shouldStream = body.stream === true;
 
     if (!name && !prompt) {
       return context.json({ error: 'Agent prompt or name is required' }, 400);
@@ -962,15 +964,17 @@ app.post('/agents/optimize-prompt', async (context) => {
         messages: [
           {
             role: 'system',
-            content: `You design reusable AI agents for a project workspace. Improve the draft into a strong system prompt that defines role, expertise, process, output format, constraints, refusal/clarification behavior, and quality bar. Use ${language}. Return only valid JSON, no markdown fences, no commentary. Schema: {"name":"short agent name","prompt":"complete system prompt"}.`,
+            content: shouldStream
+              ? `You design reusable AI agents for a project workspace. Improve the draft into a complete system prompt that defines role, expertise, process, output format, constraints, refusal/clarification behavior, and quality bar. Use ${language}. Return only the finished system prompt as plain text. Do not return JSON, markdown fences, labels, or commentary.`
+              : `You design reusable AI agents for a project workspace. Improve the draft into a strong system prompt that defines role, expertise, process, output format, constraints, refusal/clarification behavior, and quality bar. Use ${language}. Return only valid JSON, no markdown fences, no commentary. Schema: {"name":"short agent name","prompt":"complete system prompt"}.`,
           },
           {
             role: 'user',
             content: `Current name: ${name || '(none)'}\n\nCurrent prompt:\n${prompt || '(draft one from the name)'}`,
           },
         ],
-        response_format: { type: 'json_object' },
-        stream: false,
+        ...(shouldStream ? {} : { response_format: { type: 'json_object' } }),
+        stream: shouldStream,
       }),
     });
 
@@ -978,6 +982,20 @@ app.post('/agents/optimize-prompt', async (context) => {
       const message = await response.text();
       console.error(message);
       return context.json({ error: 'Agent prompt optimization failed' }, 502);
+    }
+
+    if (shouldStream) {
+      if (!response.body) {
+        return context.json({ error: 'Agent prompt optimization returned no stream' }, 502);
+      }
+
+      return new Response(createOpenRouterTextStream(response.body), {
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          'X-Accel-Buffering': 'no',
+        },
+      });
     }
 
     const data = (await response.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
@@ -1734,60 +1752,7 @@ app.post('/articles/generate-content', async (context) => {
       return context.json({ error: 'Content generation returned no stream' }, 502);
     }
 
-    const encoder = new TextEncoder();
-    const decoder = new TextDecoder();
-    const upstreamReader = response.body.getReader();
-
-    const stream = new ReadableStream<Uint8Array>({
-      async start(controller) {
-        let buffer = '';
-
-        const flushEvent = (event: string) => {
-          const lines = event
-            .split('\n')
-            .map((line) => line.trim())
-            .filter((line) => line.startsWith('data:'))
-            .map((line) => line.replace(/^data:\s*/, ''));
-
-          for (const line of lines) {
-            if (!line || line === '[DONE]') continue;
-
-            try {
-              const delta = readStreamingDelta(JSON.parse(line));
-              if (delta) controller.enqueue(encoder.encode(delta));
-            } catch (error) {
-              console.error(error);
-            }
-          }
-        };
-
-        try {
-          while (true) {
-            const { done, value } = await upstreamReader.read();
-            if (done) break;
-
-            buffer += decoder.decode(value, { stream: true });
-            const events = buffer.split('\n\n');
-            buffer = events.pop() ?? '';
-            events.forEach(flushEvent);
-          }
-
-          const remaining = buffer + decoder.decode();
-          if (remaining.trim()) flushEvent(remaining);
-          controller.close();
-        } catch (error) {
-          console.error(error);
-          controller.error(error);
-        } finally {
-          upstreamReader.releaseLock();
-        }
-      },
-      cancel() {
-        void upstreamReader.cancel();
-      },
-    });
-
-    return new Response(stream, {
+    return new Response(createOpenRouterTextStream(response.body), {
       headers: {
         'Content-Type': 'text/plain; charset=utf-8',
         'Cache-Control': 'no-cache, no-transform',
