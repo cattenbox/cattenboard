@@ -16,24 +16,29 @@ type AgentSelectProps = {
 export function AgentSelect({ agents, className, disabled, emptyLabel, label, value, onChange }: AgentSelectProps) {
   const selectedAgent = useMemo(() => agents.find((agent) => agent.agentId === value), [agents, value]);
   const isDisabled = disabled || agents.length === 0;
+  const fieldClassName =
+    'inline-flex h-9 w-[min(340px,44vw)] min-w-[260px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 shadow-sm';
 
   return (
-    <div className={['agent-select-field', className].filter(Boolean).join(' ')}>
-      <span className="agent-select-label">
+    <div className={[fieldClassName, className].filter(Boolean).join(' ')}>
+      <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-bold text-[color:var(--theme)]">
         <Bot size={14} />
         {label}
       </span>
       <Select value={selectedAgent?.agentId} disabled={isDisabled} onValueChange={onChange}>
-        <SelectTrigger className="agent-select-trigger" aria-label={label}>
+        <SelectTrigger
+          className="h-8 min-w-0 flex-1 border-0 bg-transparent px-1 text-xs font-bold text-slate-500 shadow-none hover:bg-transparent focus-visible:ring-0"
+          aria-label={label}
+        >
           <SelectValue placeholder={emptyLabel}>{selectedAgent?.name || emptyLabel}</SelectValue>
         </SelectTrigger>
-        <SelectContent className="agent-select-menu">
+        <SelectContent position="popper" align="end" className="z-[150] w-[var(--radix-select-trigger-width)] min-w-[260px] max-w-[340px]">
           {agents.map((agent) => (
-            <SelectItem key={agent.agentId} value={agent.agentId}>
-              <span>
-                <strong>{agent.name}</strong>
-                {agent.description ? <small>{agent.description}</small> : null}
-              </span>
+            <SelectItem key={agent.agentId} value={agent.agentId} className="items-start py-2 pr-8 pl-2 text-left whitespace-normal">
+              <div className="grid min-w-0 max-w-full gap-1">
+                <strong className="truncate text-sm font-bold text-slate-950">{agent.name}</strong>
+                {agent.description ? <small className="line-clamp-2 text-xs leading-5 text-slate-500">{agent.description}</small> : null}
+              </div>
             </SelectItem>
           ))}
         </SelectContent>

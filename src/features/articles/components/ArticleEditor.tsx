@@ -14,7 +14,8 @@ import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { Code2, FolderOpen, Heading1, Heading2, Heading3, ImagePlus, List as ListIcon, ListOrdered, MessageSquare, Minus, Pilcrow, Quote, Save, Sparkles, Table2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { JSONContent } from '@tiptap/core';
+import { Extension, type JSONContent } from '@tiptap/core';
+import { Plugin } from '@tiptap/pm/state';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { ImageInsertModal } from '@/features/assets/components/ImageInsertModal';
@@ -26,6 +27,36 @@ import { BoardEmbedNode, CalloutNode } from '../articleEditorExtensions';
 import type { ArticleLibraryProps } from '../types';
 import { ArticleBubbleMenu } from './ArticleBubbleMenu';
 import { ArticleEditorSkeleton } from './ArticleSkeletons';
+
+function hasTableBlock(nodes: JSONContent[]) {
+  const visit = (node: JSONContent): boolean => node.type === 'table' || Boolean(node.content?.some(visit));
+  return nodes.some(visit);
+}
+
+const MarkdownTablePaste = Extension.create({
+  name: 'markdownTablePaste',
+  addProseMirrorPlugins() {
+    const editor = this.editor;
+
+    return [
+      new Plugin({
+        props: {
+          handlePaste: (_view, event) => {
+            const text = event.clipboardData?.getData('text/plain') ?? '';
+            if (!text.includes('|')) return false;
+
+            const blocks = textToArticleBlocks(text);
+            if (!hasTableBlock(blocks)) return false;
+
+            event.preventDefault();
+            editor.chain().focus().insertContent(blocks).run();
+            return true;
+          },
+        },
+      }),
+    ];
+  },
+});
 
 export function ArticleEditor({
   articleId,
@@ -96,6 +127,7 @@ export function ArticleEditor({
       Placeholder.configure({
         placeholder: t.articlePlaceholder,
       }),
+      MarkdownTablePaste,
       BoardEmbedNode,
       CalloutNode,
     ],

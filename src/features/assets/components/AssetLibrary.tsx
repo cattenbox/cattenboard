@@ -1,5 +1,5 @@
 import { SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
-import { ArrowLeft, ImagePlus, Images, Plus, RefreshCw, Sparkles, Trash2, Upload, WandSparkles, X } from 'lucide-react';
+import { ArrowLeft, ImagePlus, Plus, RefreshCw, Sparkles, Trash2, Upload, WandSparkles, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { AuthPanel } from '@/components/AuthPanel';
 import { EmptyListState } from '@/components/EmptyListState';
@@ -531,18 +531,12 @@ export function AssetLibrary({ authEnabled, apiEndpoint, language, t, onBack, on
                     <span>{t.backToBoards}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
-                <SidebarMenuItem>
-                  <SidebarMenuButton type="button" isActive className="active" title={t.assetLibrary} aria-label={t.assetLibrary}>
-                    <Images size={16} />
-                    <span>{t.assetLibrary}</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
               </SidebarMenu>
             </SidebarContent>
           </Sidebar>
 
           <div className="home-main subpage-main asset-main">
-            <header className="board-home-header subpage-main-header asset-main-header">
+            <header className="board-home-header subpage-main-header asset-main-header rounded-none border-0 bg-transparent shadow-none backdrop-blur-none">
               <div className="brand">
                 <div>
                   <span className="home-eyebrow">{t.assets}</span>

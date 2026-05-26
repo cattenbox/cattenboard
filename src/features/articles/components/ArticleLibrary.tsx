@@ -1,5 +1,5 @@
 import { SignedIn, SignedOut, UserButton } from '@clerk/clerk-react';
-import { ArrowLeft, FileText } from 'lucide-react';
+import { ArrowLeft } from 'lucide-react';
 import { AuthPanel } from '@/components/AuthPanel';
 import {
   Sidebar,
@@ -58,18 +58,12 @@ export function ArticleLibrary(props: ArticleLibraryProps) {
                     <span>{t.backToBoards}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
-                <SidebarMenuItem>
-                  <SidebarMenuButton type="button" isActive className="active" title={t.articleLibrary} aria-label={t.articleLibrary}>
-                    <FileText size={16} />
-                    <span>{t.articleLibrary}</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
               </SidebarMenu>
             </SidebarContent>
           </Sidebar>
 
           <div className="home-main subpage-main article-main">
-            <header className="board-home-header subpage-main-header article-main-header">
+            <header className="board-home-header subpage-main-header article-main-header rounded-none border-0 bg-transparent shadow-none backdrop-blur-none">
               <div className="brand">
                 <div>
                   <span className="home-eyebrow">{t.articles}</span>

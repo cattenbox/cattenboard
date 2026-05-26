@@ -217,51 +217,80 @@ export function HomeGenerationBox({
 
   return (
     <div className="home-generation-page">
-      <section className="board-home-section home-generation-box">
-        <div className="home-generation-title">
-          <Sparkles size={18} />
+      <section className="rounded-lg border border-slate-200 bg-white/95 p-4 shadow-sm backdrop-blur-md">
+        <div className="mb-4 flex items-start gap-3">
+          <Sparkles className="mt-1 text-[color:var(--theme)]" size={18} />
           <div>
-            <h2>{t.homeComposerTitle}</h2>
-            <p>{t.homeComposerSubtitle}</p>
+            <h2 className="m-0 text-base font-bold text-slate-950">{t.homeComposerTitle}</h2>
+            <p className="m-0 text-sm text-slate-500">{t.homeComposerSubtitle}</p>
           </div>
         </div>
-        <Textarea
-          value={prompt}
-          placeholder={t.homeComposerPlaceholder}
-          disabled={generating}
-          maxLength={5000}
-          onChange={(event) => setPrompt(event.target.value)}
-          onKeyDown={(event) => {
-            if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-              event.preventDefault();
-              void generate();
-            }
-          }}
-        />
-        <div className="home-composer-footer">
-          <div>
+        <div className="rounded-[22px] bg-[linear-gradient(185deg,#ff8ee3_15%,#57d7e0_39%,#dbf1f2_85%)] p-0.5 shadow-[0_0_0_4px_white]">
+          <Textarea
+            className="min-h-[160px] resize-y rounded-[20px] border-0 bg-white px-4 py-3.5 shadow-none focus-visible:ring-0"
+            value={prompt}
+            placeholder={t.homeComposerPlaceholder}
+            disabled={generating}
+            maxLength={5000}
+            onChange={(event) => setPrompt(event.target.value)}
+            onKeyDown={(event) => {
+              if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                event.preventDefault();
+                void generate();
+              }
+            }}
+          />
+        </div>
+        <div className="mt-2 flex items-center justify-between gap-3 text-xs font-semibold text-slate-500">
+          <div className="flex items-center gap-2">
+            <span className="size-1.5 rounded-sm bg-amber-500" aria-hidden="true" />
             <span>{status || t.composerHint}</span>
           </div>
           <span>
             {prompt.length} / 5,000 {t.characters}
           </span>
         </div>
-        <div className="home-generation-controls">
-          <div className="generation-pill-group" aria-label={t.generateTarget}>
-            <Button type="button" variant="ghost" className={kind === 'article' ? 'active' : ''} disabled={generating} onClick={() => setKind('article')}>
+        <div className="mt-3 flex items-center justify-between gap-3">
+          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1" aria-label={t.generateTarget}>
+            <Button
+              type="button"
+              variant="ghost"
+              className={[
+                'h-8 gap-1.5 rounded-md px-3 text-sm font-bold',
+                kind === 'article' ? 'bg-[color:var(--theme)] text-white hover:bg-[color:var(--theme)] hover:text-white' : 'text-slate-700 hover:bg-white',
+              ].join(' ')}
+              disabled={generating}
+              onClick={() => setKind('article')}
+            >
               <FileText size={15} />
               {t.generateArticle}
             </Button>
-            <Button type="button" variant="ghost" className={kind === 'board' ? 'active' : ''} disabled={generating} onClick={() => setKind('board')}>
+            <Button
+              type="button"
+              variant="ghost"
+              className={[
+                'h-8 gap-1.5 rounded-md px-3 text-sm font-bold',
+                kind === 'board' ? 'bg-[color:var(--theme)] text-white hover:bg-[color:var(--theme)] hover:text-white' : 'text-slate-700 hover:bg-white',
+              ].join(' ')}
+              disabled={generating}
+              onClick={() => setKind('board')}
+            >
               <LayoutGrid size={15} />
               {t.generateBoard}
             </Button>
           </div>
-          <AgentSelect agents={generationAgents} value={agentId} label={t.aiAgent} emptyLabel={t.noGenerationAgents} disabled={generating} onChange={setAgentId} />
-          <Button type="button" className="primary-button" disabled={generating || !agentId} onClick={() => void generate()}>
-            <Send size={16} />
-            {generating ? t.loading : t.generate}
-          </Button>
+          <div className="flex min-w-0 items-center gap-2">
+            <AgentSelect agents={generationAgents} value={agentId} label={t.aiAgent} emptyLabel={t.noGenerationAgents} disabled={generating} onChange={setAgentId} />
+            <Button
+              type="button"
+              className="h-9 rounded-lg bg-[color:var(--theme)] px-4 text-sm font-bold text-white shadow-[0_10px_22px_rgba(var(--theme-rgb),0.20)] hover:bg-[color:var(--theme-dark)] hover:text-white"
+              disabled={generating || !agentId}
+              onClick={() => void generate()}
+            >
+              <Send size={16} />
+              {generating ? t.loading : t.generate}
+            </Button>
+          </div>
         </div>
       </section>
 

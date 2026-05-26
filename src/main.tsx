@@ -7,7 +7,7 @@ import { BrowserRouter } from 'react-router-dom';
 import { App } from './App';
 import { applyThemeColor, getInitialThemeColor } from './components/ThemeToggle';
 import { getInitialLanguage } from './i18n';
-import './styles.css';
+import './tailwind.css';
 import type { Language } from './types';
 
 const clerkPublishableKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY as string | undefined;

@@ -58,7 +58,7 @@ export function HomeLoadingShell({ t }: Pick<BoardHomeProps, 't'>) {
       </aside>
 
       <div className="home-main">
-        <header className="board-home-header">
+        <header className="board-home-header rounded-none border-0 bg-transparent shadow-none backdrop-blur-none">
           <div className="home-loading-heading">
             <div className="home-loading-line short" />
             <div className="home-loading-line title" />
@@ -71,7 +71,7 @@ export function HomeLoadingShell({ t }: Pick<BoardHomeProps, 't'>) {
         </header>
         <div className="home-content">
           <div className="home-generation-page">
-            <section className="board-home-section home-generation-box home-loading-composer">
+            <section className="board-home-section min-h-[248px] home-loading-composer">
               <div className="home-loading-composer-title">
                 <div className="home-loading-dot warm" />
                 <div>

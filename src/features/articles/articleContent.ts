@@ -88,6 +88,85 @@ function parseInlineMarkdown(value: string): JSONContent[] {
   return nodes;
 }
 
+type MarkdownTable = {
+  headers: string[];
+  rows: string[][];
+};
+
+function splitMarkdownTableRow(line: string) {
+  const trimmed = line.trim();
+  const source = trimmed.startsWith('|') ? trimmed.slice(1) : trimmed;
+  const row = source.endsWith('|') ? source.slice(0, -1) : source;
+  const cells: string[] = [];
+  let cell = '';
+  let escaped = false;
+
+  for (const char of row) {
+    if (escaped) {
+      cell += char;
+      escaped = false;
+      continue;
+    }
+
+    if (char === '\\') {
+      escaped = true;
+      continue;
+    }
+
+    if (char === '|') {
+      cells.push(cell.trim());
+      cell = '';
+      continue;
+    }
+
+    cell += char;
+  }
+
+  if (escaped) cell += '\\';
+  cells.push(cell.trim());
+  return cells;
+}
+
+function isMarkdownTableSeparator(line: string) {
+  const cells = splitMarkdownTableRow(line);
+  return cells.length >= 2 && cells.every((cell) => /^:?-{3,}:?$/.test(cell.replace(/\s+/g, '')));
+}
+
+function normalizeMarkdownTableRow(cells: string[], width: number) {
+  return Array.from({ length: width }, (_, index) => cells[index] ?? '');
+}
+
+function readMarkdownTable(lines: string[], start: number): { table: MarkdownTable; endIndex: number } | undefined {
+  const headerCells = splitMarkdownTableRow(lines[start] ?? '');
+  const separator = lines[start + 1] ?? '';
+
+  if (headerCells.length < 2 || !isMarkdownTableSeparator(separator)) return undefined;
+
+  const separatorCells = splitMarkdownTableRow(separator);
+  const width = Math.max(headerCells.length, separatorCells.length);
+  const rows: string[][] = [];
+  let index = start + 2;
+
+  while (index < lines.length) {
+    const trimmed = lines[index].trim();
+    if (!trimmed || !trimmed.includes('|') || isMarkdownTableSeparator(trimmed)) break;
+
+    const cells = splitMarkdownTableRow(trimmed);
+    if (cells.length < 2) break;
+
+    rows.push(normalizeMarkdownTableRow(cells, width));
+    index += 1;
+  }
+
+  return {
+    table: {
+      headers: normalizeMarkdownTableRow(headerCells, width),
+      rows,
+    },
+    endIndex: index - 1,
+  };
+}
+
 export function textToArticleBlocks(text: string): JSONContent[] {
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   const blocks: JSONContent[] = [];
@@ -99,6 +178,35 @@ export function textToArticleBlocks(text: string): JSONContent[] {
 
   const textNode = (value: string): JSONContent[] => (value ? parseInlineMarkdown(value) : []);
   const rawTextNode = (value: string): JSONContent[] => (value ? [{ type: 'text', text: value }] : []);
+  const tableCellNode = (type: 'tableCell' | 'tableHeader', value: string): JSONContent => {
+    const content = textNode(value);
+    return {
+      type,
+      content: [
+        content.length
+          ? {
+              type: 'paragraph',
+              content,
+            }
+          : {
+              type: 'paragraph',
+            },
+      ],
+    };
+  };
+  const tableNode = (table: MarkdownTable): JSONContent => ({
+    type: 'table',
+    content: [
+      {
+        type: 'tableRow',
+        content: table.headers.map((cell) => tableCellNode('tableHeader', cell)),
+      },
+      ...table.rows.map((row) => ({
+        type: 'tableRow',
+        content: row.map((cell) => tableCellNode('tableCell', cell)),
+      })),
+    ],
+  });
   const flushParagraph = () => {
     if (!paragraph.length) return;
     blocks.push({
@@ -135,7 +243,8 @@ export function textToArticleBlocks(text: string): JSONContent[] {
     flushOrderedList();
   };
 
-  for (const line of lines) {
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const line = lines[lineIndex];
     const trimmed = line.trim();
 
     if (trimmed.startsWith('```')) {
@@ -166,6 +275,14 @@ export function textToArticleBlocks(text: string): JSONContent[] {
     if (/^---+$/.test(trimmed)) {
       flushLooseBlocks();
       blocks.push({ type: 'horizontalRule' });
+      continue;
+    }
+
+    const markdownTable = readMarkdownTable(lines, lineIndex);
+    if (markdownTable) {
+      flushLooseBlocks();
+      blocks.push(tableNode(markdownTable.table));
+      lineIndex = markdownTable.endIndex;
       continue;
     }
 

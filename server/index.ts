@@ -389,39 +389,162 @@ function parseInlineMarkdown(value: string): ArticleContentNode[] {
   return nodes;
 }
 
+type MarkdownTable = {
+  headers: string[];
+  rows: string[][];
+};
+
+function splitMarkdownTableRow(line: string) {
+  const trimmed = line.trim();
+  const source = trimmed.startsWith('|') ? trimmed.slice(1) : trimmed;
+  const row = source.endsWith('|') ? source.slice(0, -1) : source;
+  const cells: string[] = [];
+  let cell = '';
+  let escaped = false;
+
+  for (const char of row) {
+    if (escaped) {
+      cell += char;
+      escaped = false;
+      continue;
+    }
+
+    if (char === '\\') {
+      escaped = true;
+      continue;
+    }
+
+    if (char === '|') {
+      cells.push(cell.trim());
+      cell = '';
+      continue;
+    }
+
+    cell += char;
+  }
+
+  if (escaped) cell += '\\';
+  cells.push(cell.trim());
+  return cells;
+}
+
+function isMarkdownTableSeparator(line: string) {
+  const cells = splitMarkdownTableRow(line);
+  return cells.length >= 2 && cells.every((cell) => /^:?-{3,}:?$/.test(cell.replace(/\s+/g, '')));
+}
+
+function normalizeMarkdownTableRow(cells: string[], width: number) {
+  return Array.from({ length: width }, (_, index) => cells[index] ?? '');
+}
+
+function readMarkdownTable(lines: string[], start: number): { table: MarkdownTable; endIndex: number } | undefined {
+  const headerCells = splitMarkdownTableRow(lines[start] ?? '');
+  const separator = lines[start + 1] ?? '';
+
+  if (headerCells.length < 2 || !isMarkdownTableSeparator(separator)) return undefined;
+
+  const separatorCells = splitMarkdownTableRow(separator);
+  const width = Math.max(headerCells.length, separatorCells.length);
+  const rows: string[][] = [];
+  let index = start + 2;
+
+  while (index < lines.length) {
+    const trimmed = lines[index].trim();
+    if (!trimmed || !trimmed.includes('|') || isMarkdownTableSeparator(trimmed)) break;
+
+    const cells = splitMarkdownTableRow(trimmed);
+    if (cells.length < 2) break;
+
+    rows.push(normalizeMarkdownTableRow(cells, width));
+    index += 1;
+  }
+
+  return {
+    table: {
+      headers: normalizeMarkdownTableRow(headerCells, width),
+      rows,
+    },
+    endIndex: index - 1,
+  };
+}
+
+function articleTableNode(table: MarkdownTable): ArticleContentNode {
+  const tableCellNode = (type: 'tableCell' | 'tableHeader', value: string): ArticleContentNode => {
+    const content = parseInlineMarkdown(value);
+    return {
+      type,
+      content: [
+        content.length
+          ? {
+              type: 'paragraph',
+              content,
+            }
+          : {
+              type: 'paragraph',
+            },
+      ],
+    };
+  };
+
+  return {
+    type: 'table',
+    content: [
+      {
+        type: 'tableRow',
+        content: table.headers.map((cell) => tableCellNode('tableHeader', cell)),
+      },
+      ...table.rows.map((row) => ({
+        type: 'tableRow',
+        content: row.map((cell) => tableCellNode('tableCell', cell)),
+      })),
+    ],
+  };
+}
+
 function textToArticleContent(text: string) {
   const lines = text.replace(/\r\n/g, '\n').split('\n');
-  const content = lines
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => {
-      const heading = line.match(/^(#{1,3})\s+(.+)$/);
-      if (heading) {
-        return {
-          type: 'heading',
-          attrs: { level: heading[1].length },
-          content: parseInlineMarkdown(heading[2]),
-        };
-      }
+  const content: ArticleContentNode[] = [];
 
-      const bullet = line.match(/^[-*]\s+(.+)$/);
-      if (bullet) {
-        return {
-          type: 'bulletList',
-          content: [
-            {
-              type: 'listItem',
-              content: [{ type: 'paragraph', content: parseInlineMarkdown(bullet[1]) }],
-            },
-          ],
-        };
-      }
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index].trim();
+    if (!line) continue;
 
-      return {
-        type: 'paragraph',
-        content: parseInlineMarkdown(line.replace(/^>\s*/, '')),
-      };
+    const table = readMarkdownTable(lines, index);
+    if (table) {
+      content.push(articleTableNode(table.table));
+      index = table.endIndex;
+      continue;
+    }
+
+    const heading = line.match(/^(#{1,3})\s+(.+)$/);
+    if (heading) {
+      content.push({
+        type: 'heading',
+        attrs: { level: heading[1].length },
+        content: parseInlineMarkdown(heading[2]),
+      });
+      continue;
+    }
+
+    const bullet = line.match(/^[-*]\s+(.+)$/);
+    if (bullet) {
+      content.push({
+        type: 'bulletList',
+        content: [
+          {
+            type: 'listItem',
+            content: [{ type: 'paragraph', content: parseInlineMarkdown(bullet[1]) }],
+          },
+        ],
+      });
+      continue;
+    }
+
+    content.push({
+      type: 'paragraph',
+      content: parseInlineMarkdown(line.replace(/^>\s*/, '')),
     });
+  }
 
   return {
     type: 'doc',
@@ -454,19 +577,36 @@ function articleContentToHtml(text: string) {
       })
       .join('');
 
-  return text
-    .replace(/\r\n/g, '\n')
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => {
-      const heading = line.match(/^(#{1,3})\s+(.+)$/);
-      if (heading) {
-        return `<h${heading[1].length}>${renderInline(heading[2])}</h${heading[1].length}>`;
-      }
-      return `<p>${renderInline(line.replace(/^[-*]\s+/, '').replace(/^>\s*/, ''))}</p>`;
-    })
-    .join('');
+  const renderTable = (table: MarkdownTable) => {
+    const header = `<tr>${table.headers.map((cell) => `<th>${renderInline(cell)}</th>`).join('')}</tr>`;
+    const body = table.rows.map((row) => `<tr>${row.map((cell) => `<td>${renderInline(cell)}</td>`).join('')}</tr>`).join('');
+    return `<table><thead>${header}</thead><tbody>${body}</tbody></table>`;
+  };
+
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const html: string[] = [];
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index].trim();
+    if (!line) continue;
+
+    const table = readMarkdownTable(lines, index);
+    if (table) {
+      html.push(renderTable(table.table));
+      index = table.endIndex;
+      continue;
+    }
+
+    const heading = line.match(/^(#{1,3})\s+(.+)$/);
+    if (heading) {
+      html.push(`<h${heading[1].length}>${renderInline(heading[2])}</h${heading[1].length}>`);
+      continue;
+    }
+
+    html.push(`<p>${renderInline(line.replace(/^[-*]\s+/, '').replace(/^>\s*/, ''))}</p>`);
+  }
+
+  return html.join('');
 }
 
 function normalizeGeneratedDiagramContent(value: unknown): GeneratedDiagramContent | undefined {
@@ -1489,7 +1629,7 @@ app.post('/articles/generate-content', async (context) => {
         messages: [
           {
             role: 'system',
-            content: `You write content inside a modern long-form document editor. Follow the user's instruction and use ${language}. Return raw Markdown only. Do not return JSON. Do not use keys such as "text", "title", or "content". Do not wrap the response in quotes. Do not add explanations. Use Markdown structure when helpful: #/##/### headings, bullet or numbered lists, blockquotes, code fences, and horizontal rules. Do not wrap the whole response in a markdown fence unless the requested content itself is code.`,
+            content: `You write content inside a modern long-form document editor. Follow the user's instruction and use ${language}. Return raw Markdown only. Do not return JSON. Do not use keys such as "text", "title", or "content". Do not wrap the response in quotes. Do not add explanations. Use Markdown structure when helpful: #/##/### headings, bullet or numbered lists, blockquotes, Markdown tables, code fences, and horizontal rules. Do not wrap the whole response in a markdown fence unless the requested content itself is code.`,
           },
           {
             role: 'user',

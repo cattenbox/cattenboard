@@ -1,12 +1,10 @@
-import { Palette } from 'lucide-react';
+import { Check, Palette } from 'lucide-react';
 import type { CSSProperties } from 'react';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import type { Messages } from '../i18n';
@@ -43,6 +41,7 @@ type ThemeToggleProps = {
 
 export function ThemeToggle({ t }: ThemeToggleProps) {
   const [theme, setTheme] = useState<ThemeColor>(() => getInitialThemeColor());
+  const [open, setOpen] = useState(false);
 
   useEffect(() => {
     applyThemeColor(theme);
@@ -50,25 +49,33 @@ export function ThemeToggle({ t }: ThemeToggleProps) {
 
   return (
     <div className="theme-toggle">
-      <DropdownMenu>
+      <DropdownMenu open={open} onOpenChange={setOpen}>
         <DropdownMenuTrigger asChild>
           <Button type="button" variant="ghost" size="icon" className="icon-button theme-toggle-button" title={t.themeColor} aria-label={t.themeColor}>
             <Palette size={16} />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent className="theme-popover" align="end" aria-label={t.themeColor}>
-          <DropdownMenuRadioGroup value={theme} onValueChange={(value) => setTheme(value as ThemeColor)}>
+          <div className="theme-swatch-grid" aria-label={t.themeColor}>
             {themeColors.map((item) => (
-              <DropdownMenuRadioItem
+              <button
                 key={item.id}
-                value={item.id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={theme === item.id}
                 className="theme-swatch-item"
                 style={{ '--swatch-color': item.color } as CSSProperties}
                 title={`${t.themeColor}: ${item.id}`}
                 aria-label={`${t.themeColor}: ${item.id}`}
-              />
+                onClick={() => {
+                  setTheme(item.id);
+                  setOpen(false);
+                }}
+              >
+                {theme === item.id ? <Check size={14} strokeWidth={2.4} /> : null}
+              </button>
             ))}
-          </DropdownMenuRadioGroup>
+          </div>
         </DropdownMenuContent>
       </DropdownMenu>
     </div>

@@ -419,18 +419,12 @@ export function AgentLibrary(props: AgentLibraryProps) {
                     <span>{t.backToBoards}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
-                <SidebarMenuItem>
-                  <SidebarMenuButton type="button" isActive className="active" title={t.agentLibrary} aria-label={t.agentLibrary}>
-                    <Bot size={16} />
-                    <span>{t.agentLibrary}</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
               </SidebarMenu>
             </SidebarContent>
           </Sidebar>
 
           <div className="home-main subpage-main agent-main">
-            <header className="board-home-header subpage-main-header agent-main-header">
+            <header className="board-home-header subpage-main-header agent-main-header rounded-none border-0 bg-transparent shadow-none backdrop-blur-none">
               <div className="brand">
                 <div>
                   <span className="home-eyebrow">{t.agents}</span>

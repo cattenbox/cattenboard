@@ -122,7 +122,7 @@ export function BoardHome({
                 </Sidebar>
 
                 <div className="home-main">
-                  <header className="board-home-header">
+                  <header className="board-home-header rounded-none border-0 bg-transparent shadow-none backdrop-blur-none">
                     <div className="brand">
                       <div>
                         <span className="home-eyebrow">{greeting}</span>
