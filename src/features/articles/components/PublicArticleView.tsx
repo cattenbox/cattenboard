@@ -1,8 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { TracingBeam } from '@/components/ui/tracing-beam';
 import type { Messages } from '@/i18n';
 import type { ArticleDocument } from '@/types';
 
-const publicArticleSurfaceClassName = [
+export const publicArticleUsesTracingBeam = true;
+export const publicArticlePageClassName = 'h-screen overflow-y-auto bg-[#f7f8fa] px-5 py-10 text-slate-950';
+
+export const publicArticleSurfaceClassName = [
   'text-base leading-7 text-slate-800',
   '[&_h1]:mb-3 [&_h1]:mt-6 [&_h1]:text-3xl [&_h1]:font-black [&_h1]:text-slate-950',
   '[&_h2]:mb-3 [&_h2]:mt-6 [&_h2]:text-2xl [&_h2]:font-black [&_h2]:text-slate-950',
@@ -29,6 +33,7 @@ type PublicArticleViewProps = {
 
 export function PublicArticleView({ apiEndpoint, shareId, t }: PublicArticleViewProps) {
   const endpoint = apiEndpoint?.replace(/\/$/, '');
+  const scrollContainerRef = useRef<HTMLElement>(null);
   const [article, setArticle] = useState<ArticleDocument | null>(null);
   const [loading, setLoading] = useState(Boolean(shareId));
   const [error, setError] = useState('');
@@ -69,7 +74,7 @@ export function PublicArticleView({ apiEndpoint, shareId, t }: PublicArticleView
   }, [endpoint, shareId, t.publicArticleLoadFailed, t.publicArticleNotFound]);
 
   return (
-    <main className="min-h-screen overflow-auto bg-[#f7f8fa] px-5 py-10 text-slate-950">
+    <main ref={scrollContainerRef} className={publicArticlePageClassName}>
       <article className="mx-auto w-[min(860px,100%)] rounded-lg border border-slate-200 bg-white p-6 shadow-sm md:p-10">
         <div className="mb-8 flex items-center justify-between gap-4 border-b border-slate-200 pb-4">
           <span className="text-xs font-black uppercase tracking-[0.18em] text-slate-500">Cattenbox</span>
@@ -81,7 +86,9 @@ export function PublicArticleView({ apiEndpoint, shareId, t }: PublicArticleView
         {!loading && article ? (
           <>
             <h1 className="mb-6 text-3xl font-black leading-tight text-slate-950 md:text-5xl">{article.title}</h1>
-            <div className={publicArticleSurfaceClassName} dangerouslySetInnerHTML={{ __html: article.html }} />
+            <TracingBeam className="max-w-none pl-0 md:pl-10" containerRef={scrollContainerRef}>
+              <div className={publicArticleSurfaceClassName} dangerouslySetInnerHTML={{ __html: article.html }} />
+            </TracingBeam>
           </>
         ) : null}
       </article>
