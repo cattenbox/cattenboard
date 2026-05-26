@@ -80,6 +80,17 @@ function makeExcerpt(text: string) {
   return text.replace(/\s+/g, ' ').trim().slice(0, 180);
 }
 
+export function resolveAgentEditorScopeForAuth(
+  scope: { workspaceId: string; projectId: string },
+  auth: { isSignedIn?: boolean; orgId?: string | null },
+) {
+  if (auth.isSignedIn && auth.orgId && scope.workspaceId !== auth.orgId) {
+    return { workspaceId: auth.orgId, projectId: 'default' };
+  }
+
+  return scope;
+}
+
 function waitForTypewriterFrame() {
   return new Promise((resolve) => window.setTimeout(resolve, TYPEWRITER_STEP_MS));
 }
@@ -111,7 +122,7 @@ function AgentEditor({
   t,
   language,
 }: Pick<AgentLibraryProps, 'agentId' | 'apiEndpoint' | 'initialProjectId' | 'initialWorkspaceId' | 'language' | 'onNotify' | 't'>) {
-  const { getToken } = useAuth();
+  const { getToken, isSignedIn, orgId } = useAuth();
   const queryClient = useQueryClient();
   const endpoint = apiEndpoint?.replace(/\/$/, '');
   const nameInputRef = useRef<HTMLTextAreaElement>(null);
@@ -400,6 +411,20 @@ function AgentEditor({
     nameInput.style.height = 'auto';
     nameInput.style.height = `${nameInput.scrollHeight}px`;
   }, [loading, name]);
+
+  useEffect(() => {
+    const nextScope = resolveAgentEditorScopeForAuth(
+      { workspaceId, projectId },
+      { isSignedIn, orgId },
+    );
+
+    if (nextScope.workspaceId !== workspaceId) {
+      setWorkspaceId(nextScope.workspaceId);
+    }
+    if (nextScope.projectId !== projectId) {
+      setProjectId(nextScope.projectId);
+    }
+  }, [isSignedIn, orgId, projectId, workspaceId]);
 
   useEffect(() => {
     if (loading || saving || improving) return undefined;
