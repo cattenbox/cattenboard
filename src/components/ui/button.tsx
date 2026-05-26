@@ -5,20 +5,20 @@ import { Slot } from "radix-ui"
 import { cn } from "@/lib/utils"
 
 const buttonVariants = cva(
-  "group/button inline-flex shrink-0 items-center justify-center rounded-lg border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-all outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "group/button inline-flex shrink-0 cursor-pointer items-center justify-center rounded-lg border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-all outline-none select-none focus-visible:border-[color:var(--theme)] focus-visible:ring-3 focus-visible:ring-[rgba(var(--theme-rgb),0.24)] active:not-aria-[haspopup]:translate-y-px disabled:cursor-not-allowed disabled:pointer-events-auto disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&.active]:border-[color:var(--theme)] [&.active]:bg-[color:var(--theme)] [&.active]:text-white [&.active]:hover:bg-[color:var(--theme-dark)] [&.primary-button]:border-[color:var(--theme)] [&.primary-button]:bg-[color:var(--theme)] [&.primary-button]:text-white [&.primary-button]:shadow-[0_10px_22px_rgba(var(--theme-rgb),0.20)] [&.primary-button]:hover:bg-[color:var(--theme-dark)] [&.primary-button]:hover:text-white [&.ghost-button]:border-[rgba(var(--theme-rgb),0.24)] [&.ghost-button]:bg-white [&.ghost-button]:text-[color:var(--theme)] [&.ghost-button]:hover:bg-[rgba(var(--theme-rgb),0.08)] [&.ghost-button]:hover:text-[color:var(--theme-dark)] [&.icon-button]:border-[rgba(var(--theme-rgb),0.20)] [&.icon-button]:bg-white [&.icon-button]:text-[color:var(--theme)] [&.icon-button]:hover:bg-[rgba(var(--theme-rgb),0.08)] [&.icon-button]:hover:text-[color:var(--theme-dark)] [&.nav-button]:border-[rgba(var(--theme-rgb),0.24)] [&.nav-button]:bg-white [&.nav-button]:text-[color:var(--theme)] [&.nav-button]:hover:bg-[rgba(var(--theme-rgb),0.08)] [&.nav-button]:hover:text-[color:var(--theme-dark)] [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground [a]:hover:bg-primary/80",
+        default: "border-[color:var(--theme)] bg-[color:var(--theme)] text-white shadow-[0_10px_22px_rgba(var(--theme-rgb),0.20)] hover:bg-[color:var(--theme-dark)] hover:text-white [a]:hover:bg-[color:var(--theme-dark)]",
         outline:
-          "border-border bg-background hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
+          "border-[rgba(var(--theme-rgb),0.28)] bg-white text-[color:var(--theme)] hover:border-[rgba(var(--theme-rgb),0.42)] hover:bg-[rgba(var(--theme-rgb),0.08)] hover:text-[color:var(--theme-dark)] aria-expanded:border-[rgba(var(--theme-rgb),0.42)] aria-expanded:bg-[rgba(var(--theme-rgb),0.10)] aria-expanded:text-[color:var(--theme-dark)]",
         secondary:
-          "bg-secondary text-secondary-foreground hover:bg-secondary/80 aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
+          "border-[rgba(var(--theme-rgb),0.16)] bg-[rgba(var(--theme-rgb),0.10)] text-[color:var(--theme)] hover:bg-[rgba(var(--theme-rgb),0.16)] hover:text-[color:var(--theme-dark)] aria-expanded:bg-[rgba(var(--theme-rgb),0.16)] aria-expanded:text-[color:var(--theme-dark)]",
         ghost:
-          "hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50",
+          "text-[color:var(--theme)] hover:bg-[rgba(var(--theme-rgb),0.08)] hover:text-[color:var(--theme-dark)] aria-expanded:bg-[rgba(var(--theme-rgb),0.10)] aria-expanded:text-[color:var(--theme-dark)]",
         destructive:
           "bg-destructive/10 text-destructive hover:bg-destructive/20 focus-visible:border-destructive/40 focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:hover:bg-destructive/30 dark:focus-visible:ring-destructive/40",
-        link: "text-primary underline-offset-4 hover:underline",
+        link: "text-[color:var(--theme)] underline-offset-4 hover:text-[color:var(--theme-dark)] hover:underline",
       },
       size: {
         default:

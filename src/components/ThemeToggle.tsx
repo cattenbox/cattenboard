@@ -63,7 +63,7 @@ export function ThemeToggle({ t }: ThemeToggleProps) {
                 type="button"
                 role="menuitemradio"
                 aria-checked={theme === item.id}
-                className="theme-swatch-item"
+                className="theme-swatch-item cursor-pointer"
                 style={{ '--swatch-color': item.color } as CSSProperties}
                 title={`${t.themeColor}: ${item.id}`}
                 aria-label={`${t.themeColor}: ${item.id}`}

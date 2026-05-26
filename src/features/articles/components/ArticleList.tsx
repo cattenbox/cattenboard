@@ -5,6 +5,23 @@ import type { ReactNode } from 'react';
 import { useState } from 'react';
 import { EmptyListState } from '@/components/EmptyListState';
 import { Button } from '@/components/ui/button';
+import { ArticlePreviewPlaceholder } from '@/features/home/components/CardPreviews';
+import {
+  cardActionsClassName,
+  cardAsTileClassName,
+  cardClassName,
+  cardContentClassName,
+  cardMetaClassName,
+  cardStrongClassName,
+  cardsGridClassName,
+  emptyGridClassName,
+  listGridClassName,
+  sectionActionsClassName,
+  sectionFillClassName,
+  sectionHeaderClassName,
+  sectionTitleClassName,
+  statusTextClassName,
+} from '@/features/home/components/homeStyles';
 import type { HomeViewMode } from '@/features/home/types';
 import type { ArticleSummary } from '@/types';
 import { createArticleId } from '../articleContent';
@@ -84,33 +101,33 @@ export function ArticleList({
   const showSkeleton = articlesQuery.isPending;
   const isBusy = loading || deleteArticleMutation.isPending;
   const showEmptyState = articles.length === 0 && !loading && !articlesQuery.isError;
-  const listClassName = [viewMode === 'cards' ? 'article-list cards' : 'article-list', showEmptyState ? 'is-empty' : ''].filter(Boolean).join(' ');
+  const listClassName = [viewMode === 'cards' ? cardsGridClassName : listGridClassName, showEmptyState ? emptyGridClassName : ''].filter(Boolean).join(' ');
 
   return (
-    <section className="board-home-section article-list-section">
-      <div className="board-home-section-header">
-        <h2>{t.articles}</h2>
-        <div className="board-home-actions">
+    <section className={sectionFillClassName}>
+      <div className={sectionHeaderClassName}>
+        <h2 className={sectionTitleClassName}>{t.articles}</h2>
+        <div className={sectionActionsClassName}>
           {viewToggle}
-          <Button type="button" className="primary-button" onClick={() => onOpenArticle(createArticleId())}>
+          <Button type="button" onClick={() => onOpenArticle(createArticleId())}>
             <FilePlus2 size={16} />
             {t.newArticle}
           </Button>
-          <Button type="button" variant="outline" className="ghost-button" disabled={isBusy} onClick={loadArticles}>
+          <Button type="button" variant="outline" disabled={isBusy} onClick={loadArticles}>
             <RefreshCw size={16} />
             {t.refresh}
           </Button>
         </div>
       </div>
-      {status ? <p className="board-home-status">{status}</p> : null}
+      {status ? <p className={statusTextClassName}>{status}</p> : null}
       <div className={listClassName}>
-        {articlesQuery.isError ? <div className="empty-state">{t.articleLoadFailed}</div> : null}
+        {articlesQuery.isError ? <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">{t.articleLoadFailed}</div> : null}
         {showSkeleton ? <ArticleCardSkeleton viewMode={viewMode} /> : null}
         {showEmptyState ? <EmptyListState message={t.noArticles} /> : null}
         {articles.map((article) => (
           <article
             key={article.articleId}
-            className="article-card"
+            className={viewMode === 'cards' ? cardAsTileClassName : cardClassName}
             role="button"
             tabIndex={0}
             onClick={() => onOpenArticle(article.articleId)}
@@ -123,20 +140,14 @@ export function ArticleList({
           >
             {viewMode === 'cards' ? (
               <>
-                <div className="article-card-preview" aria-hidden="true">
-                  <span />
-                  <span />
-                  <span />
-                  <span />
+                <ArticlePreviewPlaceholder />
+                <div className={cardContentClassName}>
+                  <strong className={cardStrongClassName}>{article.title}</strong>
+                  <span className={`${cardMetaClassName} line-clamp-3`}>{article.excerpt || t.emptyArticle}</span>
                 </div>
-                <div className="article-card-content">
-                  <strong>{article.title}</strong>
-                  <span>{article.excerpt || t.emptyArticle}</span>
-                </div>
-                <div className="card-actions">
+                <div className={cardActionsClassName}>
                   <Button
                     type="button"
-                    className="primary-button"
                     disabled={isBusy}
                     onClick={(event) => {
                       event.stopPropagation();
@@ -150,7 +161,6 @@ export function ArticleList({
                     type="button"
                     variant="ghost"
                     size="icon"
-                    className="icon-button"
                     title={t.deleteArticle}
                     aria-label={t.deleteArticle}
                     disabled={isBusy}
@@ -165,15 +175,14 @@ export function ArticleList({
               </>
             ) : (
               <>
-                <div className="article-card-content">
-                  <strong>{article.title}</strong>
-                  <span>{article.excerpt || t.emptyArticle}</span>
+                <div className={cardContentClassName}>
+                  <strong className={cardStrongClassName}>{article.title}</strong>
+                  <span className={cardMetaClassName}>{article.excerpt || t.emptyArticle}</span>
                 </div>
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon"
-                  className="icon-button"
                   title={t.deleteArticle}
                   aria-label={t.deleteArticle}
                   disabled={isBusy}

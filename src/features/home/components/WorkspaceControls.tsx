@@ -3,6 +3,10 @@ import type { ReactNode } from 'react';
 import { useEffect, useState } from 'react';
 import type { BoardHomeProps, Scope } from '../types';
 import { HomeLoadingShell } from './HomeSkeletons';
+import {
+  authConfigPanelClassName,
+  statusTextClassName,
+} from './homeStyles';
 
 export function OrganizationWorkspaceGate({
   children,
@@ -58,9 +62,9 @@ export function OrganizationWorkspaceGate({
 
   if (!auth.orgId) {
     return (
-      <section className="auth-config-panel">
+      <section className={authConfigPanelClassName}>
         <h2>{t.organizationRequiredTitle}</h2>
-        <p className="board-home-status">{t.organizationRequiredSubtitle}</p>
+        <p className={statusTextClassName}>{t.organizationRequiredSubtitle}</p>
         <ClerkWorkspaceSwitcher />
       </section>
     );

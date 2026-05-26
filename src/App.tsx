@@ -67,7 +67,7 @@ type AuthRouteProps = {
 
 function AuthRoute({ mode, t }: AuthRouteProps) {
   return (
-    <main className="board-home auth-route-page">
+    <main className="grid h-screen place-items-center overflow-auto bg-[#f7f8fa] p-6 [background:linear-gradient(90deg,rgba(31,35,40,0.045)_1px,transparent_1px),linear-gradient(rgba(31,35,40,0.045)_1px,transparent_1px),#f7f8fa] [background-size:40px_40px]">
       <AuthPanel mode={mode} routed t={t} />
     </main>
   );

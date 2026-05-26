@@ -8,6 +8,23 @@ import { Button } from '@/components/ui/button';
 import type { BoardSummary } from '@/types';
 import { getWorkspaceToken, isBoardSnapshot } from '../homeUtils';
 import type { BoardHomeProps, HomeViewMode, Scope } from '../types';
+import { BoardPreviewPlaceholder } from './CardPreviews';
+import {
+  cardAsTileClassName,
+  cardClassName,
+  cardActionsClassName,
+  cardsGridClassName,
+  emptyGridClassName,
+  listGridClassName,
+  cardContentClassName,
+  cardMetaClassName,
+  cardTitleClassName,
+  sectionActionsClassName,
+  sectionFillClassName,
+  sectionHeaderClassName,
+  sectionTitleClassName,
+  statusTextClassName,
+} from './homeStyles';
 import { BoardCardSkeleton } from './HomeSkeletons';
 
 type SavedBoardListProps = Pick<BoardHomeProps, 'apiEndpoint' | 't' | 'onImport' | 'onNewBoard' | 'onOpenBoard'> & {
@@ -115,39 +132,39 @@ export function SavedBoardList({
   const showSkeleton = boardsQuery.isPending;
   const isBusy = loading || deleteBoardMutation.isPending || Boolean(openingBoardId);
   const showEmptyState = boards.length === 0 && !loading && !boardsQuery.isError;
-  const listClassName = [viewMode === 'cards' ? 'board-list cards' : 'board-list', showEmptyState ? 'is-empty' : ''].filter(Boolean).join(' ');
+  const listClassName = [viewMode === 'cards' ? cardsGridClassName : listGridClassName, showEmptyState ? emptyGridClassName : ''].filter(Boolean).join(' ');
 
   return (
-    <section className="board-home-section board-list-section">
-      <div className="board-home-section-header">
-        <h2>{t.savedBoards}</h2>
-        <div className="board-home-actions">
+    <section className={sectionFillClassName}>
+      <div className={sectionHeaderClassName}>
+        <h2 className={sectionTitleClassName}>{t.savedBoards}</h2>
+        <div className={sectionActionsClassName}>
           {viewToggle}
-          <Button type="button" className="primary-button" onClick={() => onNewBoard(scope)}>
+          <Button type="button" onClick={() => onNewBoard(scope)}>
             <FilePlus2 size={16} />
             {t.newBoard}
           </Button>
-          <Button type="button" variant="outline" className="ghost-button" onClick={onImport}>
+          <Button type="button" variant="outline" onClick={onImport}>
             <FileUp size={16} />
             {t.import}
           </Button>
-          <Button type="button" variant="outline" className="ghost-button" disabled={isBusy} onClick={loadBoards}>
+          <Button type="button" variant="outline" disabled={isBusy} onClick={loadBoards}>
             <RefreshCw size={16} />
             {t.refresh}
           </Button>
         </div>
       </div>
 
-      {status ? <p className="board-home-status">{status}</p> : null}
+      {status ? <p className={statusTextClassName}>{status}</p> : null}
 
       <div className={listClassName}>
-        {boardsQuery.isError ? <div className="empty-state">{t.loadFailed}</div> : null}
+        {boardsQuery.isError ? <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">{t.loadFailed}</div> : null}
         {showSkeleton ? <BoardCardSkeleton viewMode={viewMode} /> : null}
         {showEmptyState ? <EmptyListState message={t.noSavedBoards} /> : null}
         {boards.map((board) => (
           <article
             key={board.boardId}
-            className="board-card"
+            className={viewMode === 'cards' ? cardAsTileClassName : cardClassName}
             role="button"
             tabIndex={0}
             onClick={() => {
@@ -161,22 +178,17 @@ export function SavedBoardList({
             }}
           >
             {viewMode === 'cards' ? (
-              <div className="board-card-preview" aria-hidden="true">
-                <span />
-                <span />
-                <span />
-              </div>
+              <BoardPreviewPlaceholder />
             ) : null}
-            <div>
-              <h3>{board.name}</h3>
-              <p>
+            <div className={cardContentClassName}>
+              <h3 className={cardTitleClassName}>{board.name}</h3>
+              <p className={cardMetaClassName}>
                 {t.updated} {new Date(board.updatedAt).toLocaleString()}
               </p>
             </div>
-            <div className={viewMode === 'cards' ? 'card-actions' : undefined}>
+            <div className={viewMode === 'cards' ? cardActionsClassName : 'flex items-center gap-2'}>
               <Button
                 type="button"
-                className="primary-button"
                 disabled={isBusy}
                 onClick={(event) => {
                   event.stopPropagation();
@@ -190,7 +202,6 @@ export function SavedBoardList({
                 type="button"
                 variant="ghost"
                 size="icon"
-                className="icon-button"
                 title={t.deleteBoard}
                 aria-label={t.deleteBoard}
                 disabled={isBusy}

@@ -4,8 +4,8 @@ type EmptyListStateProps = {
 
 export function EmptyListState({ message }: EmptyListStateProps) {
   return (
-    <div className="empty-list-state">
-      <svg className="empty-list-illustration" viewBox="0 0 240 180" role="img" aria-hidden="true">
+    <div className="col-span-full grid w-full place-items-center gap-3 px-5 py-10 text-center">
+      <svg className="h-auto w-[min(240px,56vw)] drop-shadow-md" viewBox="0 0 240 180" role="img" aria-hidden="true">
         <defs>
           <linearGradient id="empty-list-paper" x1="36" x2="178" y1="28" y2="152" gradientUnits="userSpaceOnUse">
             <stop stopColor="#ffffff" />
@@ -29,7 +29,7 @@ export function EmptyListState({ message }: EmptyListStateProps) {
         <path d="m176 118 6 6 12-14" fill="none" stroke="#10b981" strokeLinecap="round" strokeLinejoin="round" strokeWidth="5" />
         <path d="M50 129h27M164 156h29M40 78h16M184 34h17" stroke="#dbe5f0" strokeLinecap="round" strokeWidth="4" />
       </svg>
-      <p>{message}</p>
+      <p className="m-0 text-[15px] font-bold text-slate-500">{message}</p>
     </div>
   );
 }

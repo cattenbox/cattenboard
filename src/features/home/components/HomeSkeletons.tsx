@@ -1,18 +1,42 @@
+import { Skeleton } from '@/components/ui/skeleton';
 import type { BoardHomeProps, HomeViewMode } from '../types';
+import {
+  appShellClassName,
+  brandMarkClassName,
+  cardActionsClassName,
+  cardAsTileClassName,
+  cardClassName,
+  cardContentClassName,
+  contentClassName,
+  generationPageClassName,
+  homeHeaderClassName,
+  mainClassName,
+  quickActionCardClassName,
+  quickActionCopyClassName,
+  quickActionGridClassName,
+  quickActionsSectionClassName,
+  railBrandClassName,
+  railNavClassName,
+  railSpacerClassName,
+  sectionClassName,
+  sidebarClassName,
+} from './homeStyles';
 
 export function BoardCardSkeleton({ viewMode }: { viewMode: HomeViewMode }) {
+  const isCards = viewMode === 'cards';
+
   return (
     <>
-      {Array.from({ length: viewMode === 'cards' ? 3 : 4 }).map((_, index) => (
-        <article key={index} className="board-card skeleton-card" aria-hidden="true">
-          {viewMode === 'cards' ? <div className="skeleton-media" /> : null}
-          <div>
-            <span className="skeleton-line title" />
-            <span className="skeleton-line" />
+      {Array.from({ length: isCards ? 3 : 4 }).map((_, index) => (
+        <article key={index} className={`${isCards ? cardAsTileClassName : cardClassName} pointer-events-none`} aria-hidden="true">
+          {isCards ? <Skeleton className="aspect-[1.68/1] w-full max-w-[360px] rounded-lg border border-slate-200" /> : null}
+          <div className={isCards ? 'grid w-full min-w-0 gap-2' : 'grid min-w-0 flex-1 gap-2'}>
+            <Skeleton className="h-4 w-1/2" />
+            <Skeleton className="h-3 w-2/3" />
           </div>
-          <div className={viewMode === 'cards' ? 'card-actions' : undefined}>
-            <span className="skeleton-button" />
-            <span className="skeleton-icon" />
+          <div className={isCards ? cardActionsClassName : 'flex items-center gap-2'}>
+            <Skeleton className="h-8 w-28 rounded-lg" />
+            <Skeleton className="size-9 rounded-lg" />
           </div>
         </article>
       ))}
@@ -21,19 +45,25 @@ export function BoardCardSkeleton({ viewMode }: { viewMode: HomeViewMode }) {
 }
 
 export function AgentCardSkeleton({ viewMode }: { viewMode: HomeViewMode }) {
+  const isCards = viewMode === 'cards';
+
   return (
     <>
-      {Array.from({ length: viewMode === 'cards' ? 3 : 4 }).map((_, index) => (
-        <article key={index} className="article-card skeleton-card" aria-hidden="true">
-          {viewMode === 'cards' ? <div className="agent-card-preview skeleton-media" /> : null}
-          <div className="article-card-content">
-            <span className="skeleton-line title" />
-            <span className="skeleton-line" />
+      {Array.from({ length: isCards ? 3 : 4 }).map((_, index) => (
+        <article key={index} className={`${isCards ? cardAsTileClassName : cardClassName} pointer-events-none`} aria-hidden="true">
+          {isCards ? <Skeleton className="aspect-[1.68/1] w-full max-w-[360px] rounded-lg border border-slate-200" /> : null}
+          <div className={`${cardContentClassName} w-full`}>
+            <Skeleton className="h-4 w-1/2" />
+            <Skeleton className="h-3 w-3/4" />
           </div>
-          <div className={viewMode === 'cards' ? 'card-actions' : undefined}>
-            <span className="skeleton-button" />
-            <span className="skeleton-icon" />
-          </div>
+          {isCards ? (
+            <div className={cardActionsClassName}>
+              <Skeleton className="h-8 w-28 rounded-lg" />
+              <Skeleton className="size-9 rounded-lg" />
+            </div>
+          ) : (
+            <Skeleton className="size-9 shrink-0 rounded-lg" />
+          )}
         </article>
       ))}
     </>
@@ -42,60 +72,60 @@ export function AgentCardSkeleton({ viewMode }: { viewMode: HomeViewMode }) {
 
 export function HomeLoadingShell({ t }: Pick<BoardHomeProps, 't'>) {
   return (
-    <div className="home-app-shell home-loading-shell" role="status" aria-live="polite" aria-busy="true">
-      <aside className="home-sidebar" aria-hidden="true">
-        <div className="home-rail-brand">
-          <div className="mark" />
+    <div className={`${appShellClassName} pointer-events-none`} role="status" aria-live="polite" aria-busy="true">
+      <aside className={sidebarClassName} aria-hidden="true">
+        <div className={railBrandClassName}>
+          <div className={brandMarkClassName} />
         </div>
-        <div className="home-rail-nav">
-          <div className="home-loading-rail-item active" />
-          <div className="home-loading-rail-item" />
-          <div className="home-loading-rail-item" />
-          <div className="home-loading-rail-item" />
+        <div className={`${railNavClassName} mt-4`}>
+          <Skeleton className="size-10 rounded-lg bg-[rgba(var(--theme-rgb),0.14)]" />
+          <Skeleton className="size-10 rounded-lg" />
+          <Skeleton className="size-10 rounded-lg" />
+          <Skeleton className="size-10 rounded-lg" />
         </div>
-        <div className="home-rail-spacer" />
-        <div className="home-loading-rail-item" />
+        <div className={railSpacerClassName} />
+        <Skeleton className="size-10 rounded-lg" />
       </aside>
 
-      <div className="home-main">
-        <header className="board-home-header rounded-none border-0 bg-transparent shadow-none backdrop-blur-none">
-          <div className="home-loading-heading">
-            <div className="home-loading-line short" />
-            <div className="home-loading-line title" />
+      <div className={mainClassName}>
+        <header className={homeHeaderClassName}>
+          <div className="grid gap-2">
+            <Skeleton className="h-3 w-28 rounded-lg" />
+            <Skeleton className="h-4 w-52 rounded-lg" />
           </div>
-          <div className="home-loading-actions">
-            <div className="home-loading-dot" />
-            <div className="home-loading-dot" />
-            <div className="home-loading-avatar" />
+          <div className="flex items-center gap-2">
+            <Skeleton className="size-9 rounded-lg" />
+            <Skeleton className="size-9 rounded-lg" />
+            <Skeleton className="size-9 rounded-full" />
           </div>
         </header>
-        <div className="home-content">
-          <div className="home-generation-page">
-            <section className="board-home-section min-h-[248px] home-loading-composer">
-              <div className="home-loading-composer-title">
-                <div className="home-loading-dot warm" />
+        <div className={contentClassName}>
+          <div className={generationPageClassName}>
+            <section className={`${sectionClassName} min-h-[248px]`}>
+              <div className="flex items-start gap-3">
+                <Skeleton className="size-9 rounded-lg bg-[rgba(var(--theme-rgb),0.12)]" />
                 <div>
-                  <div className="home-loading-line heading" />
-                  <div className="home-loading-line copy" />
+                  <Skeleton className="h-4 w-44 rounded-lg" />
+                  <Skeleton className="mt-2 h-3 w-64 rounded-lg" />
                 </div>
               </div>
-              <div className="home-loading-textarea" />
-              <div className="home-loading-controls">
-                <div className="home-loading-pill" />
-                <div className="home-loading-pill wide" />
-                <div className="home-loading-button" />
+              <Skeleton className="mt-4 h-16 w-full rounded-lg" />
+              <div className="flex items-center gap-2">
+                <Skeleton className="h-9 w-24 rounded-lg" />
+                <Skeleton className="h-9 w-44 rounded-lg" />
+                <Skeleton className="h-9 w-24 rounded-lg" />
               </div>
             </section>
-            <section className="quick-actions-section" aria-hidden="true">
-              <div className="home-loading-line section" />
-              <div className="quick-action-grid">
+            <section className={quickActionsSectionClassName} aria-hidden="true">
+              <Skeleton className="h-4 w-24 rounded-lg" />
+              <div className={quickActionGridClassName}>
                 {Array.from({ length: 6 }).map((_, index) => (
-                  <div key={index} className="quick-action-card home-loading-card">
-                    <div className="quick-action-art" />
-                    <div className="quick-action-copy">
-                      <div className="home-loading-line card-title" />
-                      <div className="home-loading-line card-copy" />
-                      <div className="home-loading-pill small" />
+                  <div key={index} className={`${quickActionCardClassName} min-h-[190px] p-3`}>
+                    <Skeleton className="h-24 w-full rounded-lg" />
+                    <div className={quickActionCopyClassName}>
+                      <Skeleton className="h-4 w-28 rounded-lg" />
+                      <Skeleton className="h-3 w-36 rounded-lg" />
+                      <Skeleton className="h-8 w-28 rounded-lg" />
                     </div>
                   </div>
                 ))}
@@ -103,7 +133,7 @@ export function HomeLoadingShell({ t }: Pick<BoardHomeProps, 't'>) {
             </section>
           </div>
         </div>
-        <span className="home-loading-status">{t.loading}</span>
+        <span className="fixed bottom-5 left-1/2 -translate-x-1/2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-500 shadow-sm">{t.loading}</span>
       </div>
     </div>
   );

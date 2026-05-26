@@ -4,6 +4,7 @@ import { ArrowLeft, Bot, Save, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AuthPanel } from '@/components/AuthPanel';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   Sidebar,
   SidebarContent,
@@ -15,6 +16,26 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { LanguageToggle } from '@/components/LanguageToggle';
 import { ThemeToggle } from '@/components/ThemeToggle';
+import {
+  appShellClassName,
+  authActionsClassName,
+  authConfigPanelClassName,
+  brandClassName,
+  brandMarkClassName,
+  eyebrowClassName,
+  gridPageClassName,
+  headerActionsClassName,
+  mainClassName,
+  pageTitleClassName,
+  railBrandClassName,
+  railButtonClassName,
+  railNavClassName,
+  sidebarClassName,
+  sidebarContentClassName,
+  statusTextClassName,
+  subpageContentClassName,
+  subpageHeaderClassName,
+} from '@/features/home/components/homeStyles';
 import type { Messages } from '@/i18n';
 import type { AgentDocument, Language } from '@/types';
 
@@ -44,17 +65,17 @@ function makeExcerpt(text: string) {
 
 function AgentEditorSkeleton() {
   return (
-    <div className="article-document-skeleton" aria-hidden="true">
-      <span className="article-skeleton-title" />
-      <div className="article-skeleton-block">
-        <span className="article-skeleton-line wide" />
-        <span className="article-skeleton-line" />
-        <span className="article-skeleton-line short" />
+    <div className="grid gap-6" aria-hidden="true">
+      <Skeleton className="h-9 w-1/2 rounded-lg" />
+      <div className="grid gap-3">
+        <Skeleton className="h-4 w-full rounded-lg" />
+        <Skeleton className="h-4 w-5/6 rounded-lg" />
+        <Skeleton className="h-4 w-1/3 rounded-lg" />
       </div>
-      <div className="article-skeleton-block compact">
-        <span className="article-skeleton-line medium" />
-        <span className="article-skeleton-line wide" />
-        <span className="article-skeleton-line" />
+      <div className="grid gap-3">
+        <Skeleton className="h-4 w-1/2 rounded-lg" />
+        <Skeleton className="h-4 w-full rounded-lg" />
+        <Skeleton className="h-4 w-4/5 rounded-lg" />
       </div>
     </div>
   );
@@ -326,15 +347,15 @@ function AgentEditor({
   }, [changeVersion, improving, loading, saveAgent, saving]);
 
   return (
-    <section className="article-workspace agent-workspace">
-      <div className="article-page agent-page" aria-busy={loading}>
+    <section className="grid min-h-[calc(100vh-150px)] w-full items-start justify-center p-0">
+      <div className="mx-auto w-[min(920px,calc(100vw-104px))] rounded-lg border border-slate-200 bg-white p-10 shadow-sm max-[680px]:w-full max-[680px]:p-5" aria-busy={loading}>
         {loading ? (
           <AgentEditorSkeleton />
         ) : (
           <>
             <Textarea
               ref={nameInputRef}
-              className="article-page-title"
+              className="mb-5 w-full resize-none border-0 bg-transparent p-0 text-4xl font-black leading-tight text-slate-950 shadow-none outline-none focus-visible:ring-0 max-[680px]:text-3xl"
               value={name}
               rows={1}
               aria-label={t.agentName}
@@ -344,13 +365,14 @@ function AgentEditor({
                 markDirty();
               }}
             />
-            <div className="agent-prompt-field">
+            <div className="grid gap-3">
               <span>
                 <Bot size={16} />
                 {t.agentPrompt}
               </span>
-              <div className="agent-prompt-editor">
+              <div className="grid gap-3">
                 <Textarea
+                  className="min-h-[460px]"
                   value={prompt}
                   aria-label={t.agentPrompt}
                   placeholder={t.agentPromptPlaceholder}
@@ -359,13 +381,13 @@ function AgentEditor({
                     markDirty();
                   }}
                 />
-                <div className="agent-prompt-actions">
-                  {saveStatus ? <span className="save-status">{saveStatus}</span> : null}
-                  <Button type="button" variant="outline" className="ghost-button" disabled={loading || saving || improving} onClick={() => void improveAgent()}>
+                <div className="flex items-center gap-2">
+                  {saveStatus ? <span className="m-0 text-sm text-slate-500">{saveStatus}</span> : null}
+                  <Button type="button" variant="outline" disabled={loading || saving || improving} onClick={() => void improveAgent()}>
                     <Sparkles size={16} />
                     {improving ? t.improvingAgent : t.improveAgent}
                   </Button>
-                  <Button type="button" className="primary-button" disabled={loading || saving || improving} onClick={() => void saveAgent('manual')}>
+                  <Button type="button" disabled={loading || saving || improving} onClick={() => void saveAgent('manual')}>
                     <Save size={16} />
                     {loading || saving ? t.loading : t.save}
                   </Button>
@@ -384,37 +406,37 @@ export function AgentLibrary(props: AgentLibraryProps) {
 
   if (!authEnabled) {
     return (
-      <main className="board-home board-home-dashboard agent-library-page">
-        <div className="auth-home-actions">
+      <main className={gridPageClassName}>
+        <div className={authActionsClassName}>
           <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
           <ThemeToggle t={t} />
         </div>
-        <section className="auth-config-panel">
-          <p className="board-home-status">{t.authSetupRequired}</p>
+        <section className={authConfigPanelClassName}>
+          <p className={statusTextClassName}>{t.authSetupRequired}</p>
         </section>
       </main>
     );
   }
 
   return (
-    <main className="board-home board-home-dashboard agent-library-page">
+    <main className={gridPageClassName}>
       <SignedOut>
-        <div className="auth-home-actions">
+        <div className={authActionsClassName}>
           <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
           <ThemeToggle t={t} />
         </div>
         <AuthPanel t={t} />
       </SignedOut>
       <SignedIn>
-        <SidebarProvider className="home-app-shell subpage-app-shell agent-app-shell">
-          <Sidebar className="home-sidebar agent-sidebar" collapsible="none" aria-label={t.agentLibrary}>
-            <SidebarContent>
-              <div className="home-rail-brand" aria-hidden="true">
-                <div className="mark" />
+        <SidebarProvider className={appShellClassName}>
+          <Sidebar className={sidebarClassName} collapsible="none" aria-label={t.agentLibrary}>
+            <SidebarContent className={sidebarContentClassName}>
+              <div className={railBrandClassName} aria-hidden="true">
+                <div className={brandMarkClassName} />
               </div>
-              <SidebarMenu className="home-rail-nav" aria-label={t.agentLibrary}>
+              <SidebarMenu className={`${railNavClassName} mt-4`} aria-label={t.agentLibrary}>
                 <SidebarMenuItem>
-                  <SidebarMenuButton type="button" title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
+                  <SidebarMenuButton type="button" className={railButtonClassName} title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
                     <ArrowLeft size={16} />
                     <span>{t.backToBoards}</span>
                   </SidebarMenuButton>
@@ -423,22 +445,22 @@ export function AgentLibrary(props: AgentLibraryProps) {
             </SidebarContent>
           </Sidebar>
 
-          <div className="home-main subpage-main agent-main">
-            <header className="board-home-header subpage-main-header agent-main-header rounded-none border-0 bg-transparent shadow-none backdrop-blur-none">
-              <div className="brand">
+          <div className={mainClassName}>
+            <header className={subpageHeaderClassName}>
+              <div className={brandClassName}>
                 <div>
-                  <span className="home-eyebrow">{t.agents}</span>
-                  <h1 className="board-home-title">{t.agentLibrary}</h1>
-                  <p>{t.agentLibrarySubtitle}</p>
+                  <span className={eyebrowClassName}>{t.agents}</span>
+                  <h1 className={pageTitleClassName}>{t.agentLibrary}</h1>
+                  <p className={statusTextClassName}>{t.agentLibrarySubtitle}</p>
                 </div>
               </div>
-              <div className="board-home-actions">
+              <div className={headerActionsClassName}>
                 <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
                 <ThemeToggle t={t} />
                 <UserButton />
               </div>
             </header>
-            <div className="home-content subpage-content agent-editor-page">
+            <div className={subpageContentClassName}>
               <AgentEditor {...props} />
             </div>
           </div>

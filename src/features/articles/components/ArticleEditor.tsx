@@ -28,6 +28,25 @@ import type { ArticleLibraryProps } from '../types';
 import { ArticleBubbleMenu } from './ArticleBubbleMenu';
 import { ArticleEditorSkeleton } from './ArticleSkeletons';
 
+const articleEditorSurfaceClassName = [
+  'min-h-[420px] text-base leading-7 text-slate-800 outline-none',
+  '[&_h1]:mb-3 [&_h1]:mt-6 [&_h1]:text-3xl [&_h1]:font-black [&_h1]:text-slate-950',
+  '[&_h2]:mb-3 [&_h2]:mt-6 [&_h2]:text-2xl [&_h2]:font-black [&_h2]:text-slate-950',
+  '[&_h3]:mb-3 [&_h3]:mt-6 [&_h3]:text-xl [&_h3]:font-black [&_h3]:text-slate-950',
+  '[&_p]:my-3 [&_a]:text-[color:var(--theme)] [&_a]:underline [&_a]:underline-offset-4',
+  '[&_img]:my-5 [&_img]:block [&_img]:max-h-[520px] [&_img]:max-w-full [&_img]:rounded-lg [&_img]:shadow-lg',
+  '[&_table]:my-5 [&_table]:w-full [&_table]:table-fixed [&_table]:overflow-hidden [&_table]:rounded-lg [&_table]:border [&_table]:border-slate-300',
+  '[&_td]:relative [&_td]:min-w-[72px] [&_td]:border [&_td]:border-slate-300 [&_td]:px-3 [&_td]:py-2 [&_td]:align-top',
+  '[&_th]:relative [&_th]:min-w-[72px] [&_th]:border [&_th]:border-slate-300 [&_th]:bg-slate-50 [&_th]:px-3 [&_th]:py-2 [&_th]:align-top [&_th]:font-bold [&_th]:text-slate-950',
+  '[&_blockquote]:my-4 [&_blockquote]:border-l-4 [&_blockquote]:border-slate-300 [&_blockquote]:pl-4 [&_blockquote]:text-slate-600',
+  '[&_pre]:my-4 [&_pre]:overflow-auto [&_pre]:rounded-lg [&_pre]:bg-slate-950 [&_pre]:p-4 [&_pre]:text-sm [&_pre]:text-slate-50',
+  '[&_code]:rounded [&_code]:bg-slate-100 [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:text-sm [&_code]:text-slate-900 [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:text-slate-50',
+  '[&_.article-callout]:my-4 [&_.article-callout]:flex [&_.article-callout]:gap-3 [&_.article-callout]:rounded-lg [&_.article-callout]:border [&_.article-callout]:border-[rgba(var(--theme-rgb),0.16)] [&_.article-callout]:bg-[rgba(var(--theme-rgb),0.06)] [&_.article-callout]:p-4',
+  '[&_.article-callout-icon]:grid [&_.article-callout-icon]:size-6 [&_.article-callout-icon]:shrink-0 [&_.article-callout-icon]:place-items-center [&_.article-callout-icon]:rounded-full [&_.article-callout-icon]:bg-[color:var(--theme)] [&_.article-callout-icon]:text-sm [&_.article-callout-icon]:font-bold [&_.article-callout-icon]:text-white',
+  '[&_.article-board-embed]:my-4 [&_.article-board-embed]:grid [&_.article-board-embed]:cursor-pointer [&_.article-board-embed]:grid-cols-[120px_minmax(0,1fr)] [&_.article-board-embed]:gap-4 [&_.article-board-embed]:rounded-lg [&_.article-board-embed]:border [&_.article-board-embed]:border-slate-200 [&_.article-board-embed]:bg-white [&_.article-board-embed]:p-3 [&_.article-board-embed]:shadow-sm',
+  '[&_.article-board-embed-preview]:h-20 [&_.article-board-embed-preview]:rounded-lg [&_.article-board-embed-preview]:bg-slate-100 [&_.article-board-embed-content]:grid [&_.article-board-embed-content]:content-center [&_.article-board-embed-content]:gap-1',
+].join(' ');
+
 function hasTableBlock(nodes: JSONContent[]) {
   const visit = (node: JSONContent): boolean => node.type === 'table' || Boolean(node.content?.some(visit));
   return nodes.some(visit);
@@ -134,7 +153,7 @@ export function ArticleEditor({
     content: emptyContent,
     editorProps: {
       attributes: {
-        class: 'article-editor-surface',
+        class: articleEditorSurfaceClassName,
       },
       handleKeyDown: (_view, event) => {
         if (event.key === 'Escape') {
@@ -640,25 +659,25 @@ export function ArticleEditor({
   }, [articleChangeVersion, articleLoading, editor, generatingContent, optimizing, saveArticle]);
 
   return (
-    <section className="article-workspace">
-      <div className="article-page-chrome">
-        <div className="article-page-actions">
-          <Button type="button" className="primary-button" disabled={articleLoading || saving} onClick={() => void saveArticle('manual')}>
+    <section className="grid min-h-[calc(100vh-150px)] w-full items-start justify-center p-0">
+      <div className="mb-3 flex w-full justify-end">
+        <div className="flex items-center gap-2">
+          <Button type="button" disabled={articleLoading || saving} onClick={() => void saveArticle('manual')}>
             <Save size={16} />
             {articleLoading || saving ? t.loading : t.save}
           </Button>
-          {articleSaveStatus ? <span className="save-status">{articleSaveStatus}</span> : null}
+          {articleSaveStatus ? <span className="m-0 text-sm text-slate-500">{articleSaveStatus}</span> : null}
         </div>
       </div>
 
-      <div className="article-page" aria-busy={articleLoading}>
+      <div className="mx-auto w-[min(860px,calc(100vw-104px))] rounded-lg border border-slate-200 bg-white p-10 shadow-sm max-[680px]:w-full max-[680px]:p-5" aria-busy={articleLoading}>
         {articleLoading ? (
           <ArticleEditorSkeleton />
         ) : (
           <>
             <Textarea
               ref={titleInputRef}
-              className="article-page-title"
+              className="mb-5 w-full resize-none border-0 bg-transparent p-0 text-4xl font-black leading-tight text-slate-950 shadow-none outline-none focus-visible:ring-0 max-[680px]:text-3xl"
               value={title}
               rows={1}
               aria-label={t.articleTitle}
@@ -693,7 +712,7 @@ export function ArticleEditor({
           />
         ) : null}
         {aiPromptOpen && !articleLoading ? (
-          <div className="article-ai-command" role="dialog" aria-label={t.commandAiWrite}>
+          <div className="fixed left-1/2 top-28 z-[130] grid w-[min(520px,calc(100vw-40px))] -translate-x-1/2 gap-2 rounded-lg border border-slate-200 bg-white p-4 shadow-xl" role="dialog" aria-label={t.commandAiWrite}>
             <div>
               <Sparkles size={16} />
               <strong>{t.commandAiWrite}</strong>
@@ -710,11 +729,11 @@ export function ArticleEditor({
                 }
               }}
             />
-            <div className="article-ai-command-actions">
-              <Button type="button" variant="outline" className="ghost-button" disabled={generatingContent} onClick={() => setAiPromptOpen(false)}>
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="outline" disabled={generatingContent} onClick={() => setAiPromptOpen(false)}>
                 {t.close}
               </Button>
-              <Button type="button" className="primary-button" disabled={generatingContent} onClick={() => void generateContent()}>
+              <Button type="button" disabled={generatingContent} onClick={() => void generateContent()}>
                 <Sparkles size={16} />
                 {generatingContent ? t.generatingContent : t.generateContent}
               </Button>
@@ -722,10 +741,10 @@ export function ArticleEditor({
           </div>
         ) : null}
         {boardPickerOpen && !articleLoading ? (
-          <div className="article-board-picker floating">
-            {availableBoards.length === 0 ? <div className="empty-state compact">{t.noAvailableBoards}</div> : null}
+          <div className="fixed left-1/2 top-28 z-[130] grid w-[min(520px,calc(100vw-40px))] -translate-x-1/2 gap-2 rounded-lg border border-slate-200 bg-white p-2 shadow-xl">
+            {availableBoards.length === 0 ? <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">{t.noAvailableBoards}</div> : null}
             {availableBoards.map((board) => (
-              <Button key={board.boardId} type="button" variant="ghost" onClick={() => insertBoardEmbed(board)}>
+              <Button key={board.boardId} type="button" variant="ghost" className="w-full justify-start text-left" onClick={() => insertBoardEmbed(board)}>
                 <FolderOpen size={16} />
                 <span>
                   <strong>{board.name}</strong>
@@ -736,12 +755,12 @@ export function ArticleEditor({
           </div>
         ) : null}
         {slashMenu.open && !articleLoading ? (
-          <div className="slash-command-menu" style={{ left: slashMenu.x, top: slashMenu.y }}>
-            <div className="slash-command-menu-title">{t.slashCommands}</div>
+          <div className="fixed z-[130] grid max-h-[360px] w-[280px] gap-2 overflow-auto rounded-lg border border-slate-200 bg-white p-2 shadow-xl" style={{ left: slashMenu.x, top: slashMenu.y }}>
+            <div className="text-xs font-semibold text-slate-500">{t.slashCommands}</div>
             {(visibleSlashCommands.length ? visibleSlashCommands : slashCommands).map((command) => {
               const Icon = command.icon;
               return (
-                <Button key={command.id} type="button" variant="ghost" onMouseDown={(event) => event.preventDefault()} onClick={() => runSlashCommand(command.id)}>
+                <Button key={command.id} type="button" variant="ghost" className="w-full justify-start text-left" onMouseDown={(event) => event.preventDefault()} onClick={() => runSlashCommand(command.id)}>
                   <Icon size={16} />
                   <span>
                     <strong>{command.label}</strong>

@@ -244,23 +244,6 @@
     @apply fixed z-30 resize-none rounded-lg border-2 border-cyan-600 bg-white/95 px-3 py-2.5 text-slate-700 shadow-[0_14px_38px_rgba(15,23,42,0.18)] outline-none;
   }
 
-  .board-home {
-    @apply h-screen overflow-auto bg-[#f7f8fa] p-6;
-    background:
-      linear-gradient(90deg, rgba(31, 35, 40, 0.045) 1px, transparent 1px),
-      linear-gradient(rgba(31, 35, 40, 0.045) 1px, transparent 1px),
-      #f7f8fa;
-    background-size: 40px 40px;
-  }
-
-  .board-home-dashboard {
-    @apply p-0;
-  }
-
-  .auth-route-page {
-    @apply grid place-items-center p-6;
-  }
-
   .board-home-header,
   .board-home-section,
   .home-sidebar,

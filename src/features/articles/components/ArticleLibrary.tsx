@@ -11,6 +11,26 @@ import {
 } from '@/components/ui/sidebar';
 import { LanguageToggle } from '@/components/LanguageToggle';
 import { ThemeToggle } from '@/components/ThemeToggle';
+import {
+  appShellClassName,
+  authActionsClassName,
+  authConfigPanelClassName,
+  brandClassName,
+  brandMarkClassName,
+  eyebrowClassName,
+  gridPageClassName,
+  headerActionsClassName,
+  mainClassName,
+  pageTitleClassName,
+  railBrandClassName,
+  railButtonClassName,
+  railNavClassName,
+  sidebarClassName,
+  sidebarContentClassName,
+  statusTextClassName,
+  subpageContentClassName,
+  subpageHeaderClassName,
+} from '@/features/home/components/homeStyles';
 import { createArticleId } from '../articleContent';
 import type { ArticleLibraryProps } from '../types';
 import { ArticleEditor } from './ArticleEditor';
@@ -23,37 +43,37 @@ export function ArticleLibrary(props: ArticleLibraryProps) {
 
   if (!authEnabled) {
     return (
-      <main className="board-home board-home-dashboard article-library-page">
-        <div className="auth-home-actions">
+      <main className={gridPageClassName}>
+        <div className={authActionsClassName}>
           <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
           <ThemeToggle t={t} />
         </div>
-        <section className="auth-config-panel">
-          <p className="board-home-status">{t.authSetupRequired}</p>
+        <section className={authConfigPanelClassName}>
+          <p className={statusTextClassName}>{t.authSetupRequired}</p>
         </section>
       </main>
     );
   }
 
   return (
-    <main className="board-home board-home-dashboard article-library-page">
+    <main className={gridPageClassName}>
       <SignedOut>
-        <div className="auth-home-actions">
+        <div className={authActionsClassName}>
           <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
           <ThemeToggle t={t} />
         </div>
         <AuthPanel t={t} />
       </SignedOut>
       <SignedIn>
-        <SidebarProvider className="home-app-shell subpage-app-shell article-app-shell">
-          <Sidebar className="home-sidebar article-sidebar" collapsible="none" aria-label={t.articleLibrary}>
-            <SidebarContent>
-              <div className="home-rail-brand" aria-hidden="true">
-                <div className="mark" />
+        <SidebarProvider className={appShellClassName}>
+          <Sidebar className={sidebarClassName} collapsible="none" aria-label={t.articleLibrary}>
+            <SidebarContent className={sidebarContentClassName}>
+              <div className={railBrandClassName} aria-hidden="true">
+                <div className={brandMarkClassName} />
               </div>
-              <SidebarMenu className="home-rail-nav" aria-label={t.articleLibrary}>
+              <SidebarMenu className={`${railNavClassName} mt-4`} aria-label={t.articleLibrary}>
                 <SidebarMenuItem>
-                  <SidebarMenuButton type="button" title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
+                  <SidebarMenuButton type="button" className={railButtonClassName} title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
                     <ArrowLeft size={16} />
                     <span>{t.backToBoards}</span>
                   </SidebarMenuButton>
@@ -62,22 +82,22 @@ export function ArticleLibrary(props: ArticleLibraryProps) {
             </SidebarContent>
           </Sidebar>
 
-          <div className="home-main subpage-main article-main">
-            <header className="board-home-header subpage-main-header article-main-header rounded-none border-0 bg-transparent shadow-none backdrop-blur-none">
-              <div className="brand">
+          <div className={mainClassName}>
+            <header className={subpageHeaderClassName}>
+              <div className={brandClassName}>
                 <div>
-                  <span className="home-eyebrow">{t.articles}</span>
-                  <h1 className="board-home-title">{t.articleLibrary}</h1>
-                  <p>{t.articleLibrarySubtitle}</p>
+                  <span className={eyebrowClassName}>{t.articles}</span>
+                  <h1 className={pageTitleClassName}>{t.articleLibrary}</h1>
+                  <p className={statusTextClassName}>{t.articleLibrarySubtitle}</p>
                 </div>
               </div>
-              <div className="board-home-actions">
+              <div className={headerActionsClassName}>
                 <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
                 <ThemeToggle t={t} />
                 <UserButton />
               </div>
             </header>
-            <div className="home-content subpage-content article-editor-page">
+            <div className={subpageContentClassName}>
               <ArticleEditor
                 articleId={props.articleId || createArticleId()}
                 authEnabled={props.authEnabled}

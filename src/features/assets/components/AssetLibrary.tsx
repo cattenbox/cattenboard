@@ -6,6 +6,7 @@ import { EmptyListState } from '@/components/EmptyListState';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   Sidebar,
   SidebarContent,
@@ -17,6 +18,42 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { LanguageToggle } from '@/components/LanguageToggle';
 import { ThemeToggle } from '@/components/ThemeToggle';
+import {
+  appShellClassName,
+  assetCardBodyClassName,
+  assetCardClassName,
+  assetGridClassName,
+  assetPreviewClassName,
+  authActionsClassName,
+  authConfigPanelClassName,
+  brandClassName,
+  brandMarkClassName,
+  cardMetaClassName,
+  cardTitleClassName,
+  emptyGridClassName,
+  eyebrowClassName,
+  gridPageClassName,
+  headerActionsClassName,
+  mainClassName,
+  modalBackdropClassName,
+  modalHeaderClassName,
+  modalPanelClassName,
+  modalSubtitleClassName,
+  modalTitleClassName,
+  pageTitleClassName,
+  railBrandClassName,
+  railButtonClassName,
+  railNavClassName,
+  sectionActionsClassName,
+  sectionFillClassName,
+  sectionHeaderClassName,
+  sectionTitleClassName,
+  sidebarClassName,
+  sidebarContentClassName,
+  statusTextClassName,
+  subpageContentClassName,
+  subpageHeaderClassName,
+} from '@/features/home/components/homeStyles';
 import type { Messages } from '@/i18n';
 import type { AssetItem, Language } from '@/types';
 
@@ -50,12 +87,12 @@ function AssetCardSkeleton() {
   return (
     <>
       {Array.from({ length: 3 }).map((_, index) => (
-        <article key={index} className="asset-card skeleton-card asset-card-skeleton" aria-hidden="true">
-          <div className="asset-preview asset-preview-skeleton" />
-          <div className="asset-card-body">
-            <span className="skeleton-line title" />
-            <span className="skeleton-line" />
-            <span className="skeleton-line" />
+        <article key={index} className={`${assetCardClassName} pointer-events-none`} aria-hidden="true">
+          <Skeleton className={`${assetPreviewClassName} rounded-none`} />
+          <div className={assetCardBodyClassName}>
+            <Skeleton className="h-4 w-2/3 rounded-lg" />
+            <Skeleton className="h-3 w-full rounded-lg" />
+            <Skeleton className="h-3 w-1/2 rounded-lg" />
           </div>
         </article>
       ))}
@@ -290,13 +327,13 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
 
   return (
     <>
-      <section className="board-home-section asset-library-section">
-        <div className="board-home-section-header">
-          <h2>{t.assets}</h2>
-          <div className="board-home-actions">
+      <section className={sectionFillClassName}>
+        <div className={sectionHeaderClassName}>
+          <h2 className={sectionTitleClassName}>{t.assets}</h2>
+          <div className={sectionActionsClassName}>
             <Input
               ref={fileInputRef}
-              className="file-input"
+              className="hidden"
               type="file"
               accept="image/*,video/*"
               multiple
@@ -305,28 +342,28 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
                 event.target.value = '';
               }}
             />
-            <Button type="button" className="primary-button" disabled={loading} onClick={() => setIsAddOpen(true)}>
+            <Button type="button" disabled={loading} onClick={() => setIsAddOpen(true)}>
               <Plus size={16} />
               {t.addAsset}
             </Button>
-            <Button type="button" variant="outline" className="ghost-button" disabled={loading} onClick={loadAssets}>
+            <Button type="button" variant="outline" disabled={loading} onClick={loadAssets}>
               <RefreshCw size={16} />
               {t.refresh}
             </Button>
           </div>
         </div>
 
-        {status ? <p className="board-home-status">{status}</p> : null}
+        {status ? <p className={statusTextClassName}>{status}</p> : null}
 
-        <div className={showEmptyState ? 'asset-grid is-empty' : 'asset-grid'}>
+        <div className={showEmptyState ? `${assetGridClassName} ${emptyGridClassName}` : assetGridClassName}>
           {showAssetSkeletons ? <AssetCardSkeleton /> : null}
           {showEmptyState ? <EmptyListState message={t.noAssets} /> : null}
           {!showAssetSkeletons ? assets.map((asset) => (
-            <article key={asset.assetId} className="asset-card">
+            <article key={asset.assetId} className={assetCardClassName}>
               <Button
                 type="button"
                 variant="ghost"
-                className="asset-card-open"
+                className="grid h-auto min-h-0 w-full grid-rows-[auto_1fr] items-stretch justify-stretch p-0 text-left whitespace-normal"
                 aria-label={asset.name}
                 onPointerUp={(event) => {
                   if (event.button !== 0) return;
@@ -334,27 +371,27 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
                 }}
                 onClick={() => setPreviewAsset(asset)}
               >
-                <div className="asset-preview">
+                <div className={assetPreviewClassName}>
                   {asset.kind === 'image' ? (
-                    <img src={asset.dataUrl} alt={asset.name} />
+                    <img className="block h-full w-full object-cover" src={asset.dataUrl} alt={asset.name} />
                   ) : (
-                    <video src={asset.dataUrl} muted playsInline preload="metadata" />
+                    <video className="block h-full w-full object-cover" src={asset.dataUrl} muted playsInline preload="metadata" />
                   )}
                 </div>
-                <div className="asset-card-body">
-                  <h3>{asset.name}</h3>
-                  <p>
+                <div className={assetCardBodyClassName}>
+                  <h3 className={cardTitleClassName}>{asset.name}</h3>
+                  <p className={`${cardMetaClassName} flex items-center gap-2`}>
                     <span>{asset.kind === 'image' ? t.imageAsset : t.videoAsset}</span>
                     <span>{new Date(asset.updatedAt).toLocaleString()}</span>
                   </p>
-                  {asset.prompt ? <p className="asset-prompt">{asset.prompt}</p> : null}
+                  {asset.prompt ? <p className="text-xs text-slate-500">{asset.prompt}</p> : null}
                 </div>
               </Button>
               <Button
                 type="button"
                 variant="ghost"
                 size="icon"
-                className="icon-button asset-delete-button"
+                className="absolute right-2 top-2"
                 title={t.deleteAsset}
                 aria-label={t.deleteAsset}
                 disabled={loading}
@@ -368,7 +405,7 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
               <Button
                 type="button"
                 variant="outline"
-                className="ghost-button asset-delete-inline"
+                className="m-3 mt-0"
                 disabled={loading}
                 onClick={(event) => {
                   event.stopPropagation();
@@ -384,19 +421,19 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
       </section>
 
       {isAddOpen ? (
-        <div className="modal-backdrop" role="presentation" onMouseDown={() => setIsAddOpen(false)}>
-          <section className="asset-modal" role="dialog" aria-modal="true" aria-labelledby="asset-modal-title" onMouseDown={(event) => event.stopPropagation()}>
-            <div className="asset-modal-header">
+        <div className={modalBackdropClassName} role="presentation" onMouseDown={() => setIsAddOpen(false)}>
+          <section className={modalPanelClassName} role="dialog" aria-modal="true" aria-labelledby="asset-modal-title" onMouseDown={(event) => event.stopPropagation()}>
+            <div className={modalHeaderClassName}>
               <div>
-                <h2 id="asset-modal-title">{t.addAsset}</h2>
-                <p>{t.addAssetSubtitle}</p>
+                <h2 className={modalTitleClassName} id="asset-modal-title">{t.addAsset}</h2>
+                <p className={modalSubtitleClassName}>{t.addAssetSubtitle}</p>
               </div>
-              <Button type="button" variant="ghost" size="icon" className="icon-button" title={t.close} aria-label={t.close} onClick={() => setIsAddOpen(false)}>
+              <Button type="button" variant="ghost" size="icon" title={t.close} aria-label={t.close} onClick={() => setIsAddOpen(false)}>
                 <X size={16} />
               </Button>
             </div>
 
-            <div className="segmented-tabs" role="tablist" aria-label={t.addAsset}>
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1" role="tablist" aria-label={t.addAsset}>
               <Button type="button" variant="ghost" className={activeTab === 'upload' ? 'active' : ''} onClick={() => setActiveTab('upload')}>
                 <Upload size={16} />
                 {t.uploadAsset}
@@ -411,7 +448,7 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
               <Button
                 type="button"
                 variant="ghost"
-                className={dragActive ? 'drop-zone active' : 'drop-zone'}
+                className={`grid place-items-center gap-3 rounded-lg border border-dashed p-8 text-center ${dragActive ? 'border-[color:var(--theme)] bg-[rgba(var(--theme-rgb),0.08)]' : 'border-slate-300 bg-slate-50'}`}
                 onClick={() => fileInputRef.current?.click()}
                 onDragEnter={(event) => {
                   event.preventDefault();
@@ -436,9 +473,9 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
                 <span>{t.dropAssetSubtitle}</span>
               </Button>
             ) : (
-              <div className="asset-generator in-modal">
+              <div className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
                 <Textarea value={prompt} placeholder={t.promptPlaceholder} onChange={(event) => setPrompt(event.target.value)} />
-                <div className="asset-generator-actions">
+                <div className="flex items-center gap-2">
                   <Select value={size} onValueChange={setSize}>
                     <SelectTrigger aria-label={t.generateImage}>
                       <SelectValue />
@@ -449,11 +486,11 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
                       <SelectItem value="1536x1024">1536 x 1024</SelectItem>
                     </SelectContent>
                   </Select>
-                  <Button type="button" variant="outline" className="ghost-button" disabled={loading} onClick={optimizePrompt}>
+                  <Button type="button" variant="outline" disabled={loading} onClick={optimizePrompt}>
                     <WandSparkles size={16} />
                     {t.optimizePrompt}
                   </Button>
-                  <Button type="button" className="primary-button" disabled={loading} onClick={generateImage}>
+                  <Button type="button" disabled={loading} onClick={generateImage}>
                     <Sparkles size={16} />
                     {loading ? t.loading : t.generate}
                   </Button>
@@ -465,27 +502,27 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
       ) : null}
 
       {previewAsset ? (
-        <div className="modal-backdrop asset-preview-backdrop" role="presentation" onMouseDown={() => setPreviewAsset(null)}>
-          <section className="asset-modal asset-preview-modal" role="dialog" aria-modal="true" aria-labelledby="asset-preview-title" onMouseDown={(event) => event.stopPropagation()}>
-            <div className="asset-modal-header">
+        <div className={modalBackdropClassName} role="presentation" onMouseDown={() => setPreviewAsset(null)}>
+          <section className={`${modalPanelClassName} w-[min(920px,calc(100vw-40px))]`} role="dialog" aria-modal="true" aria-labelledby="asset-preview-title" onMouseDown={(event) => event.stopPropagation()}>
+            <div className={modalHeaderClassName}>
               <div>
-                <h2 id="asset-preview-title">{previewAsset.name}</h2>
-                <p>
+                <h2 className={modalTitleClassName} id="asset-preview-title">{previewAsset.name}</h2>
+                <p className={modalSubtitleClassName}>
                   {previewAsset.kind === 'image' ? t.imageAsset : t.videoAsset} · {new Date(previewAsset.updatedAt).toLocaleString()}
                 </p>
               </div>
-              <Button type="button" variant="ghost" size="icon" className="icon-button" title={t.close} aria-label={t.close} onClick={() => setPreviewAsset(null)}>
+              <Button type="button" variant="ghost" size="icon" title={t.close} aria-label={t.close} onClick={() => setPreviewAsset(null)}>
                 <X size={16} />
               </Button>
             </div>
-            <div className="asset-preview-stage">
+            <div className="grid max-h-[70vh] min-h-[360px] place-items-center overflow-hidden rounded-lg bg-slate-950">
               {previewAsset.kind === 'image' ? (
-                <img src={previewAsset.dataUrl} alt={previewAsset.name} />
+                <img className="block h-full w-full object-cover" src={previewAsset.dataUrl} alt={previewAsset.name} />
               ) : (
-                <video src={previewAsset.dataUrl} controls playsInline preload="metadata" />
+                <video className="block h-full w-full object-cover" src={previewAsset.dataUrl} controls playsInline preload="metadata" />
               )}
             </div>
-            {previewAsset.prompt ? <p className="asset-preview-prompt">{previewAsset.prompt}</p> : null}
+            {previewAsset.prompt ? <p className="text-xs text-slate-500">{previewAsset.prompt}</p> : null}
           </section>
         </div>
       ) : null}
@@ -496,37 +533,37 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
 export function AssetLibrary({ authEnabled, apiEndpoint, language, t, onBack, onLanguageChange }: AssetLibraryProps) {
   if (!authEnabled) {
     return (
-      <main className="board-home board-home-dashboard asset-library-page">
-        <div className="auth-home-actions">
+      <main className={gridPageClassName}>
+        <div className={authActionsClassName}>
           <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
           <ThemeToggle t={t} />
         </div>
-        <section className="auth-config-panel">
-          <p className="board-home-status">{t.authSetupRequired}</p>
+        <section className={authConfigPanelClassName}>
+          <p className={statusTextClassName}>{t.authSetupRequired}</p>
         </section>
       </main>
     );
   }
 
   return (
-    <main className="board-home board-home-dashboard asset-library-page">
+    <main className={gridPageClassName}>
       <SignedOut>
-        <div className="auth-home-actions">
+        <div className={authActionsClassName}>
           <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
           <ThemeToggle t={t} />
         </div>
         <AuthPanel t={t} />
       </SignedOut>
       <SignedIn>
-        <SidebarProvider className="home-app-shell subpage-app-shell asset-app-shell">
-          <Sidebar className="home-sidebar asset-sidebar" collapsible="none" aria-label={t.assetLibrary}>
-            <SidebarContent>
-              <div className="home-rail-brand" aria-hidden="true">
-                <div className="mark" />
+        <SidebarProvider className={appShellClassName}>
+          <Sidebar className={sidebarClassName} collapsible="none" aria-label={t.assetLibrary}>
+            <SidebarContent className={sidebarContentClassName}>
+              <div className={railBrandClassName} aria-hidden="true">
+                <div className={brandMarkClassName} />
               </div>
-              <SidebarMenu className="home-rail-nav" aria-label={t.assetLibrary}>
+              <SidebarMenu className={`${railNavClassName} mt-4`} aria-label={t.assetLibrary}>
                 <SidebarMenuItem>
-                  <SidebarMenuButton type="button" title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
+                  <SidebarMenuButton type="button" className={railButtonClassName} title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
                     <ArrowLeft size={16} />
                     <span>{t.backToBoards}</span>
                   </SidebarMenuButton>
@@ -535,22 +572,22 @@ export function AssetLibrary({ authEnabled, apiEndpoint, language, t, onBack, on
             </SidebarContent>
           </Sidebar>
 
-          <div className="home-main subpage-main asset-main">
-            <header className="board-home-header subpage-main-header asset-main-header rounded-none border-0 bg-transparent shadow-none backdrop-blur-none">
-              <div className="brand">
+          <div className={mainClassName}>
+            <header className={subpageHeaderClassName}>
+              <div className={brandClassName}>
                 <div>
-                  <span className="home-eyebrow">{t.assets}</span>
-                  <h1 className="board-home-title">{t.assetLibrary}</h1>
-                  <p>{t.assetLibrarySubtitle}</p>
+                  <span className={eyebrowClassName}>{t.assets}</span>
+                  <h1 className={pageTitleClassName}>{t.assetLibrary}</h1>
+                  <p className={statusTextClassName}>{t.assetLibrarySubtitle}</p>
                 </div>
               </div>
-              <div className="board-home-actions">
+              <div className={headerActionsClassName}>
                 <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
                 <ThemeToggle t={t} />
                 <UserButton />
               </div>
             </header>
-            <div className="home-content subpage-content asset-home-content">
+            <div className={subpageContentClassName}>
               <AssetLibraryContent apiEndpoint={apiEndpoint} t={t} />
             </div>
           </div>

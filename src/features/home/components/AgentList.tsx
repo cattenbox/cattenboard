@@ -1,6 +1,6 @@
 import { useAuth } from '@clerk/clerk-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, FilePlus2, FolderOpen, RefreshCw, Trash2 } from 'lucide-react';
+import { FilePlus2, FolderOpen, RefreshCw, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 import { EmptyListState } from '@/components/EmptyListState';
@@ -8,6 +8,23 @@ import { Button } from '@/components/ui/button';
 import type { AgentSummary } from '@/types';
 import { createAgentId, getWorkspaceToken } from '../homeUtils';
 import type { BoardHomeProps, HomeViewMode, Scope } from '../types';
+import { AgentPreviewPlaceholder } from './CardPreviews';
+import {
+  cardActionsClassName,
+  cardAsTileClassName,
+  cardClassName,
+  cardContentClassName,
+  cardMetaClassName,
+  cardStrongClassName,
+  cardsGridClassName,
+  emptyGridClassName,
+  listGridClassName,
+  sectionActionsClassName,
+  sectionFillClassName,
+  sectionHeaderClassName,
+  sectionTitleClassName,
+  statusTextClassName,
+} from './homeStyles';
 import { AgentCardSkeleton } from './HomeSkeletons';
 
 type AgentListProps = Pick<BoardHomeProps, 'apiEndpoint' | 't' | 'onOpenAgent'> & {
@@ -82,33 +99,33 @@ export function AgentList({
 
   const isBusy = loading || deleteAgentMutation.isPending;
   const showEmptyState = agents.length === 0 && !loading && !agentsQuery.isError;
-  const listClassName = [viewMode === 'cards' ? 'article-list cards agent-list' : 'article-list agent-list', showEmptyState ? 'is-empty' : ''].filter(Boolean).join(' ');
+  const listClassName = [viewMode === 'cards' ? cardsGridClassName : listGridClassName, showEmptyState ? emptyGridClassName : ''].filter(Boolean).join(' ');
 
   return (
-    <section className="board-home-section agent-list-section">
-      <div className="board-home-section-header">
-        <h2>{t.agents}</h2>
-        <div className="board-home-actions">
+    <section className={sectionFillClassName}>
+      <div className={sectionHeaderClassName}>
+        <h2 className={sectionTitleClassName}>{t.agents}</h2>
+        <div className={sectionActionsClassName}>
           {viewToggle}
-          <Button type="button" className="primary-button" onClick={() => onOpenAgent(createAgentId(), scope)}>
+          <Button type="button" onClick={() => onOpenAgent(createAgentId(), scope)}>
             <FilePlus2 size={16} />
             {t.newAgent}
           </Button>
-          <Button type="button" variant="outline" className="ghost-button" disabled={isBusy} onClick={loadAgents}>
+          <Button type="button" variant="outline" disabled={isBusy} onClick={loadAgents}>
             <RefreshCw size={16} />
             {t.refresh}
           </Button>
         </div>
       </div>
-      {status ? <p className="board-home-status">{status}</p> : null}
+      {status ? <p className={statusTextClassName}>{status}</p> : null}
       <div className={listClassName}>
-        {agentsQuery.isError ? <div className="empty-state">{t.agentsLoadFailed}</div> : null}
+        {agentsQuery.isError ? <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">{t.agentsLoadFailed}</div> : null}
         {agentsQuery.isPending ? <AgentCardSkeleton viewMode={viewMode} /> : null}
         {showEmptyState ? <EmptyListState message={t.noAgents} /> : null}
         {agents.map((agent) => (
           <article
             key={agent.agentId}
-            className="article-card agent-card"
+            className={viewMode === 'cards' ? cardAsTileClassName : cardClassName}
             role="button"
             tabIndex={0}
             onClick={() => onOpenAgent(agent.agentId, scope)}
@@ -121,19 +138,14 @@ export function AgentList({
           >
             {viewMode === 'cards' ? (
               <>
-                <div className="agent-card-preview" aria-hidden="true">
-                  <Bot size={34} />
-                  <span />
-                  <span />
+                <AgentPreviewPlaceholder />
+                <div className={cardContentClassName}>
+                  <strong className={cardStrongClassName}>{agent.name}</strong>
+                  <span className={`${cardMetaClassName} line-clamp-3`}>{agent.description || t.emptyAgent}</span>
                 </div>
-                <div className="article-card-content">
-                  <strong>{agent.name}</strong>
-                  <span>{agent.description || t.emptyAgent}</span>
-                </div>
-                <div className="card-actions">
+                <div className={cardActionsClassName}>
                   <Button
                     type="button"
-                    className="primary-button"
                     disabled={isBusy}
                     onClick={(event) => {
                       event.stopPropagation();
@@ -147,7 +159,6 @@ export function AgentList({
                     type="button"
                     variant="ghost"
                     size="icon"
-                    className="icon-button"
                     title={t.deleteAgent}
                     aria-label={t.deleteAgent}
                     disabled={isBusy}
@@ -162,15 +173,14 @@ export function AgentList({
               </>
             ) : (
               <>
-                <div className="article-card-content">
-                  <strong>{agent.name}</strong>
-                  <span>{agent.description || t.emptyAgent}</span>
+                <div className={cardContentClassName}>
+                  <strong className={cardStrongClassName}>{agent.name}</strong>
+                  <span className={cardMetaClassName}>{agent.description || t.emptyAgent}</span>
                 </div>
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon"
-                  className="icon-button"
                   title={t.deleteAgent}
                   aria-label={t.deleteAgent}
                   disabled={isBusy}

@@ -5,6 +5,15 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import {
+  cardShellClassName,
+  modalBackdropClassName,
+  modalHeaderClassName,
+  modalPanelClassName,
+  modalSubtitleClassName,
+  modalTitleClassName,
+  statusTextClassName,
+} from '@/features/home/components/homeStyles';
 import type { Messages } from '@/i18n';
 import type { AssetItem } from '@/types';
 
@@ -38,17 +47,17 @@ function readFileAsDataUrl(file: File) {
 
 function AuthRequired({ showAuthActions = true, t }: { showAuthActions?: boolean; t: Messages }) {
   return (
-    <div className="auth-required-panel">
+    <div className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4">
       <p>{t.authSetupRequired}</p>
       {showAuthActions ? (
-        <div className="board-home-actions left">
+        <div className="flex items-center justify-start gap-2">
           <SignInButton mode="modal">
-            <Button type="button" className="primary-button">
+            <Button type="button">
               {t.signIn}
             </Button>
           </SignInButton>
           <SignUpButton mode="modal">
-            <Button type="button" variant="outline" className="ghost-button">
+            <Button type="button" variant="outline">
               {t.signUp}
             </Button>
           </SignUpButton>
@@ -189,22 +198,22 @@ function AuthenticatedImageTabs({
 
   if (activeTab === 'library') {
     return (
-      <div className="insert-library-panel">
-        <div className="asset-modal-toolbar">
+      <div className="grid gap-3">
+        <div className="flex items-center gap-2">
           <span>{assets.length === 0 ? t.noImageAssets : `${assets.length} ${t.imageAsset}`}</span>
-          <Button type="button" variant="outline" className="ghost-button" disabled={loading} onClick={loadAssets}>
+          <Button type="button" variant="outline" disabled={loading} onClick={loadAssets}>
             <RefreshCw size={16} />
             {t.refresh}
           </Button>
         </div>
-        <div className="insert-asset-grid">
-          {assets.length === 0 && !loading ? <div className="empty-state">{t.noImageAssets}</div> : null}
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-3">
+          {assets.length === 0 && !loading ? <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">{t.noImageAssets}</div> : null}
           {assets.map((asset) => (
-            <Button key={asset.assetId} type="button" variant="ghost" className="insert-asset-card" onClick={() => {
+            <Button key={asset.assetId} type="button" variant="ghost" className={`${cardShellClassName} grid h-auto gap-2 p-2 text-left whitespace-normal`} onClick={() => {
               onInsert(asset.dataUrl, asset.name);
               onClose();
             }}>
-              <img src={asset.dataUrl} alt={asset.name} />
+              <img className="aspect-video w-full rounded-lg object-cover" src={asset.dataUrl} alt={asset.name} />
               <span>{asset.name}</span>
             </Button>
           ))}
@@ -215,9 +224,9 @@ function AuthenticatedImageTabs({
 
   if (activeTab === 'generate') {
     return (
-      <div className="asset-generator in-modal">
+      <div className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
         <Textarea value={prompt} placeholder={t.promptPlaceholder} onChange={(event) => setPrompt(event.target.value)} />
-        <div className="asset-generator-actions">
+        <div className="flex items-center gap-2">
           <Select value={size} onValueChange={setSize}>
             <SelectTrigger aria-label={t.generateImage}>
               <SelectValue />
@@ -228,11 +237,11 @@ function AuthenticatedImageTabs({
               <SelectItem value="1536x1024">1536 x 1024</SelectItem>
             </SelectContent>
           </Select>
-          <Button type="button" variant="outline" className="ghost-button" disabled={loading} onClick={optimizePrompt}>
+          <Button type="button" variant="outline" disabled={loading} onClick={optimizePrompt}>
             <WandSparkles size={16} />
             {t.optimizePrompt}
           </Button>
-          <Button type="button" className="primary-button" disabled={loading} onClick={generateImage}>
+          <Button type="button" disabled={loading} onClick={generateImage}>
             <Sparkles size={16} />
             {loading ? t.loading : t.generate}
           </Button>
@@ -273,19 +282,19 @@ export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInser
   };
 
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
-      <section className="asset-modal image-insert-modal" role="dialog" aria-modal="true" aria-labelledby="image-insert-title" onMouseDown={(event) => event.stopPropagation()}>
-        <div className="asset-modal-header">
+    <div className={modalBackdropClassName} role="presentation" onMouseDown={onClose}>
+      <section className={modalPanelClassName} role="dialog" aria-modal="true" aria-labelledby="image-insert-title" onMouseDown={(event) => event.stopPropagation()}>
+        <div className={modalHeaderClassName}>
           <div>
-            <h2 id="image-insert-title">{t.insertImage}</h2>
-            <p>{t.insertImageSubtitle}</p>
+            <h2 className={modalTitleClassName} id="image-insert-title">{t.insertImage}</h2>
+            <p className={modalSubtitleClassName}>{t.insertImageSubtitle}</p>
           </div>
-          <Button type="button" variant="ghost" size="icon" className="icon-button" title={t.close} aria-label={t.close} onClick={onClose}>
+          <Button type="button" variant="ghost" size="icon" title={t.close} aria-label={t.close} onClick={onClose}>
             <X size={16} />
           </Button>
         </div>
 
-        <div className="segmented-tabs three" role="tablist" aria-label={t.insertImage}>
+        <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1" role="tablist" aria-label={t.insertImage}>
           <Button type="button" variant="ghost" className={activeTab === 'library' ? 'active' : ''} onClick={() => setActiveTab('library')}>
             <ImagePlus size={16} />
             {t.assetLibrary}
@@ -302,7 +311,7 @@ export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInser
 
         <Input
           ref={fileInputRef}
-          className="file-input"
+          className="hidden"
           type="file"
           accept="image/*"
           onChange={(event) => {
@@ -315,7 +324,7 @@ export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInser
           <Button
             type="button"
             variant="ghost"
-            className={dragActive ? 'drop-zone active' : 'drop-zone'}
+            className={`grid place-items-center gap-3 rounded-lg border border-dashed p-8 text-center ${dragActive ? 'border-[color:var(--theme)] bg-[rgba(var(--theme-rgb),0.08)]' : 'border-slate-300 bg-slate-50'}`}
             disabled={loading}
             onClick={() => fileInputRef.current?.click()}
             onDragEnter={(event) => {
@@ -366,7 +375,7 @@ export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInser
           <AuthRequired showAuthActions={false} t={t} />
         )}
 
-        {status ? <p className="board-home-status">{status}</p> : null}
+        {status ? <p className={statusTextClassName}>{status}</p> : null}
       </section>
     </div>
   );

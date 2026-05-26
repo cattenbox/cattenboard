@@ -2,6 +2,15 @@ import { SignedIn, SignedOut, SignInButton, SignUpButton, useAuth } from '@clerk
 import { FileText, RefreshCw, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import {
+  cardShellClassName,
+  modalBackdropClassName,
+  modalHeaderClassName,
+  modalPanelClassName,
+  modalSubtitleClassName,
+  modalTitleClassName,
+  statusTextClassName,
+} from '@/features/home/components/homeStyles';
 import type { Messages } from '../i18n';
 import type { ArticleSummary } from '../types';
 
@@ -16,17 +25,17 @@ type ArticleInsertModalProps = {
 
 function AuthRequired({ showAuthActions = true, t }: { showAuthActions?: boolean; t: Messages }) {
   return (
-    <div className="auth-required-panel">
+    <div className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4">
       <p>{t.authSetupRequired}</p>
       {showAuthActions ? (
-        <div className="board-home-actions left">
+        <div className="flex items-center justify-start gap-2">
           <SignInButton mode="modal">
-            <Button type="button" className="primary-button">
+            <Button type="button">
               {t.signIn}
             </Button>
           </SignInButton>
           <SignUpButton mode="modal">
-            <Button type="button" variant="outline" className="ghost-button">
+            <Button type="button" variant="outline">
               {t.signUp}
             </Button>
           </SignUpButton>
@@ -78,22 +87,22 @@ function ArticlePicker({ currentBoardId, apiEndpoint, t, onClose, onInsert }: Om
 
   return (
     <>
-      <div className="asset-modal-toolbar">
+      <div className="flex items-center gap-2">
         <span>{availableArticles.length === 0 ? t.noAvailableArticles : `${availableArticles.length} ${t.articles}`}</span>
-        <Button type="button" variant="outline" className="ghost-button" disabled={loading} onClick={loadArticles}>
+        <Button type="button" variant="outline" disabled={loading} onClick={loadArticles}>
           <RefreshCw size={16} />
           {t.refresh}
         </Button>
       </div>
-      {status ? <p className="board-home-status">{status}</p> : null}
-      <div className="article-picker-list">
-        {availableArticles.length === 0 && !loading ? <div className="empty-state">{articles.length === 0 ? t.noArticles : t.noAvailableArticles}</div> : null}
+      {status ? <p className={statusTextClassName}>{status}</p> : null}
+      <div className="grid gap-3">
+        {availableArticles.length === 0 && !loading ? <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">{articles.length === 0 ? t.noArticles : t.noAvailableArticles}</div> : null}
         {availableArticles.map((article) => (
           <Button
             key={article.articleId}
             type="button"
             variant="ghost"
-            className="article-picker-card"
+            className={`${cardShellClassName} justify-start gap-3 p-3 text-left`}
             onClick={() => {
               onInsert(article);
               onClose();
@@ -113,14 +122,14 @@ function ArticlePicker({ currentBoardId, apiEndpoint, t, onClose, onInsert }: Om
 
 export function ArticleInsertModal({ authEnabled, currentBoardId, apiEndpoint, t, onClose, onInsert }: ArticleInsertModalProps) {
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
-      <section className="asset-modal article-insert-modal" role="dialog" aria-modal="true" aria-labelledby="article-insert-title" onMouseDown={(event) => event.stopPropagation()}>
-        <div className="asset-modal-header">
+    <div className={modalBackdropClassName} role="presentation" onMouseDown={onClose}>
+      <section className={modalPanelClassName} role="dialog" aria-modal="true" aria-labelledby="article-insert-title" onMouseDown={(event) => event.stopPropagation()}>
+        <div className={modalHeaderClassName}>
           <div>
-            <h2 id="article-insert-title">{t.insertArticle}</h2>
-            <p>{t.insertArticleSubtitle}</p>
+            <h2 className={modalTitleClassName} id="article-insert-title">{t.insertArticle}</h2>
+            <p className={modalSubtitleClassName}>{t.insertArticleSubtitle}</p>
           </div>
-          <Button type="button" variant="ghost" size="icon" className="icon-button" title={t.close} aria-label={t.close} onClick={onClose}>
+          <Button type="button" variant="ghost" size="icon" title={t.close} aria-label={t.close} onClick={onClose}>
             <X size={16} />
           </Button>
         </div>
