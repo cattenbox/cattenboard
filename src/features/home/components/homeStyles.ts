@@ -13,7 +13,7 @@ export const statusTextClassName = 'm-0 text-sm text-slate-500';
 export const appShellClassName = 'flex min-h-screen w-full [min-height:100dvh] max-[1050px]:flex-col';
 
 export const sidebarClassName =
-  'relative sticky top-0 z-50 flex w-[var(--sidebar-width,64px)] shrink-0 basis-[var(--sidebar-width,64px)] self-stretch flex-col items-center gap-2 rounded-none border-0 border-r border-[color:var(--line)] bg-white/95 px-2.5 py-3 text-sidebar-foreground shadow-none backdrop-blur [min-height:100dvh] max-[1050px]:h-auto max-[1050px]:min-h-0 max-[1050px]:w-full max-[1050px]:basis-auto max-[1050px]:flex-row max-[1050px]:border-r-0 max-[1050px]:border-b max-[1050px]:px-3 max-[1050px]:py-2';
+  'relative sticky top-0 z-50 flex w-[var(--sidebar-width,64px)] min-w-[var(--sidebar-width,64px)] max-w-[var(--sidebar-width,64px)] shrink-0 basis-[var(--sidebar-width,64px)] self-stretch overflow-hidden flex-col items-center gap-2 rounded-none border-0 border-r border-[color:var(--line)] bg-white/95 px-2.5 py-3 text-sidebar-foreground shadow-none backdrop-blur [min-height:100dvh] max-[1050px]:h-auto max-[1050px]:min-h-0 max-[1050px]:w-full max-[1050px]:min-w-0 max-[1050px]:max-w-none max-[1050px]:basis-auto max-[1050px]:overflow-visible max-[1050px]:flex-row max-[1050px]:border-r-0 max-[1050px]:border-b max-[1050px]:px-3 max-[1050px]:py-2';
 
 export const sidebarContentClassName = 'w-full items-center p-0';
 
@@ -25,13 +25,11 @@ export const railNavExpandedClassName = 'grid w-full gap-3 max-[1050px]:flex max
 
 export const railSpacerClassName = 'flex-1';
 
-export const railButtonClassName = 'grid size-10 place-items-center rounded-lg p-0 [&>span]:sr-only';
+export const railButtonClassName =
+  'grid size-10 shrink-0 place-items-center rounded-lg p-0 transition-colors [&>span]:sr-only';
 
 export const railButtonExpandedClassName =
-  'h-10 min-w-0 justify-start rounded-lg px-2 [&>span]:min-w-0 [&>span]:truncate max-[1050px]:grid max-[1050px]:size-10 max-[1050px]:place-items-center max-[1050px]:p-0 max-[1050px]:[&>span]:sr-only';
-
-export const sidebarResizeHandleClassName =
-  'absolute -right-1 top-0 hidden h-full w-2 cursor-col-resize touch-none rounded-none bg-transparent p-0 outline-none after:absolute after:inset-y-3 after:left-1/2 after:w-px after:-translate-x-1/2 after:rounded-full after:bg-transparent hover:after:bg-[rgba(var(--theme-rgb),0.40)] focus-visible:after:bg-[color:var(--theme)] active:after:bg-[color:var(--theme)] min-[1051px]:block';
+  'h-10 min-w-0 justify-start rounded-lg px-2 transition-colors [&>span]:min-w-0 [&>span]:truncate max-[1050px]:grid max-[1050px]:size-10 max-[1050px]:place-items-center max-[1050px]:p-0 max-[1050px]:[&>span]:sr-only';
 
 export function getRailNavClassName(labelsVisible: boolean) {
   return labelsVisible ? railNavExpandedClassName : railNavClassName;

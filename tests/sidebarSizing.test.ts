@@ -1,35 +1,39 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  DEFAULT_SIDEBAR_WIDTH,
+  COLLAPSED_SIDEBAR_WIDTH,
+  DEFAULT_SIDEBAR_STATE,
   EXPANDED_SIDEBAR_WIDTH,
-  MAX_SIDEBAR_WIDTH,
-  MIN_SIDEBAR_WIDTH,
-  SIDEBAR_LABEL_WIDTH,
-  clampSidebarWidth,
-  getToggledSidebarWidth,
+  getSidebarWidth,
+  getToggledSidebarState,
+  readSidebarState,
   shouldShowSidebarLabels,
 } from '../src/features/home/sidebarSizing';
 
 describe('home sidebar sizing', () => {
-  test('keeps the default rail width at the compact size', () => {
-    expect(DEFAULT_SIDEBAR_WIDTH).toBe(MIN_SIDEBAR_WIDTH);
+  test('defaults to the collapsed rail state', () => {
+    expect(DEFAULT_SIDEBAR_STATE).toBe('collapsed');
+    expect(getSidebarWidth(DEFAULT_SIDEBAR_STATE)).toBe(COLLAPSED_SIDEBAR_WIDTH);
   });
 
-  test('clamps dragged sidebar widths to the supported range', () => {
-    expect(clampSidebarWidth(MIN_SIDEBAR_WIDTH - 40)).toBe(MIN_SIDEBAR_WIDTH);
-    expect(clampSidebarWidth(128)).toBe(128);
-    expect(clampSidebarWidth(MAX_SIDEBAR_WIDTH + 40)).toBe(MAX_SIDEBAR_WIDTH);
+  test('uses fixed widths for the two supported states', () => {
+    expect(getSidebarWidth('collapsed')).toBe(COLLAPSED_SIDEBAR_WIDTH);
+    expect(getSidebarWidth('expanded')).toBe(EXPANDED_SIDEBAR_WIDTH);
   });
 
-  test('shows labels only after there is enough horizontal room', () => {
-    expect(shouldShowSidebarLabels(96)).toBe(false);
-    expect(shouldShowSidebarLabels(112)).toBe(true);
-    expect(EXPANDED_SIDEBAR_WIDTH).toBeGreaterThanOrEqual(SIDEBAR_LABEL_WIDTH);
+  test('shows labels only in the expanded state', () => {
+    expect(shouldShowSidebarLabels('collapsed')).toBe(false);
+    expect(shouldShowSidebarLabels('expanded')).toBe(true);
   });
 
-  test('toggles between compact and the last usable expanded width', () => {
-    expect(getToggledSidebarWidth(64, 188)).toBe(188);
-    expect(getToggledSidebarWidth(188, 188)).toBe(MIN_SIDEBAR_WIDTH);
-    expect(getToggledSidebarWidth(64, 96)).toBe(EXPANDED_SIDEBAR_WIDTH);
+  test('toggles between collapsed and expanded', () => {
+    expect(getToggledSidebarState('collapsed')).toBe('expanded');
+    expect(getToggledSidebarState('expanded')).toBe('collapsed');
+  });
+
+  test('ignores stale numeric width storage values', () => {
+    expect(readSidebarState('expanded')).toBe('expanded');
+    expect(readSidebarState('collapsed')).toBe('collapsed');
+    expect(readSidebarState('168')).toBe('collapsed');
+    expect(readSidebarState(null)).toBe('collapsed');
   });
 });

@@ -524,9 +524,8 @@ export function AgentLibrary(props: AgentLibraryProps) {
         <ResizableSidebarProvider
           collapseLabel={t.collapseSidebar}
           expandLabel={t.expandSidebar}
-          resizeLabel={t.resizeSidebar}
         >
-          {({ labelsVisible, resizeHandle, toggleButton }) => (
+          {({ labelsVisible, toggleButton }) => (
             <>
               <Sidebar className={sidebarClassName} collapsible="none" aria-label={t.agentLibrary}>
                 <SidebarContent className={sidebarContentClassName}>
@@ -545,7 +544,6 @@ export function AgentLibrary(props: AgentLibraryProps) {
                     </SidebarMenuItem>
                   </SidebarMenu>
                 </SidebarContent>
-                {resizeHandle}
               </Sidebar>
 
               <div className={mainClassName}>

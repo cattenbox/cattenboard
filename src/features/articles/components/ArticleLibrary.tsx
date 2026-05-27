@@ -67,9 +67,8 @@ export function ArticleLibrary(props: ArticleLibraryProps) {
         <ResizableSidebarProvider
           collapseLabel={t.collapseSidebar}
           expandLabel={t.expandSidebar}
-          resizeLabel={t.resizeSidebar}
         >
-          {({ labelsVisible, resizeHandle, toggleButton }) => (
+          {({ labelsVisible, toggleButton }) => (
             <>
               <Sidebar className={sidebarClassName} collapsible="none" aria-label={t.articleLibrary}>
                 <SidebarContent className={sidebarContentClassName}>
@@ -88,7 +87,6 @@ export function ArticleLibrary(props: ArticleLibraryProps) {
                     </SidebarMenuItem>
                   </SidebarMenu>
                 </SidebarContent>
-                {resizeHandle}
               </Sidebar>
 
               <div className={mainClassName}>

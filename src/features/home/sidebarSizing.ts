@@ -1,25 +1,22 @@
-export const MIN_SIDEBAR_WIDTH = 64;
-export const MAX_SIDEBAR_WIDTH = 220;
-export const DEFAULT_SIDEBAR_WIDTH = MIN_SIDEBAR_WIDTH;
-export const SIDEBAR_LABEL_WIDTH = 112;
+export type SidebarState = 'collapsed' | 'expanded';
+
+export const COLLAPSED_SIDEBAR_WIDTH = 64;
 export const EXPANDED_SIDEBAR_WIDTH = 168;
-export const SIDEBAR_WIDTH_STORAGE_KEY = 'cattenbox-sidebar-width';
+export const DEFAULT_SIDEBAR_STATE: SidebarState = 'collapsed';
+export const SIDEBAR_STATE_STORAGE_KEY = 'cattenbox-sidebar-state';
 
-export function clampSidebarWidth(width: number) {
-  if (!Number.isFinite(width)) return DEFAULT_SIDEBAR_WIDTH;
-  return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(width)));
+export function readSidebarState(value: string | null | undefined): SidebarState {
+  return value === 'expanded' ? 'expanded' : DEFAULT_SIDEBAR_STATE;
 }
 
-export function shouldShowSidebarLabels(width: number) {
-  return width >= SIDEBAR_LABEL_WIDTH;
+export function getSidebarWidth(state: SidebarState) {
+  return state === 'expanded' ? EXPANDED_SIDEBAR_WIDTH : COLLAPSED_SIDEBAR_WIDTH;
 }
 
-export function getToggledSidebarWidth(width: number, lastExpandedWidth = EXPANDED_SIDEBAR_WIDTH) {
-  if (shouldShowSidebarLabels(width)) return MIN_SIDEBAR_WIDTH;
+export function shouldShowSidebarLabels(state: SidebarState) {
+  return state === 'expanded';
+}
 
-  const targetWidth = shouldShowSidebarLabels(lastExpandedWidth)
-    ? lastExpandedWidth
-    : EXPANDED_SIDEBAR_WIDTH;
-
-  return clampSidebarWidth(targetWidth);
+export function getToggledSidebarState(state: SidebarState): SidebarState {
+  return state === 'expanded' ? 'collapsed' : 'expanded';
 }

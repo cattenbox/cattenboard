@@ -142,9 +142,8 @@ export function BoardHome({
               <ResizableSidebarProvider
                 collapseLabel={t.collapseSidebar}
                 expandLabel={t.expandSidebar}
-                resizeLabel={t.resizeSidebar}
               >
-                {({ labelsVisible, resizeHandle, toggleButton }) => (
+                {({ labelsVisible, toggleButton }) => (
                   <>
                 <Sidebar
                   className={sidebarClassName}
@@ -233,7 +232,6 @@ export function BoardHome({
                       </SidebarMenuItem>
                     </SidebarMenu>
                   </SidebarFooter>
-                  {resizeHandle}
                 </Sidebar>
 
                 <div className={mainClassName}>

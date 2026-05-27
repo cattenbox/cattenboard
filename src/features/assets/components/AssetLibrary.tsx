@@ -571,9 +571,8 @@ export function AssetLibrary({ authEnabled, apiEndpoint, language, t, onBack, on
         <ResizableSidebarProvider
           collapseLabel={t.collapseSidebar}
           expandLabel={t.expandSidebar}
-          resizeLabel={t.resizeSidebar}
         >
-          {({ labelsVisible, resizeHandle, toggleButton }) => (
+          {({ labelsVisible, toggleButton }) => (
             <>
               <Sidebar className={sidebarClassName} collapsible="none" aria-label={t.assetLibrary}>
                 <SidebarContent className={sidebarContentClassName}>
@@ -592,7 +591,6 @@ export function AssetLibrary({ authEnabled, apiEndpoint, language, t, onBack, on
                     </SidebarMenuItem>
                   </SidebarMenu>
                 </SidebarContent>
-                {resizeHandle}
               </Sidebar>
 
               <div className={mainClassName}>
