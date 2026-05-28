@@ -4,6 +4,7 @@ import { AuthPanel } from '@/components/AuthPanel';
 import {
   Sidebar,
   SidebarContent,
+  SidebarFooter,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
@@ -77,9 +78,6 @@ export function ArticleLibrary(props: ArticleLibraryProps) {
                   </div>
                   <SidebarMenu className={`${getRailNavClassName(labelsVisible)} mt-4`} aria-label={t.articleLibrary}>
                     <SidebarMenuItem>
-                      {toggleButton}
-                    </SidebarMenuItem>
-                    <SidebarMenuItem>
                       <SidebarMenuButton type="button" className={getRailButtonClassName(labelsVisible)} title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
                         <PanelsTopLeft size={16} />
                         <span>{t.backToBoards}</span>
@@ -87,6 +85,13 @@ export function ArticleLibrary(props: ArticleLibraryProps) {
                     </SidebarMenuItem>
                   </SidebarMenu>
                 </SidebarContent>
+                <SidebarFooter className={sidebarContentClassName}>
+                  <SidebarMenu>
+                    <SidebarMenuItem>
+                      {toggleButton}
+                    </SidebarMenuItem>
+                  </SidebarMenu>
+                </SidebarFooter>
               </Sidebar>
 
               <div className={mainClassName}>

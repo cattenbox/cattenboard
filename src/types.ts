@@ -215,3 +215,23 @@ export type ArticleDocument = ArticleSummary & {
 export type AgentDocument = AgentSummary & {
   prompt: string;
 };
+
+export type WorkspaceSearchResultKind = 'board' | 'article' | 'image' | 'agent';
+
+export type WorkspaceSearchResult = {
+  kind: WorkspaceSearchResultKind;
+  id: string;
+  title: string;
+  description: string;
+  updatedAt?: string;
+  meta?: {
+    boardId?: string;
+    articleId?: string;
+    assetId?: string;
+    agentId?: string;
+    workspaceId?: string;
+    projectId?: string;
+    mimeType?: string;
+    dataUrl?: string;
+  };
+};

@@ -5,6 +5,9 @@ import {
   cardMetaClassName,
   cardStrongClassName,
   cardTitleClassName,
+  generationResultsEmptyClassName,
+  generationResultsGridClassName,
+  generationResultsSectionClassName,
   listGridClassName,
 } from '../src/features/home/components/homeStyles';
 
@@ -30,5 +33,13 @@ describe('home card typography', () => {
   test('keeps list rows sized to their content instead of stretching the page', () => {
     expect(listGridClassName).toContain('auto-rows-max');
     expect(listGridClassName).toContain('content-start');
+  });
+
+  test('lets generated results size to content without a minimum height', () => {
+    expect(generationResultsSectionClassName).not.toContain('min-h');
+    expect(generationResultsGridClassName).not.toContain('min-h');
+    expect(generationResultsEmptyClassName).not.toContain('min-h');
+    expect(generationResultsGridClassName).toContain('auto-rows-max');
+    expect(generationResultsGridClassName).toContain('content-start');
   });
 });

@@ -8,6 +8,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import {
   Sidebar,
   SidebarContent,
+  SidebarFooter,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
@@ -534,9 +535,6 @@ export function AgentLibrary(props: AgentLibraryProps) {
                   </div>
                   <SidebarMenu className={`${getRailNavClassName(labelsVisible)} mt-4`} aria-label={t.agentLibrary}>
                     <SidebarMenuItem>
-                      {toggleButton}
-                    </SidebarMenuItem>
-                    <SidebarMenuItem>
                       <SidebarMenuButton type="button" className={getRailButtonClassName(labelsVisible)} title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
                         <PanelsTopLeft size={16} />
                         <span>{t.backToBoards}</span>
@@ -544,6 +542,13 @@ export function AgentLibrary(props: AgentLibraryProps) {
                     </SidebarMenuItem>
                   </SidebarMenu>
                 </SidebarContent>
+                <SidebarFooter className={sidebarContentClassName}>
+                  <SidebarMenu>
+                    <SidebarMenuItem>
+                      {toggleButton}
+                    </SidebarMenuItem>
+                  </SidebarMenu>
+                </SidebarFooter>
               </Sidebar>
 
               <div className={mainClassName}>

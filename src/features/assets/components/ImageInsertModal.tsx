@@ -7,6 +7,17 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea';
 import { showToast, type ToastKind } from '@/lib/notifications';
 import {
+  uploadDropzoneActiveClassName,
+  uploadDropzoneButtonClassName,
+  uploadDropzoneContentClassName,
+  uploadDropzoneCopyClassName,
+  uploadDropzoneIconClassName,
+  uploadDropzoneIconFrameClassName,
+  uploadDropzoneIdleClassName,
+  uploadDropzoneSubtitleClassName,
+  uploadDropzoneTitleClassName,
+} from '@/features/assets/components/uploadDropzoneStyles';
+import {
   cardShellClassName,
   modalBackdropClassName,
   modalHeaderClassName,
@@ -332,7 +343,7 @@ export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInser
           <Button
             type="button"
             variant="ghost"
-            className={`grid place-items-center gap-3 rounded-lg border border-dashed p-8 text-center ${dragActive ? 'border-[color:var(--theme)] bg-[rgba(var(--theme-rgb),0.08)]' : 'border-slate-300 bg-slate-50'}`}
+            className={`${uploadDropzoneButtonClassName} ${dragActive ? uploadDropzoneActiveClassName : uploadDropzoneIdleClassName}`}
             disabled={loading}
             onClick={() => fileInputRef.current?.click()}
             onDragEnter={(event) => {
@@ -353,9 +364,15 @@ export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInser
               void uploadFiles(event.dataTransfer.files);
             }}
           >
-            <ImagePlus size={28} />
-            <strong>{t.dropImageTitle}</strong>
-            <span>{t.dropImageSubtitle}</span>
+            <span className={uploadDropzoneContentClassName}>
+              <span className={uploadDropzoneIconFrameClassName} aria-hidden="true">
+                <ImagePlus className={uploadDropzoneIconClassName} />
+              </span>
+              <span className={uploadDropzoneCopyClassName}>
+                <strong className={uploadDropzoneTitleClassName}>{t.dropImageTitle}</strong>
+                <span className={uploadDropzoneSubtitleClassName}>{t.dropImageSubtitle}</span>
+              </span>
+            </span>
           </Button>
         ) : authEnabled ? (
           <>

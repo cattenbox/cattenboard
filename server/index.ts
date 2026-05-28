@@ -9,6 +9,7 @@ import { db } from './db/client';
 import { agents, articles, assets, boards, projects } from './db/schema';
 import { createOpenRouterTextStream } from './openRouterStream';
 import { buildPublicArticlePath, createPublicShareId } from './publicArticles';
+import { filterSearchCandidates, normalizeSearchQuery, type SearchCandidate } from './search';
 
 const app = new Hono();
 const port = Number(process.env.SERVER_PORT ?? 8787);
@@ -893,6 +894,130 @@ app.post('/projects', async (context) => {
   } catch (error) {
     console.error(error);
     return context.json({ error: 'Failed to create project' }, 500);
+  }
+});
+
+app.get('/search', async (context) => {
+  try {
+    const auth = await getAuthScope(context.req.header('authorization'), context.req.query('workspaceId'));
+    if (!auth.ok) return context.json({ error: auth.error }, auth.status);
+
+    const query = normalizeSearchQuery(context.req.query('q') ?? '');
+    if (!query) return context.json({ results: [] });
+
+    const userId = auth.scope.dataOwnerId;
+    const workspaceId = auth.scope.workspaceId;
+    const projectId = normalizeProjectId(context.req.query('projectId'));
+    await ensureDefaultProject(userId, workspaceId);
+
+    const [savedBoards, savedArticles, savedAgents, savedImageAssets] = await Promise.all([
+      db
+        .select({
+          boardId: boards.boardId,
+          workspaceId: boards.workspaceId,
+          projectId: boards.projectId,
+          name: boards.name,
+          snapshot: boards.snapshot,
+          updatedAt: boards.updatedAt,
+        })
+        .from(boards)
+        .where(and(eq(boards.userId, userId), eq(boards.workspaceId, workspaceId), eq(boards.projectId, projectId))),
+      db
+        .select({
+          articleId: articles.articleId,
+          workspaceId: articles.workspaceId,
+          projectId: articles.projectId,
+          title: articles.title,
+          excerpt: articles.excerpt,
+          html: articles.html,
+          updatedAt: articles.updatedAt,
+        })
+        .from(articles)
+        .where(and(eq(articles.userId, userId), eq(articles.workspaceId, workspaceId), eq(articles.projectId, projectId))),
+      db
+        .select({
+          agentId: agents.agentId,
+          workspaceId: agents.workspaceId,
+          projectId: agents.projectId,
+          name: agents.name,
+          description: agents.description,
+          prompt: agents.prompt,
+          updatedAt: agents.updatedAt,
+        })
+        .from(agents)
+        .where(and(eq(agents.userId, userId), eq(agents.workspaceId, workspaceId), eq(agents.projectId, projectId))),
+      db
+        .select({
+          assetId: assets.assetId,
+          name: assets.name,
+          mimeType: assets.mimeType,
+          dataUrl: assets.dataUrl,
+          prompt: assets.prompt,
+          updatedAt: assets.updatedAt,
+        })
+        .from(assets)
+        .where(and(eq(assets.userId, userId), eq(assets.kind, 'image'))),
+    ]);
+
+    const candidates: SearchCandidate[] = [
+      ...savedBoards.map((board): SearchCandidate => ({
+        kind: 'board',
+        id: board.boardId,
+        title: board.name,
+        description: 'Board',
+        fields: [JSON.stringify(board.snapshot).slice(0, 8000)],
+        updatedAt: board.updatedAt,
+        meta: {
+          boardId: board.boardId,
+          workspaceId: board.workspaceId,
+          projectId: board.projectId,
+        },
+      })),
+      ...savedArticles.map((article): SearchCandidate => ({
+        kind: 'article',
+        id: article.articleId,
+        title: article.title,
+        description: article.excerpt,
+        fields: [article.html],
+        updatedAt: article.updatedAt,
+        meta: {
+          articleId: article.articleId,
+          workspaceId: article.workspaceId,
+          projectId: article.projectId,
+        },
+      })),
+      ...savedImageAssets.map((asset): SearchCandidate => ({
+        kind: 'image',
+        id: asset.assetId,
+        title: asset.name,
+        description: asset.prompt || asset.mimeType,
+        fields: [asset.mimeType],
+        updatedAt: asset.updatedAt,
+        meta: {
+          assetId: asset.assetId,
+          mimeType: asset.mimeType,
+          dataUrl: asset.dataUrl,
+        },
+      })),
+      ...savedAgents.map((agent): SearchCandidate => ({
+        kind: 'agent',
+        id: agent.agentId,
+        title: agent.name,
+        description: agent.description,
+        fields: [agent.prompt],
+        updatedAt: agent.updatedAt,
+        meta: {
+          agentId: agent.agentId,
+          workspaceId: agent.workspaceId,
+          projectId: agent.projectId,
+        },
+      })),
+    ];
+
+    return context.json({ results: filterSearchCandidates(candidates, query, 12) });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to search workspace' }, 500);
   }
 });
 

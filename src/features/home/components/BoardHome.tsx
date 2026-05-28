@@ -31,6 +31,7 @@ import { parseHomeSection } from '../homeRoutes';
 import { AgentList } from './AgentList';
 import { HomeGenerationBox } from './HomeGenerationBox';
 import { HomeLoadingShell } from './HomeSkeletons';
+import { HomeSearch } from './HomeSearch';
 import {
   authActionsClassName,
   authConfigPanelClassName,
@@ -41,6 +42,7 @@ import {
   gridPageClassName,
   headerActionsClassName,
   homeHeaderClassName,
+  homeSearchSlotClassName,
   mainClassName,
   getRailButtonClassName,
   getRailNavClassName,
@@ -159,9 +161,6 @@ export function BoardHome({
                       aria-label={t.boardLibrary}
                     >
                       <SidebarMenuItem>
-                        {toggleButton}
-                      </SidebarMenuItem>
-                      <SidebarMenuItem>
                         <SidebarMenuButton
                           type="button"
                           isActive={activeSection === 'generate'}
@@ -230,6 +229,9 @@ export function BoardHome({
                           <span>{t.assetLibrary}</span>
                         </SidebarMenuButton>
                       </SidebarMenuItem>
+                      <SidebarMenuItem>
+                        {toggleButton}
+                      </SidebarMenuItem>
                     </SidebarMenu>
                   </SidebarFooter>
                 </Sidebar>
@@ -245,6 +247,17 @@ export function BoardHome({
                           onScopeChange={setScope}
                         />
                       </div>
+                    </div>
+                    <div className={homeSearchSlotClassName}>
+                      <HomeSearch
+                        apiEndpoint={apiEndpoint}
+                        scope={activeScope}
+                        t={t}
+                        onOpenAssets={onOpenAssets}
+                        onOpenAgent={onOpenAgent}
+                        onOpenArticle={onOpenArticle}
+                        onOpenBoard={onOpenBoard}
+                      />
                     </div>
                     <div className={headerActionsClassName}>
                       <LanguageToggle

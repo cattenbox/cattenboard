@@ -10,6 +10,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import {
   Sidebar,
   SidebarContent,
+  SidebarFooter,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
@@ -18,6 +19,17 @@ import { Textarea } from '@/components/ui/textarea';
 import { LanguageToggle } from '@/components/LanguageToggle';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { showToast, type ToastKind } from '@/lib/notifications';
+import {
+  uploadDropzoneActiveClassName,
+  uploadDropzoneButtonClassName,
+  uploadDropzoneContentClassName,
+  uploadDropzoneCopyClassName,
+  uploadDropzoneIconClassName,
+  uploadDropzoneIconFrameClassName,
+  uploadDropzoneIdleClassName,
+  uploadDropzoneSubtitleClassName,
+  uploadDropzoneTitleClassName,
+} from '@/features/assets/components/uploadDropzoneStyles';
 import {
   assetCardBodyClassName,
   assetCardClassName,
@@ -461,7 +473,7 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
               <Button
                 type="button"
                 variant="ghost"
-                className={`grid place-items-center gap-3 rounded-lg border border-dashed p-8 text-center ${dragActive ? 'border-[color:var(--theme)] bg-[rgba(var(--theme-rgb),0.08)]' : 'border-slate-300 bg-slate-50'}`}
+                className={`${uploadDropzoneButtonClassName} ${dragActive ? uploadDropzoneActiveClassName : uploadDropzoneIdleClassName}`}
                 onClick={() => fileInputRef.current?.click()}
                 onDragEnter={(event) => {
                   event.preventDefault();
@@ -481,9 +493,15 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
                   void uploadFiles(event.dataTransfer.files);
                 }}
               >
-                <ImagePlus size={28} />
-                <strong>{t.dropAssetTitle}</strong>
-                <span>{t.dropAssetSubtitle}</span>
+                <span className={uploadDropzoneContentClassName}>
+                  <span className={uploadDropzoneIconFrameClassName} aria-hidden="true">
+                    <ImagePlus className={uploadDropzoneIconClassName} />
+                  </span>
+                  <span className={uploadDropzoneCopyClassName}>
+                    <strong className={uploadDropzoneTitleClassName}>{t.dropAssetTitle}</strong>
+                    <span className={uploadDropzoneSubtitleClassName}>{t.dropAssetSubtitle}</span>
+                  </span>
+                </span>
               </Button>
             ) : (
               <div className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
@@ -581,9 +599,6 @@ export function AssetLibrary({ authEnabled, apiEndpoint, language, t, onBack, on
                   </div>
                   <SidebarMenu className={`${getRailNavClassName(labelsVisible)} mt-4`} aria-label={t.assetLibrary}>
                     <SidebarMenuItem>
-                      {toggleButton}
-                    </SidebarMenuItem>
-                    <SidebarMenuItem>
                       <SidebarMenuButton type="button" className={getRailButtonClassName(labelsVisible)} title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
                         <PanelsTopLeft size={16} />
                         <span>{t.backToBoards}</span>
@@ -591,6 +606,13 @@ export function AssetLibrary({ authEnabled, apiEndpoint, language, t, onBack, on
                     </SidebarMenuItem>
                   </SidebarMenu>
                 </SidebarContent>
+                <SidebarFooter className={sidebarContentClassName}>
+                  <SidebarMenu>
+                    <SidebarMenuItem>
+                      {toggleButton}
+                    </SidebarMenuItem>
+                  </SidebarMenu>
+                </SidebarFooter>
               </Sidebar>
 
               <div className={mainClassName}>

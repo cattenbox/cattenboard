@@ -53,6 +53,9 @@ export const subpageContentClassName = 'mx-0 grid w-full max-w-none gap-6';
 export const homeHeaderClassName =
   'relative z-[90] mx-auto mb-4 flex min-h-14 w-full max-w-[1480px] items-center justify-between gap-5 rounded-none border-0 bg-transparent px-3 py-2.5 shadow-none backdrop-blur-none max-[680px]:flex-col max-[680px]:items-start';
 
+export const homeSearchSlotClassName =
+  'relative z-[95] flex min-w-[280px] flex-1 justify-center max-[680px]:order-3 max-[680px]:w-full max-[680px]:min-w-0 max-[680px]:justify-start';
+
 export const subpageHeaderClassName =
   'relative z-[90] mx-0 mb-6 flex min-h-14 w-full max-w-none items-start justify-between gap-5 rounded-none border-0 bg-transparent px-3 py-2.5 shadow-none backdrop-blur-none max-[680px]:flex-col';
 
@@ -76,6 +79,13 @@ export const sectionTitleClassName = 'm-0 text-base font-extrabold text-slate-95
 export const sectionActionsClassName = 'flex items-center justify-end gap-2 max-[680px]:w-full max-[680px]:flex-wrap max-[680px]:justify-start';
 
 export const generationPageClassName = 'grid w-full gap-7';
+
+export const generationResultsSectionClassName = `${sectionClassName} grid gap-4`;
+
+export const generationResultsGridClassName =
+  'grid auto-rows-max content-start gap-3 grid-cols-[repeat(auto-fill,minmax(260px,1fr))] items-start';
+
+export const generationResultsEmptyClassName = 'grid-cols-1 place-items-center content-center py-8';
 
 export const quickActionsSectionClassName = 'grid gap-4';
 

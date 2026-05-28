@@ -45,14 +45,14 @@ import {
   cardMetaClassName,
   cardStrongClassName,
   cardTitleClassName,
-  cardsGridClassName,
-  emptyGridClassName,
   generationPageClassName,
+  generationResultsEmptyClassName,
+  generationResultsGridClassName,
+  generationResultsSectionClassName,
   quickActionCardClassName,
   quickActionCopyClassName,
   quickActionGridClassName,
   quickActionsSectionClassName,
-  sectionFillClassName,
   sectionHeaderClassName,
   sectionTitleClassName,
 } from './homeStyles';
@@ -113,8 +113,8 @@ export function HomeGenerationBox({
   const endpoint = apiEndpoint?.replace(/\/$/, '');
   const showResultsEmptyState = !generating && results.length === 0;
   const resultsListClassName = [
-    cardsGridClassName,
-    showResultsEmptyState ? emptyGridClassName : '',
+    generationResultsGridClassName,
+    showResultsEmptyState ? generationResultsEmptyClassName : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -479,7 +479,7 @@ export function HomeGenerationBox({
         </div>
       </section>
 
-      <section className={sectionFillClassName}>
+      <section className={generationResultsSectionClassName}>
         <div className={sectionHeaderClassName}>
           <h2 className={sectionTitleClassName}>{t.generatedResults}</h2>
         </div>
