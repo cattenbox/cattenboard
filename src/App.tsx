@@ -12,6 +12,7 @@ import { AuthPanel } from './components/AuthPanel';
 import { BoardHome } from '@/features/home/components/BoardHome';
 import { homeSectionPath } from '@/features/home/homeRoutes';
 import { CanvasBoard } from '@/features/board/components/CanvasBoard';
+import { updateShapeTextAndAutoHeight } from '@/features/board/textSizing';
 import { ClerkSaveControls, ClerkUserMenu } from './components/ClerkSaveControls';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -959,10 +960,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     commitShapes(
       shapes.map((shape) =>
         shape.id === selectedShape.id && (shape.type === 'sticky' || shape.type === 'text' || shape.type === 'rectangle' || shape.type === 'ellipse')
-          ? {
-              ...shape,
-              text,
-            }
+          ? updateShapeTextAndAutoHeight(shape, text)
           : shape,
       ),
     );
@@ -1141,7 +1139,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
           </section>
         </div>
       ) : null}
-      <Toaster richColors position="bottom-center" />
+      <Toaster richColors position="bottom-right" />
     </div>
   );
 }

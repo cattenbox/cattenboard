@@ -1,12 +1,45 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties } from 'react';
 import { Arrow, Circle, Ellipse, Group, Image as KonvaImage, Layer, Line, Rect, Stage, Text, Transformer } from 'react-konva';
 import type Konva from 'konva';
 import { Textarea } from '@/components/ui/textarea';
 import { ARTICLE_REFERENCE_EXCERPT_FONT_SIZE, ARTICLE_REFERENCE_ICON_SIZE, ARTICLE_REFERENCE_PADDING, ARTICLE_REFERENCE_TITLE_FONT_SIZE, ARTICLE_REFERENCE_TITLE_LINE_HEIGHT, ARTICLE_REFERENCE_TITLE_X, getArticleReferenceLayout } from '@/articleLayout';
 import type { BoardShape, Point, Tool } from '@/types';
-import { GRID_SIZE, MAX_SCALE, MIN_SCALE, createId, getCardinalAnchorPoint, getPointer, getRenderedBounds, getSegmentOrientation, getShapeBounds, getShapeCenter, hasBounds, makeConnectorPoints, moveConnectorSegment, pointListFromNumbers, pointListToNumbers } from '../canvasGeometry';
+import { GRID_SIZE, MAX_SCALE, MIN_SCALE, createId, getCardinalAnchorPoint, getConnectorEndpointsForShapes, getConnectorPointsForShapes, getPointer, getRenderedBounds, getSegmentOrientation, getShapeBounds, hasPosition, hasBounds, moveConnectorSegment, movePositionedShapeInShapes, pointListFromNumbers, pointListToNumbers } from '../canvasGeometry';
 import type { CanvasBoardProps, ConnectorSegmentDragState, EditableShape, SnapPreview, TextEditorState } from '../types';
+import { updateShapeTextAndAutoHeight } from '../textSizing';
 import { MarkdownText } from './MarkdownText';
+
+export const textEditorTextareaClassName =
+  'fixed z-30 resize-none rounded-none border-0 bg-transparent p-0 text-slate-700 shadow-none outline-none focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent';
+
+export function shouldRenderEditableShapeText(shapeId: string, editor: Pick<TextEditorState, 'shapeId'> | null) {
+  return editor?.shapeId !== shapeId;
+}
+
+export function shouldShowTransformerForShape(shapeId: string | undefined, shapeType: BoardShape['type'] | undefined, editor: Pick<TextEditorState, 'shapeId'> | null) {
+  return Boolean(shapeId && shapeType && shapeType !== 'connector' && editor?.shapeId !== shapeId);
+}
+
+export function getTextEditorTextareaStyle(textEditor: Pick<TextEditorState, 'x' | 'y' | 'width' | 'height' | 'color' | 'fontFamily' | 'fontSize'>, scale: number): CSSProperties {
+  return {
+    left: textEditor.x,
+    top: textEditor.y,
+    width: textEditor.width,
+    height: textEditor.height,
+    color: textEditor.color,
+    fontFamily: textEditor.fontFamily,
+    fontSize: `${Math.max(14, textEditor.fontSize * scale)}px`,
+    backgroundColor: 'transparent',
+    border: 0,
+    borderRadius: 0,
+    boxShadow: 'none',
+  };
+}
+
+export function getTextEditorSelectionEnd(value: string) {
+  return value.length;
+}
 
 export function CanvasBoard({
   activeTool,
@@ -31,6 +64,7 @@ export function CanvasBoard({
   const [snapPreview, setSnapPreview] = useState<SnapPreview | null>(null);
   const [stageSize, setStageSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
   const segmentDragRef = useRef<ConnectorSegmentDragState | null>(null);
+  const textEditorElementRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     const handleResize = () => setStageSize({ width: window.innerWidth, height: window.innerHeight });
@@ -39,15 +73,29 @@ export function CanvasBoard({
   }, []);
 
   useEffect(() => {
+    if (!textEditor) return;
+
+    const element = textEditorElementRef.current;
+    if (!element) return;
+
+    const selectionEnd = getTextEditorSelectionEnd(textEditor.value);
+    element.focus();
+    element.setSelectionRange(selectionEnd, selectionEnd);
+  }, [textEditor?.shapeId]);
+
+  useEffect(() => {
     const selectedShape = selectedId ? shapes.find((shape) => shape.id === selectedId) : undefined;
-    const node = selectedId && selectedShape?.type !== 'connector' ? shapeRefs.current[selectedId] : undefined;
+    const node =
+      selectedId && shouldShowTransformerForShape(selectedId, selectedShape?.type, textEditor)
+        ? shapeRefs.current[selectedId]
+        : undefined;
     if (node && transformerRef.current) {
       transformerRef.current.nodes([node]);
       transformerRef.current.getLayer()?.batchDraw();
     } else {
       transformerRef.current?.nodes([]);
     }
-  }, [selectedId, shapes]);
+  }, [selectedId, shapes, textEditor]);
 
   useEffect(() => {
     shapes.forEach((shape) => {
@@ -187,36 +235,9 @@ export function CanvasBoard({
       return point.x >= bounds.left - 18 && point.x <= bounds.right + 18 && point.y >= bounds.top - 18 && point.y <= bounds.bottom + 18;
     });
 
-  const getConnectorPoints = (connector: Extract<BoardShape, { type: 'connector' }>) => {
-    const rawStart = { x: connector.points[0] ?? 0, y: connector.points[1] ?? 0 };
-    const rawEnd = { x: connector.points[connector.points.length - 2] ?? rawStart.x, y: connector.points[connector.points.length - 1] ?? rawStart.y };
-    const findBoundShape = (shapeId?: string) => {
-      const shape = shapeId ? shapes.find((item) => item.id === shapeId) : undefined;
-      return shape && hasBounds(shape) ? shape : undefined;
-    };
-    const startTarget = findBoundShape(connector.startBindingId);
-    const endTarget = findBoundShape(connector.endBindingId);
-    const startToward = endTarget ? getShapeCenter(endTarget) : rawEnd;
-    const endToward = startTarget ? getShapeCenter(startTarget) : rawStart;
-    const start = startTarget && hasBounds(startTarget) ? getCardinalAnchorPoint(startTarget, startToward) : rawStart;
-    const end = endTarget && hasBounds(endTarget) ? getCardinalAnchorPoint(endTarget, endToward) : rawEnd;
-    const storedPoints = pointListFromNumbers(connector.points);
-    const manualInteriorPoints = connector.routing === 'elbow' && storedPoints.length > 2 ? storedPoints.slice(1, -1) : [];
+  const getConnectorPoints = (connector: Extract<BoardShape, { type: 'connector' }>) => getConnectorPointsForShapes(connector, shapes);
 
-    if (manualInteriorPoints.length > 0) {
-      return pointListToNumbers([start, ...manualInteriorPoints, end]);
-    }
-
-    return makeConnectorPoints(start, end, connector.routing);
-  };
-
-  const getConnectorEndpoints = (connector: Extract<BoardShape, { type: 'connector' }>) => {
-    const points = getConnectorPoints(connector);
-    return {
-      start: { x: points[0] ?? 0, y: points[1] ?? 0 },
-      end: { x: points[points.length - 2] ?? 0, y: points[points.length - 1] ?? 0 },
-    };
-  };
+  const getConnectorEndpoints = (connector: Extract<BoardShape, { type: 'connector' }>) => getConnectorEndpointsForShapes(connector, shapes);
 
   const updateConnectorEndpoint = (connector: Extract<BoardShape, { type: 'connector' }>, handle: 'start' | 'end', point: Point, commit = false) => {
     const rawStart = { x: connector.points[0] ?? 0, y: connector.points[1] ?? 0 };
@@ -374,7 +395,7 @@ export function CanvasBoard({
     onShapesChange(
       shapes.map((shape) =>
         shape.id === textEditor.shapeId && (shape.type === 'sticky' || shape.type === 'text' || shape.type === 'rectangle' || shape.type === 'ellipse')
-          ? ({ ...shape, text: textEditor.value } as BoardShape)
+          ? updateShapeTextAndAutoHeight(shape, textEditor.value)
           : shape,
       ),
     );
@@ -514,6 +535,11 @@ export function CanvasBoard({
     );
   };
 
+  const updateDraggedShapePosition = (shape: BoardShape, event: Konva.KonvaEventObject<DragEvent>) => {
+    if (!hasPosition(shape)) return;
+    onShapesChange(movePositionedShapeInShapes(shapes, shape.id, { x: event.target.x(), y: event.target.y() }));
+  };
+
   const renderShape = (shape: BoardShape) => {
     const common = {
       id: shape.id,
@@ -523,10 +549,9 @@ export function CanvasBoard({
       draggable: activeTool === 'select',
       onClick: () => onSelect(shape.id),
       onTap: () => onSelect(shape.id),
+      onDragMove: (event: Konva.KonvaEventObject<DragEvent>) => updateDraggedShapePosition(shape, event),
       onDragEnd: (event: Konva.KonvaEventObject<DragEvent>) => {
-        if ('x' in shape && 'y' in shape) {
-          updateShape(shape.id, { x: event.target.x(), y: event.target.y() } as Partial<BoardShape>);
-        }
+        updateDraggedShapePosition(shape, event);
       },
     };
 
@@ -565,28 +590,31 @@ export function CanvasBoard({
     }
 
     if (shape.type === 'rectangle') {
+      const shouldRenderText = shouldRenderEditableShapeText(shape.id, textEditor);
       return (
         <Group key={shape.id} {...common} x={shape.x} y={shape.y} onDblClick={() => openTextEditor(shape)} onDblTap={() => openTextEditor(shape)}>
           <Rect width={shape.width} height={shape.height} fill={shape.fill} stroke={shape.stroke} strokeWidth={shape.strokeWidth} opacity={shape.opacity} cornerRadius={12} />
-          {shape.text ? <MarkdownText text={shape.text} x={16} y={16} width={Math.abs(shape.width) - 32} height={Math.abs(shape.height) - 32} baseFontSize={shape.fontSize ?? 18} fill={shape.textColor ?? '#334155'} fontFamily={shape.fontFamily} align={shape.textAlign} verticalAlign={shape.verticalAlign} /> : null}
+          {shape.text && shouldRenderText ? <MarkdownText text={shape.text} x={16} y={16} width={Math.abs(shape.width) - 32} height={Math.abs(shape.height) - 32} baseFontSize={shape.fontSize ?? 18} fill={shape.textColor ?? '#334155'} fontFamily={shape.fontFamily} align={shape.textAlign} verticalAlign={shape.verticalAlign} /> : null}
         </Group>
       );
     }
 
     if (shape.type === 'ellipse') {
+      const shouldRenderText = shouldRenderEditableShapeText(shape.id, textEditor);
       return (
         <Group key={shape.id} {...common} x={shape.x} y={shape.y} onDblClick={() => openTextEditor(shape)} onDblTap={() => openTextEditor(shape)}>
           <Ellipse x={shape.width / 2} y={shape.height / 2} radiusX={Math.abs(shape.width / 2)} radiusY={Math.abs(shape.height / 2)} fill={shape.fill} stroke={shape.stroke} strokeWidth={shape.strokeWidth} opacity={shape.opacity} />
-          {shape.text ? <MarkdownText text={shape.text} x={22} y={16} width={Math.abs(shape.width) - 44} height={Math.abs(shape.height) - 32} baseFontSize={shape.fontSize ?? 18} fill={shape.textColor ?? '#334155'} fontFamily={shape.fontFamily} align={shape.textAlign} verticalAlign={shape.verticalAlign} /> : null}
+          {shape.text && shouldRenderText ? <MarkdownText text={shape.text} x={22} y={16} width={Math.abs(shape.width) - 44} height={Math.abs(shape.height) - 32} baseFontSize={shape.fontSize ?? 18} fill={shape.textColor ?? '#334155'} fontFamily={shape.fontFamily} align={shape.textAlign} verticalAlign={shape.verticalAlign} /> : null}
         </Group>
       );
     }
 
     if (shape.type === 'sticky') {
+      const shouldRenderText = shouldRenderEditableShapeText(shape.id, textEditor);
       return (
         <Group key={shape.id} {...common} x={shape.x} y={shape.y} onDblClick={() => openTextEditor(shape)} onDblTap={() => openTextEditor(shape)}>
           <Rect width={shape.width} height={shape.height} fill={shape.fill} shadowColor="#94a3b8" shadowBlur={16} shadowOpacity={0.18} cornerRadius={8} />
-          <MarkdownText text={shape.text} x={18} y={18} width={shape.width - 36} height={shape.height - 36} baseFontSize={shape.fontSize ?? 18} fill={shape.textColor ?? '#334155'} fontFamily={shape.fontFamily} align={shape.textAlign} verticalAlign={shape.verticalAlign} />
+          {shouldRenderText ? <MarkdownText text={shape.text} x={18} y={18} width={shape.width - 36} height={shape.height - 36} baseFontSize={shape.fontSize ?? 18} fill={shape.textColor ?? '#334155'} fontFamily={shape.fontFamily} align={shape.textAlign} verticalAlign={shape.verticalAlign} /> : null}
         </Group>
       );
     }
@@ -662,6 +690,7 @@ export function CanvasBoard({
     }
 
     if (shape.type === 'text') {
+      const shouldRenderText = shouldRenderEditableShapeText(shape.id, textEditor);
       return (
         <Group
           key={shape.id}
@@ -671,7 +700,7 @@ export function CanvasBoard({
           onDblClick={() => openTextEditor(shape)}
           onDblTap={() => openTextEditor(shape)}
         >
-          <MarkdownText text={shape.text} x={0} y={0} width={420} height={160} baseFontSize={shape.fontSize} fill={shape.textColor ?? shape.fill} fontFamily={shape.fontFamily} align={shape.textAlign} verticalAlign={shape.verticalAlign} />
+          {shouldRenderText ? <MarkdownText text={shape.text} x={0} y={0} width={420} height={160} baseFontSize={shape.fontSize} fill={shape.textColor ?? shape.fill} fontFamily={shape.fontFamily} align={shape.textAlign} verticalAlign={shape.verticalAlign} /> : null}
         </Group>
       );
     }
@@ -715,18 +744,11 @@ export function CanvasBoard({
       </Stage>
       {textEditor ? (
         <Textarea
-          className="fixed z-30 resize-none rounded-lg border-2 border-cyan-600 bg-white/95 px-3 py-2.5 text-slate-700 shadow-[0_14px_38px_rgba(15,23,42,0.18)] outline-none"
+          ref={textEditorElementRef}
+          className={textEditorTextareaClassName}
           value={textEditor.value}
           autoFocus
-          style={{
-            left: textEditor.x,
-            top: textEditor.y,
-            width: textEditor.width,
-            height: textEditor.height,
-            color: textEditor.color,
-            fontFamily: textEditor.fontFamily,
-            fontSize: `${Math.max(14, textEditor.fontSize * scale)}px`,
-          }}
+          style={getTextEditorTextareaStyle(textEditor, scale)}
           onChange={(event) => setTextEditor({ ...textEditor, value: event.target.value })}
           onBlur={commitTextEditor}
           onKeyDown={(event) => {

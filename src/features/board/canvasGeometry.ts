@@ -30,6 +30,12 @@ export function hasBounds(shape: BoardShape): shape is BoundedShape {
   return 'x' in shape && 'y' in shape && 'width' in shape && 'height' in shape;
 }
 
+export type PositionedShape = Extract<BoardShape, { x: number; y: number }>;
+
+export function hasPosition(shape: BoardShape): shape is PositionedShape {
+  return 'x' in shape && 'y' in shape;
+}
+
 export function getRenderedBounds(shape: BoundedShape) {
   if (shape.type !== 'article') {
     return { width: shape.width, height: shape.height };
@@ -131,6 +137,55 @@ export function moveConnectorSegment(points: Point[], segmentIndex: number, delt
   }
 
   return nextPoints;
+}
+
+export type ConnectorShape = Extract<BoardShape, { type: 'connector' }>;
+
+export function getConnectorPointsForShapes(connector: ConnectorShape, shapes: BoardShape[]) {
+  const rawStart = { x: connector.points[0] ?? 0, y: connector.points[1] ?? 0 };
+  const rawEnd = { x: connector.points[connector.points.length - 2] ?? rawStart.x, y: connector.points[connector.points.length - 1] ?? rawStart.y };
+  const findBoundShape = (shapeId?: string) => {
+    const shape = shapeId ? shapes.find((item) => item.id === shapeId) : undefined;
+    return shape && hasBounds(shape) ? shape : undefined;
+  };
+  const startTarget = findBoundShape(connector.startBindingId);
+  const endTarget = findBoundShape(connector.endBindingId);
+  const startToward = endTarget ? getShapeCenter(endTarget) : rawEnd;
+  const endToward = startTarget ? getShapeCenter(startTarget) : rawStart;
+  const start = startTarget ? getCardinalAnchorPoint(startTarget, startToward) : rawStart;
+  const end = endTarget ? getCardinalAnchorPoint(endTarget, endToward) : rawEnd;
+  const storedPoints = pointListFromNumbers(connector.points);
+  const manualInteriorPoints = connector.routing === 'elbow' && storedPoints.length > 2 ? storedPoints.slice(1, -1) : [];
+
+  if (manualInteriorPoints.length > 0) {
+    return pointListToNumbers([start, ...manualInteriorPoints, end]);
+  }
+
+  return makeConnectorPoints(start, end, connector.routing);
+}
+
+export function getConnectorEndpointsForShapes(connector: ConnectorShape, shapes: BoardShape[]) {
+  const points = getConnectorPointsForShapes(connector, shapes);
+  return {
+    start: { x: points[0] ?? 0, y: points[1] ?? 0 },
+    end: { x: points[points.length - 2] ?? 0, y: points[points.length - 1] ?? 0 },
+  };
+}
+
+export function moveBoundedShapeInShapes(shapes: BoardShape[], shapeId: string, point: Point) {
+  return shapes.map((shape) =>
+    shape.id === shapeId && hasBounds(shape)
+      ? ({ ...shape, x: point.x, y: point.y } as BoardShape)
+      : shape,
+  );
+}
+
+export function movePositionedShapeInShapes(shapes: BoardShape[], shapeId: string, point: Point) {
+  return shapes.map((shape) =>
+    shape.id === shapeId && hasPosition(shape)
+      ? ({ ...shape, x: point.x, y: point.y } as BoardShape)
+      : shape,
+  );
 }
 
 export function makeConnectorPoints(start: Point, end: Point, routing: 'straight' | 'elbow' = 'straight') {
