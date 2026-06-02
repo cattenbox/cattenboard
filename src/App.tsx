@@ -1,7 +1,14 @@
 import { useAuth } from '@clerk/clerk-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
-import { Navigate, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import {
+  Navigate,
+  Route,
+  Routes,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from 'react-router-dom';
 import { AgentLibrary } from '@/features/agents/components/AgentLibrary';
 import { AgentSelect } from '@/features/agents/components/AgentSelect';
 import { ArticleInsertModal } from './components/ArticleInsertModal';
@@ -13,7 +20,10 @@ import { BoardHome } from '@/features/home/components/BoardHome';
 import { homeSectionPath } from '@/features/home/homeRoutes';
 import { CanvasBoard } from '@/features/board/components/CanvasBoard';
 import { updateShapeTextAndAutoHeight } from '@/features/board/textSizing';
-import { ClerkSaveControls, ClerkUserMenu } from './components/ClerkSaveControls';
+import {
+  ClerkSaveControls,
+  ClerkUserMenu,
+} from './components/ClerkSaveControls';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Toaster } from '@/components/ui/sonner';
@@ -22,15 +32,32 @@ import { ImageInsertModal } from '@/features/assets/components/ImageInsertModal'
 import { Inspector } from './components/Inspector';
 import { Toolbar } from './components/Toolbar';
 import { Topbar } from './components/Topbar';
-import { ARTICLE_REFERENCE_MIN_HEIGHT, ARTICLE_REFERENCE_WIDTH, getArticleReferenceLayout } from './articleLayout';
+import {
+  ARTICLE_REFERENCE_MIN_HEIGHT,
+  ARTICLE_REFERENCE_WIDTH,
+  getArticleReferenceLayout,
+} from './articleLayout';
 import { getAgentLayout, getGenerationAgents } from './agents';
 import { createSeedShapes } from './boardData';
-import { buildGeneratedDiagramShapes, hasGeneratedDiagramContent } from './diagramGeneration';
+import {
+  buildGeneratedDiagramShapes,
+  hasGeneratedDiagramContent,
+} from './diagramGeneration';
 import type { GeneratedDiagram } from './diagramGeneration';
 import { messages } from './i18n';
 import type { Messages } from './i18n';
 import { showToast, type ToastKind } from '@/lib/notifications';
-import type { AgentLayout, AgentSummary, ArticleSummary, BoardShape, BoardSnapshot, BoardStyle, Language, Point, Tool } from './types';
+import type {
+  AgentLayout,
+  AgentSummary,
+  ArticleSummary,
+  BoardShape,
+  BoardSnapshot,
+  BoardStyle,
+  Language,
+  Point,
+  Tool,
+} from './types';
 
 const initialStyle: BoardStyle = {
   fill: '#e0f2fe',
@@ -72,7 +99,7 @@ type AuthRouteProps = {
 
 function AuthRoute({ mode, t }: AuthRouteProps) {
   return (
-    <main className="grid h-screen place-items-center overflow-auto bg-[#f7f8fa] p-6 [background:linear-gradient(90deg,rgba(31,35,40,0.045)_1px,transparent_1px),linear-gradient(rgba(31,35,40,0.045)_1px,transparent_1px),#f7f8fa] [background-size:40px_40px]">
+    <main className="min-h-screen overflow-auto bg-[#f4f4f2] p-px flex items-center justify-center flex-col">
       <AuthPanel mode={mode} routed t={t} />
     </main>
   );
@@ -87,7 +114,10 @@ type HomeRouteProps = {
   onNewBoard: (scope?: { workspaceId: string; projectId: string }) => string;
   onImport: () => void;
   onOpenAssets: () => void;
-  onOpenAgent: (agentId: string, scope: { workspaceId: string; projectId: string }) => void;
+  onOpenAgent: (
+    agentId: string,
+    scope: { workspaceId: string; projectId: string },
+  ) => void;
   onOpenArticle: (articleId: string) => void;
   onOpenBoard: (boardId: string, snapshot: BoardSnapshot) => void;
 };
@@ -140,7 +170,9 @@ function HomeRoute({ onNewBoard, onOpenBoard, ...props }: HomeRouteProps) {
   return (
     <BoardHome
       {...props}
-      onNewBoard={(scope) => navigate(`/boards/${encodeURIComponent(onNewBoard(scope))}`)}
+      onNewBoard={(scope) =>
+        navigate(`/boards/${encodeURIComponent(onNewBoard(scope))}`)
+      }
       onOpenBoard={(boardId, snapshot) => {
         onOpenBoard(boardId, snapshot);
         navigate(`/boards/${encodeURIComponent(boardId)}`);
@@ -212,11 +244,15 @@ function EditorRoute({
         boardName={boardName}
         t={t}
         onZoomIn={() => onViewportChange({ scale: Math.min(3, scale * 1.15) })}
-        onZoomOut={() => onViewportChange({ scale: Math.max(0.2, scale / 1.15) })}
+        onZoomOut={() =>
+          onViewportChange({ scale: Math.max(0.2, scale / 1.15) })
+        }
         onResetView={resetView}
         onUndo={onUndo}
         onRedo={onRedo}
-        onNewBoard={() => navigate(`/boards/${encodeURIComponent(onNewBoard())}`)}
+        onNewBoard={() =>
+          navigate(`/boards/${encodeURIComponent(onNewBoard())}`)
+        }
         onOpenHome={() => navigate(homeSectionPath('boards'))}
         onBoardNameChange={onBoardNameChange}
         onLanguageChange={onLanguageChange}
@@ -227,19 +263,25 @@ function EditorRoute({
         onOpenArticles={onOpenArticles}
         canUndo={canUndo}
         canRedo={canRedo}
-        saveStatus={authEnabled && apiEndpoint ? saveStatus : saveStatus || t.authSetupRequired}
+        saveStatus={
+          authEnabled && apiEndpoint
+            ? saveStatus
+            : saveStatus || t.authSetupRequired
+        }
         authControls={
           authEnabled ? (
-            <ClerkSaveControls
-              t={t}
-              busy={boardSaving}
-              onSave={onBoardSave}
-            />
+            <ClerkSaveControls t={t} busy={boardSaving} onSave={onBoardSave} />
           ) : null
         }
         userControls={authEnabled ? <ClerkUserMenu /> : null}
       />
-      <Toolbar activeTool={activeTool} t={t} onToolChange={onToolChange} onImageInsert={onImageInsert} onArticleInsert={onArticleInsert} />
+      <Toolbar
+        activeTool={activeTool}
+        t={t}
+        onToolChange={onToolChange}
+        onImageInsert={onImageInsert}
+        onArticleInsert={onArticleInsert}
+      />
       <CanvasBoard
         activeTool={activeTool}
         shapes={shapes}
@@ -292,16 +334,29 @@ function ArticleRoute(props: ArticleRouteProps) {
       {...props}
       articleId={params.articleId}
       onBack={() => navigate(homeSectionPath('articles'))}
-      onOpenArticle={(articleId) => navigate(`/articles/${encodeURIComponent(articleId)}`)}
-      onOpenBoard={(nextBoardId) => navigate(`/boards/${encodeURIComponent(nextBoardId)}`)}
+      onOpenArticle={(articleId) =>
+        navigate(`/articles/${encodeURIComponent(articleId)}`)
+      }
+      onOpenBoard={(nextBoardId) =>
+        navigate(`/boards/${encodeURIComponent(nextBoardId)}`)
+      }
     />
   );
 }
 
-function PublicArticleRoute({ apiEndpoint, t }: Pick<ArticleRouteProps, 'apiEndpoint' | 't'>) {
+function PublicArticleRoute({
+  apiEndpoint,
+  t,
+}: Pick<ArticleRouteProps, 'apiEndpoint' | 't'>) {
   const params = useParams();
 
-  return <PublicArticleView apiEndpoint={apiEndpoint} shareId={params.shareId} t={t} />;
+  return (
+    <PublicArticleView
+      apiEndpoint={apiEndpoint}
+      shareId={params.shareId}
+      t={t}
+    />
+  );
 }
 
 type AgentRouteProps = {
@@ -333,7 +388,9 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   const navigate = useNavigate();
   const { getToken, isSignedIn, orgId } = useAuth();
   const importInputRef = useRef<HTMLInputElement>(null);
-  const configuredApiEndpoint = import.meta.env.VITE_API_ENDPOINT as string | undefined;
+  const configuredApiEndpoint = import.meta.env.VITE_API_ENDPOINT as
+    | string
+    | undefined;
   const apiEndpoint = configuredApiEndpoint?.trim() || window.location.origin;
   const t = messages[language];
   const initialShapes = useMemo(() => createSeedShapes(t), []);
@@ -358,12 +415,17 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   const [aiBoardAgents, setAiBoardAgents] = useState<AgentSummary[]>([]);
   const [aiBoardGenerating, setAiBoardGenerating] = useState(false);
   const [scale, setScale] = useState(1);
-  const [position, setPosition] = useState<Point>({ x: window.innerWidth / 2 - 60, y: window.innerHeight / 2 + 24 });
+  const [position, setPosition] = useState<Point>({
+    x: window.innerWidth / 2 - 60,
+    y: window.innerHeight / 2 + 24,
+  });
   const boardChangeVersionRef = useRef(0);
   const lastSavedBoardVersionRef = useRef(0);
 
   const getActiveWorkspaceToken = useCallback(() => {
-    return workspaceId && workspaceId !== 'default' ? getToken({ organizationId: workspaceId, skipCache: true }) : getToken();
+    return workspaceId && workspaceId !== 'default'
+      ? getToken({ organizationId: workspaceId, skipCache: true })
+      : getToken();
   }, [getToken, workspaceId]);
 
   useEffect(() => {
@@ -382,12 +444,21 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     setBoardChangeVersion(boardChangeVersionRef.current);
   }, []);
 
-  const markBoardSaved = useCallback((version = boardChangeVersionRef.current) => {
-    lastSavedBoardVersionRef.current = version;
-  }, []);
+  const markBoardSaved = useCallback(
+    (version = boardChangeVersionRef.current) => {
+      lastSavedBoardVersionRef.current = version;
+    },
+    [],
+  );
 
-  const selectedShape = useMemo(() => shapes.find((shape) => shape.id === selectedId), [selectedId, shapes]);
-  const availableAiBoardAgents = useMemo(() => getGenerationAgents(aiBoardAgents), [aiBoardAgents]);
+  const selectedShape = useMemo(
+    () => shapes.find((shape) => shape.id === selectedId),
+    [selectedId, shapes],
+  );
+  const availableAiBoardAgents = useMemo(
+    () => getGenerationAgents(aiBoardAgents),
+    [aiBoardAgents],
+  );
   const snapshot = useMemo<BoardSnapshot>(
     () => ({
       version: 1,
@@ -403,7 +474,17 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
         position,
       },
     }),
-    [boardId, boardName, language, position, projectId, scale, shapes, t.appTitle, workspaceId],
+    [
+      boardId,
+      boardName,
+      language,
+      position,
+      projectId,
+      scale,
+      shapes,
+      t.appTitle,
+      workspaceId,
+    ],
   );
 
   useEffect(() => {
@@ -414,17 +495,21 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
       try {
         const token = await getActiveWorkspaceToken();
         const query = `workspaceId=${encodeURIComponent(workspaceId)}&projectId=${encodeURIComponent(projectId)}`;
-        const response = await fetch(`${apiEndpoint.replace(/\/$/, '')}/agents?${query}`, {
-          headers: {
-            Authorization: `Bearer ${token}`,
+        const response = await fetch(
+          `${apiEndpoint.replace(/\/$/, '')}/agents?${query}`,
+          {
+            headers: {
+              Authorization: `Bearer ${token}`,
+            },
+            signal: controller.signal,
           },
-          signal: controller.signal,
-        });
+        );
         if (!response.ok) throw new Error('Failed to load agents');
         const data = (await response.json()) as { agents?: AgentSummary[] };
         setAiBoardAgents(data.agents ?? []);
       } catch (error) {
-        if (error instanceof DOMException && error.name === 'AbortError') return;
+        if (error instanceof DOMException && error.name === 'AbortError')
+          return;
         setAiBoardAgents([]);
         notify(t.agentsLoadFailed, 'error');
       }
@@ -432,12 +517,23 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
 
     void loadAgents();
     return () => controller.abort();
-  }, [aiBoardOpen, apiEndpoint, getActiveWorkspaceToken, isSignedIn, notify, projectId, t.agentsLoadFailed, workspaceId]);
+  }, [
+    aiBoardOpen,
+    apiEndpoint,
+    getActiveWorkspaceToken,
+    isSignedIn,
+    notify,
+    projectId,
+    t.agentsLoadFailed,
+    workspaceId,
+  ]);
 
   useEffect(() => {
     if (!availableAiBoardAgents.length) {
       setAiBoardAgentId('');
-    } else if (!availableAiBoardAgents.some((agent) => agent.agentId === aiBoardAgentId)) {
+    } else if (
+      !availableAiBoardAgents.some((agent) => agent.agentId === aiBoardAgentId)
+    ) {
       setAiBoardAgentId(availableAiBoardAgents[0].agentId);
     }
   }, [aiBoardAgentId, availableAiBoardAgents]);
@@ -446,7 +542,8 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     async (mode: 'manual' | 'auto' = 'manual') => {
       if (!authEnabled || !apiEndpoint || !isSignedIn) {
         setSaveStatus(authEnabled ? t.authSetupRequired : t.noDatabase);
-        if (mode === 'manual') notify(authEnabled ? t.authSetupRequired : t.noDatabase, 'error');
+        if (mode === 'manual')
+          notify(authEnabled ? t.authSetupRequired : t.noDatabase, 'error');
         return;
       }
 
@@ -456,18 +553,21 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
 
       try {
         const token = await getActiveWorkspaceToken();
-        const response = await fetch(`${apiEndpoint.replace(/\/$/, '')}/boards/${encodeURIComponent(snapshot.boardId)}`, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
+        const response = await fetch(
+          `${apiEndpoint.replace(/\/$/, '')}/boards/${encodeURIComponent(snapshot.boardId)}`,
+          {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              snapshot,
+              workspaceId: snapshot.workspaceId,
+              projectId: snapshot.projectId,
+            }),
           },
-          body: JSON.stringify({
-            snapshot,
-            workspaceId: snapshot.workspaceId,
-            projectId: snapshot.projectId,
-          }),
-        });
+        );
 
         if (!response.ok) throw new Error('Save failed');
 
@@ -483,12 +583,27 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
         setBoardSaving(false);
       }
     },
-    [apiEndpoint, authEnabled, getActiveWorkspaceToken, isSignedIn, notify, snapshot, t.authSetupRequired, t.autosaved, t.autosaving, t.noDatabase, t.saveFailed, t.saved, t.saving],
+    [
+      apiEndpoint,
+      authEnabled,
+      getActiveWorkspaceToken,
+      isSignedIn,
+      notify,
+      snapshot,
+      t.authSetupRequired,
+      t.autosaved,
+      t.autosaving,
+      t.noDatabase,
+      t.saveFailed,
+      t.saved,
+      t.saving,
+    ],
   );
 
   useEffect(() => {
     if (!authEnabled || !apiEndpoint || !isSignedIn) return undefined;
-    if (boardChangeVersion <= lastSavedBoardVersionRef.current) return undefined;
+    if (boardChangeVersion <= lastSavedBoardVersionRef.current)
+      return undefined;
 
     const timer = window.setTimeout(() => {
       void saveBoard('auto');
@@ -497,7 +612,10 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     return () => window.clearTimeout(timer);
   }, [apiEndpoint, authEnabled, boardChangeVersion, isSignedIn, saveBoard]);
 
-  const restoreSnapshot = (nextSnapshot: BoardSnapshot, nextBoardId = nextSnapshot.boardId || boardId) => {
+  const restoreSnapshot = (
+    nextSnapshot: BoardSnapshot,
+    nextBoardId = nextSnapshot.boardId || boardId,
+  ) => {
     setBoardId(nextBoardId);
     setWorkspaceId(nextSnapshot.workspaceId || 'default');
     setProjectId(nextSnapshot.projectId || 'default');
@@ -522,11 +640,19 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     const nextMessages = messages[nextLanguage];
     const translateSeedContent = (items: BoardShape[]) =>
       items.map((shape) => {
-        if (shape.id === 'sticky-1' && shape.type === 'sticky' && shape.text === currentMessages.seedSticky) {
+        if (
+          shape.id === 'sticky-1' &&
+          shape.type === 'sticky' &&
+          shape.text === currentMessages.seedSticky
+        ) {
           return { ...shape, text: nextMessages.seedSticky };
         }
 
-        if (shape.id === 'text-1' && shape.type === 'text' && shape.text === currentMessages.seedText) {
+        if (
+          shape.id === 'text-1' &&
+          shape.type === 'text' &&
+          shape.text === currentMessages.seedText
+        ) {
           return { ...shape, text: nextMessages.seedText };
         }
 
@@ -535,7 +661,11 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
 
     const nextShapes = translateSeedContent(shapes);
     setShapes(nextShapes);
-    setHistory((current) => current.map((entry, index) => (index === historyIndex ? nextShapes : entry)));
+    setHistory((current) =>
+      current.map((entry, index) =>
+        index === historyIndex ? nextShapes : entry,
+      ),
+    );
     markBoardDirty();
     onLanguageChange(nextLanguage);
   };
@@ -572,7 +702,13 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     markBoardDirty();
   };
 
-  const updateViewport = ({ scale: nextScale, position: nextPosition }: { scale?: number; position?: Point }) => {
+  const updateViewport = ({
+    scale: nextScale,
+    position: nextPosition,
+  }: {
+    scale?: number;
+    position?: Point;
+  }) => {
     if (nextScale !== undefined) setScale(nextScale);
     if (nextPosition) setPosition(nextPosition);
     markBoardDirty();
@@ -580,7 +716,10 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
 
   const resetView = () => {
     setScale(1);
-    setPosition({ x: window.innerWidth / 2 - 60, y: window.innerHeight / 2 + 24 });
+    setPosition({
+      x: window.innerWidth / 2 - 60,
+      y: window.innerHeight / 2 + 24,
+    });
     markBoardDirty();
   };
 
@@ -594,7 +733,10 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     setSelectedId(undefined);
   };
 
-  const createNewBoard = (scope?: { workspaceId: string; projectId: string }) => {
+  const createNewBoard = (scope?: {
+    workspaceId: string;
+    projectId: string;
+  }) => {
     const emptyShapes: BoardShape[] = [];
     const emptyBoardId = createBoardId();
     setBoardId(emptyBoardId);
@@ -619,7 +761,9 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
       .slice(0, 80);
 
   const exportBoard = () => {
-    const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
+      type: 'application/json',
+    });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -636,12 +780,19 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     reader.onload = () => {
       try {
         const parsed = JSON.parse(String(reader.result)) as BoardSnapshot;
-        if (parsed.version !== 1 || !Array.isArray(parsed.shapes) || !parsed.viewport?.position) {
+        if (
+          parsed.version !== 1 ||
+          !Array.isArray(parsed.shapes) ||
+          !parsed.viewport?.position
+        ) {
           setSaveStatus(t.importFailed);
           notify(t.importFailed, 'error');
           return;
         }
-        restoreSnapshot({ ...parsed, boardId: parsed.boardId || createBoardId() });
+        restoreSnapshot({
+          ...parsed,
+          boardId: parsed.boardId || createBoardId(),
+        });
         markBoardDirty();
         setSaveStatus(t.imported);
         notify(t.imported, 'success');
@@ -667,7 +818,11 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
 
     image.onload = () => {
       const maxSize = 320;
-      const ratio = Math.min(maxSize / image.naturalWidth, maxSize / image.naturalHeight, 1);
+      const ratio = Math.min(
+        maxSize / image.naturalWidth,
+        maxSize / image.naturalHeight,
+        1,
+      );
       const width = Math.max(80, image.naturalWidth * ratio);
       const height = Math.max(80, image.naturalHeight * ratio);
       const center = {
@@ -699,7 +854,10 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
 
   const insertArticleReference = (article: ArticleSummary) => {
     const width = ARTICLE_REFERENCE_WIDTH;
-    const height = getArticleReferenceLayout({ title: article.title, width }).height;
+    const height = getArticleReferenceLayout({
+      title: article.title,
+      width,
+    }).height;
     const center = {
       x: (window.innerWidth / 2 - position.x) / scale,
       y: (window.innerHeight / 2 - position.y) / scale,
@@ -724,45 +882,71 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     setActiveTool('select');
   };
 
-  const buildGeneratedBoardShapes = (articles: Array<Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>>, name: string, layout: AgentLayout): BoardShape[] => {
+  const buildGeneratedBoardShapes = (
+    articles: Array<Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>>,
+    name: string,
+    layout: AgentLayout,
+  ): BoardShape[] => {
     const cardWidth = ARTICLE_REFERENCE_WIDTH;
-    const cardHeights = articles.map((article) => getArticleReferenceLayout({ title: article.title, width: cardWidth }).height);
+    const cardHeights = articles.map(
+      (article) =>
+        getArticleReferenceLayout({ title: article.title, width: cardWidth })
+          .height,
+    );
     const cardHeight = Math.max(ARTICLE_REFERENCE_MIN_HEIGHT, ...cardHeights);
     const gapX = layout === 'travel' ? 92 : 72;
     const gapY = layout === 'travel' ? 78 : 68;
-    const columns = layout === 'travel' ? Math.min(4, Math.max(1, articles.length)) : Math.min(3, Math.max(1, articles.length));
+    const columns =
+      layout === 'travel'
+        ? Math.min(4, Math.max(1, articles.length))
+        : Math.min(3, Math.max(1, articles.length));
     const rows = Math.ceil(articles.length / columns);
     const totalWidth = columns * cardWidth + (columns - 1) * gapX;
     const startX = -totalWidth / 2;
-    const startY = rows > 1 ? -rows * (cardHeight + gapY) / 2 : -cardHeight / 2;
-    const articleShapes = articles.map((article, index): Extract<BoardShape, { type: 'article' }> => {
-      const column = index % columns;
-      const row = Math.floor(index / columns);
-      const yOffset = layout === 'travel' && row % 2 === 1 ? 26 : 0;
-      return {
-        id: `article-${article.articleId}`,
-        type: 'article',
-        x: startX + column * (cardWidth + gapX),
-        y: startY + row * (cardHeight + gapY) + yOffset,
-        width: cardWidth,
-        height: cardHeights[index] ?? cardHeight,
-        articleId: article.articleId,
-        title: article.title,
-        excerpt: article.excerpt,
-      };
-    });
-    const connectors = articleShapes.slice(0, -1).map((shape, index): BoardShape => {
-      const next = articleShapes[index + 1];
-      return {
-        id: `connector-generated-${index}`,
-        type: 'connector',
-        points: [shape.x + shape.width, shape.y + shape.height / 2, next.x, next.y + next.height / 2],
-        stroke: layout === 'travel' ? '#0891b2' : layout === 'architecture' ? '#7c3aed' : '#0f766e',
-        strokeWidth: 3,
-        routing: layout === 'travel' ? 'elbow' : 'straight',
-        lineStyle: 'solid',
-      };
-    });
+    const startY =
+      rows > 1 ? (-rows * (cardHeight + gapY)) / 2 : -cardHeight / 2;
+    const articleShapes = articles.map(
+      (article, index): Extract<BoardShape, { type: 'article' }> => {
+        const column = index % columns;
+        const row = Math.floor(index / columns);
+        const yOffset = layout === 'travel' && row % 2 === 1 ? 26 : 0;
+        return {
+          id: `article-${article.articleId}`,
+          type: 'article',
+          x: startX + column * (cardWidth + gapX),
+          y: startY + row * (cardHeight + gapY) + yOffset,
+          width: cardWidth,
+          height: cardHeights[index] ?? cardHeight,
+          articleId: article.articleId,
+          title: article.title,
+          excerpt: article.excerpt,
+        };
+      },
+    );
+    const connectors = articleShapes
+      .slice(0, -1)
+      .map((shape, index): BoardShape => {
+        const next = articleShapes[index + 1];
+        return {
+          id: `connector-generated-${index}`,
+          type: 'connector',
+          points: [
+            shape.x + shape.width,
+            shape.y + shape.height / 2,
+            next.x,
+            next.y + next.height / 2,
+          ],
+          stroke:
+            layout === 'travel'
+              ? '#0891b2'
+              : layout === 'architecture'
+                ? '#7c3aed'
+                : '#0f766e',
+          strokeWidth: 3,
+          routing: layout === 'travel' ? 'elbow' : 'straight',
+          lineStyle: 'solid',
+        };
+      });
 
     return [
       {
@@ -821,14 +1005,30 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
       const data = (await response.json()) as GeneratedBoardResponse;
       const generatedDiagram = data.board?.diagram;
       const generatedArticles = data.board?.articles ?? [];
-      if (!hasGeneratedDiagramContent(generatedDiagram) && !generatedArticles.length) throw new Error('Missing generated board');
+      if (
+        !hasGeneratedDiagramContent(generatedDiagram) &&
+        !generatedArticles.length
+      )
+        throw new Error('Missing generated board');
 
       const generatedName = data.board?.name?.trim() || t.appTitle;
-      const generatedLayout = data.board?.agentLayout || getAgentLayout(data.board?.agentId || data.board?.agent || aiBoardAgentId);
+      const generatedLayout =
+        data.board?.agentLayout ||
+        getAgentLayout(
+          data.board?.agentId || data.board?.agent || aiBoardAgentId,
+        );
       const nextBoardId = createBoardId();
       const nextShapes = hasGeneratedDiagramContent(generatedDiagram)
-        ? buildGeneratedDiagramShapes(generatedDiagram, generatedName, generatedLayout)
-        : buildGeneratedBoardShapes(generatedArticles, generatedName, generatedLayout);
+        ? buildGeneratedDiagramShapes(
+            generatedDiagram,
+            generatedName,
+            generatedLayout,
+          )
+        : buildGeneratedBoardShapes(
+            generatedArticles,
+            generatedName,
+            generatedLayout,
+          );
       setBoardId(nextBoardId);
       setWorkspaceId(workspaceId);
       setProjectId(projectId);
@@ -858,7 +1058,10 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
 
     if (!selectedShape) return;
 
-    if (selectedShape.type === 'rectangle' || selectedShape.type === 'ellipse') {
+    if (
+      selectedShape.type === 'rectangle' ||
+      selectedShape.type === 'ellipse'
+    ) {
       commitShapes(
         shapes.map((shape) =>
           shape.id === selectedShape.id
@@ -885,7 +1088,12 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
                 ...shape,
                 stroke: nextStyle.stroke,
                 strokeWidth: nextStyle.strokeWidth,
-                ...(shape.type === 'connector' ? { routing: nextStyle.connectorRouting, lineStyle: nextStyle.lineStyle } : {}),
+                ...(shape.type === 'connector'
+                  ? {
+                      routing: nextStyle.connectorRouting,
+                      lineStyle: nextStyle.lineStyle,
+                    }
+                  : {}),
               }
             : shape,
         ),
@@ -926,10 +1134,17 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
       );
     }
 
-    if (selectedShape.type === 'rectangle' || selectedShape.type === 'ellipse' || selectedShape.type === 'sticky') {
+    if (
+      selectedShape.type === 'rectangle' ||
+      selectedShape.type === 'ellipse' ||
+      selectedShape.type === 'sticky'
+    ) {
       commitShapes(
         shapes.map((shape) =>
-          shape.id === selectedShape.id && (shape.type === 'rectangle' || shape.type === 'ellipse' || shape.type === 'sticky')
+          shape.id === selectedShape.id &&
+          (shape.type === 'rectangle' ||
+            shape.type === 'ellipse' ||
+            shape.type === 'sticky')
             ? {
                 ...shape,
                 textAlign: nextStyle.textAlign,
@@ -955,11 +1170,22 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   };
 
   const handleTextChange = (text: string) => {
-    if (!selectedShape || (selectedShape.type !== 'sticky' && selectedShape.type !== 'text' && selectedShape.type !== 'rectangle' && selectedShape.type !== 'ellipse')) return;
+    if (
+      !selectedShape ||
+      (selectedShape.type !== 'sticky' &&
+        selectedShape.type !== 'text' &&
+        selectedShape.type !== 'rectangle' &&
+        selectedShape.type !== 'ellipse')
+    )
+      return;
 
     commitShapes(
       shapes.map((shape) =>
-        shape.id === selectedShape.id && (shape.type === 'sticky' || shape.type === 'text' || shape.type === 'rectangle' || shape.type === 'ellipse')
+        shape.id === selectedShape.id &&
+        (shape.type === 'sticky' ||
+          shape.type === 'text' ||
+          shape.type === 'rectangle' ||
+          shape.type === 'ellipse')
           ? updateShapeTextAndAutoHeight(shape, text)
           : shape,
       ),
@@ -968,7 +1194,13 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-transparent">
-      <Input ref={importInputRef} className="hidden" type="file" accept=".json,.whiteboard.json,application/json" onChange={handleImportInputChange} />
+      <Input
+        ref={importInputRef}
+        className="hidden"
+        type="file"
+        accept=".json,.whiteboard.json,application/json"
+        onChange={handleImportInputChange}
+      />
       <Routes>
         <Route path="/sign-in/*" element={<AuthRoute mode="sign-in" t={t} />} />
         <Route path="/sign-up/*" element={<AuthRoute mode="sign-up" t={t} />} />
@@ -984,9 +1216,17 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
               onNewBoard={createNewBoard}
               onImport={() => importInputRef.current?.click()}
               onOpenAssets={() => navigate('/assets')}
-              onOpenAgent={(agentId, scope) => navigate(`/agents/${encodeURIComponent(agentId)}?workspaceId=${encodeURIComponent(scope.workspaceId)}&projectId=${encodeURIComponent(scope.projectId)}`)}
-              onOpenArticle={(articleId) => navigate(`/articles/${encodeURIComponent(articleId)}`)}
-              onOpenBoard={(nextBoardId, nextSnapshot) => restoreSnapshot(nextSnapshot, nextBoardId)}
+              onOpenAgent={(agentId, scope) =>
+                navigate(
+                  `/agents/${encodeURIComponent(agentId)}?workspaceId=${encodeURIComponent(scope.workspaceId)}&projectId=${encodeURIComponent(scope.projectId)}`,
+                )
+              }
+              onOpenArticle={(articleId) =>
+                navigate(`/articles/${encodeURIComponent(articleId)}`)
+              }
+              onOpenBoard={(nextBoardId, nextSnapshot) =>
+                restoreSnapshot(nextSnapshot, nextBoardId)
+              }
             />
           }
         />
@@ -1007,7 +1247,10 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
             />
           }
         />
-        <Route path="/articles" element={<Navigate to={homeSectionPath('articles')} replace />} />
+        <Route
+          path="/articles"
+          element={<Navigate to={homeSectionPath('articles')} replace />}
+        />
         <Route
           path="/articles/:articleId"
           element={
@@ -1021,7 +1264,10 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
             />
           }
         />
-        <Route path="/agents" element={<Navigate to={homeSectionPath('agents')} replace />} />
+        <Route
+          path="/agents"
+          element={<Navigate to={homeSectionPath('agents')} replace />}
+        />
         <Route
           path="/agents/:agentId"
           element={
@@ -1060,7 +1306,9 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
               onBoardSave={() => saveBoard('manual')}
               onExport={exportBoard}
               onArticleInsert={() => setArticleInsertOpen(true)}
-              onArticleOpen={(articleId) => navigate(`/articles/${encodeURIComponent(articleId)}`)}
+              onArticleOpen={(articleId) =>
+                navigate(`/articles/${encodeURIComponent(articleId)}`)
+              }
               onImageInsert={() => setImageInsertOpen(true)}
               onImport={() => importInputRef.current?.click()}
               onAIGenerateBoard={() => setAiBoardOpen(true)}
@@ -1103,14 +1351,41 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
         />
       ) : null}
       {aiBoardOpen ? (
-        <div className="fixed inset-0 z-[110] grid place-items-center bg-slate-950/35 p-5 backdrop-blur-sm" role="presentation" onMouseDown={() => (aiBoardGenerating ? undefined : setAiBoardOpen(false))}>
-          <section className="grid max-h-[min(840px,calc(100vh-40px))] w-[min(720px,calc(100vw-40px))] gap-4 overflow-auto rounded-lg border border-[color:var(--line)] bg-white/95 p-5 shadow-sm backdrop-blur-md" role="dialog" aria-modal="true" aria-labelledby="ai-board-title" onMouseDown={(event) => event.stopPropagation()}>
+        <div
+          className="fixed inset-0 z-[110] grid place-items-center bg-slate-950/35 p-5 backdrop-blur-sm"
+          role="presentation"
+          onMouseDown={() =>
+            aiBoardGenerating ? undefined : setAiBoardOpen(false)
+          }
+        >
+          <section
+            className="grid max-h-[min(840px,calc(100vh-40px))] w-[min(720px,calc(100vw-40px))] gap-4 overflow-auto rounded-lg border border-[color:var(--line)] bg-white/95 p-5 shadow-sm backdrop-blur-md"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ai-board-title"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
             <div className="flex items-start justify-between gap-4 max-[680px]:flex-col">
               <div>
-                <h2 className="m-0 text-xl font-black text-slate-950" id="ai-board-title">{t.aiGenerateBoardTitle}</h2>
-                <p className="m-0 text-sm text-slate-500">{t.aiGenerateBoardSubtitle}</p>
+                <h2
+                  className="m-0 text-xl font-black text-slate-950"
+                  id="ai-board-title"
+                >
+                  {t.aiGenerateBoardTitle}
+                </h2>
+                <p className="m-0 text-sm text-slate-500">
+                  {t.aiGenerateBoardSubtitle}
+                </p>
               </div>
-              <Button type="button" variant="ghost" size="icon" title={t.close} aria-label={t.close} disabled={aiBoardGenerating} onClick={() => setAiBoardOpen(false)}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                title={t.close}
+                aria-label={t.close}
+                disabled={aiBoardGenerating}
+                onClick={() => setAiBoardOpen(false)}
+              >
                 X
               </Button>
             </div>
@@ -1127,12 +1402,28 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
                 }
               }}
             />
-            <AgentSelect agents={availableAiBoardAgents} value={aiBoardAgentId} label={t.aiAgent} emptyLabel={t.noGenerationAgents} disabled={aiBoardGenerating} onChange={setAiBoardAgentId} />
+            <AgentSelect
+              agents={availableAiBoardAgents}
+              value={aiBoardAgentId}
+              label={t.aiAgent}
+              emptyLabel={t.noGenerationAgents}
+              disabled={aiBoardGenerating}
+              onChange={setAiBoardAgentId}
+            />
             <div className="flex items-center gap-2">
-              <Button type="button" variant="outline" disabled={aiBoardGenerating} onClick={() => setAiBoardOpen(false)}>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={aiBoardGenerating}
+                onClick={() => setAiBoardOpen(false)}
+              >
                 {t.close}
               </Button>
-              <Button type="button" disabled={aiBoardGenerating || !aiBoardAgentId} onClick={() => void generateBoardWithAI()}>
+              <Button
+                type="button"
+                disabled={aiBoardGenerating || !aiBoardAgentId}
+                onClick={() => void generateBoardWithAI()}
+              >
                 {aiBoardGenerating ? t.generatingBoard : t.generate}
               </Button>
             </div>
