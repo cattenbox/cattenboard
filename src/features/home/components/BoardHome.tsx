@@ -34,6 +34,7 @@ import { HomeLoadingShell } from './HomeSkeletons';
 import { HomeSearch } from './HomeSearch';
 import {
   authActionsClassName,
+  authPanelShellClassName,
   authConfigPanelClassName,
   brandClassName,
   brandMarkClassName,
@@ -132,7 +133,9 @@ export function BoardHome({
               onLanguageChange={onLanguageChange}
             />
           </div>
-          <AuthPanel t={t} />
+          <div className={authPanelShellClassName}>
+            <AuthPanel t={t} />
+          </div>
         </SignedOut>
         <SignedIn>
           <OrganizationWorkspaceGate

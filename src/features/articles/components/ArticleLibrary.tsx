@@ -13,6 +13,7 @@ import { LanguageToggle } from '@/components/LanguageToggle';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import {
   authActionsClassName,
+  authPanelShellClassName,
   authConfigPanelClassName,
   brandClassName,
   brandMarkClassName,
@@ -62,7 +63,9 @@ export function ArticleLibrary(props: ArticleLibraryProps) {
           <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
           <ThemeToggle t={t} />
         </div>
-        <AuthPanel t={t} />
+        <div className={authPanelShellClassName}>
+          <AuthPanel t={t} />
+        </div>
       </SignedOut>
       <SignedIn>
         <ResizableSidebarProvider

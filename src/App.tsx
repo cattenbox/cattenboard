@@ -17,6 +17,7 @@ import { PublicArticleView } from '@/features/articles/components/PublicArticleV
 import { AssetLibrary } from '@/features/assets/components/AssetLibrary';
 import { AuthPanel } from './components/AuthPanel';
 import { BoardHome } from '@/features/home/components/BoardHome';
+import { authRoutePageClassName } from '@/features/home/components/homeStyles';
 import { homeSectionPath } from '@/features/home/homeRoutes';
 import { CanvasBoard } from '@/features/board/components/CanvasBoard';
 import { updateShapeTextAndAutoHeight } from '@/features/board/textSizing';
@@ -99,7 +100,7 @@ type AuthRouteProps = {
 
 function AuthRoute({ mode, t }: AuthRouteProps) {
   return (
-    <main className="min-h-screen overflow-auto bg-[#f4f4f2] p-px flex items-center justify-center flex-col">
+    <main className={authRoutePageClassName}>
       <AuthPanel mode={mode} routed t={t} />
     </main>
   );

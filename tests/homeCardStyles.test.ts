@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  appShellClassName,
+  authRoutePageClassName,
+  authPanelShellClassName,
   cardContentClassName,
   cardDescriptionClassName,
   cardMetaClassName,
@@ -8,7 +11,9 @@ import {
   generationResultsEmptyClassName,
   generationResultsGridClassName,
   generationResultsSectionClassName,
+  gridPageClassName,
   listGridClassName,
+  pageGridBackgroundClassName,
 } from '../src/features/home/components/homeStyles';
 
 describe('home card typography', () => {
@@ -41,5 +46,18 @@ describe('home card typography', () => {
     expect(generationResultsEmptyClassName).not.toContain('min-h');
     expect(generationResultsGridClassName).toContain('auto-rows-max');
     expect(generationResultsGridClassName).toContain('content-start');
+  });
+
+  test('centers the signed-out auth panel in the viewport', () => {
+    expect(authPanelShellClassName).toContain('min-h-screen');
+    expect(authPanelShellClassName).toContain('[min-height:100dvh]');
+    expect(authPanelShellClassName).toContain('place-items-center');
+  });
+
+  test('uses the shared concrete grid background class for page shells', () => {
+    expect(pageGridBackgroundClassName).toBe('page-grid-background');
+    expect(gridPageClassName).toContain(pageGridBackgroundClassName);
+    expect(appShellClassName).toContain(pageGridBackgroundClassName);
+    expect(authRoutePageClassName).toContain(pageGridBackgroundClassName);
   });
 });

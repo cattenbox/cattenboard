@@ -36,6 +36,7 @@ import {
   assetGridClassName,
   assetPreviewClassName,
   authActionsClassName,
+  authPanelShellClassName,
   authConfigPanelClassName,
   brandClassName,
   brandMarkClassName,
@@ -583,7 +584,9 @@ export function AssetLibrary({ authEnabled, apiEndpoint, language, t, onBack, on
           <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
           <ThemeToggle t={t} />
         </div>
-        <AuthPanel t={t} />
+        <div className={authPanelShellClassName}>
+          <AuthPanel t={t} />
+        </div>
       </SignedOut>
       <SignedIn>
         <ResizableSidebarProvider

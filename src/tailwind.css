@@ -214,3 +214,13 @@
   }
 }
 
+@layer components {
+  .page-grid-background {
+    background:
+      linear-gradient(90deg, rgba(31, 35, 40, 0.045) 1px, transparent 1px),
+      linear-gradient(rgba(31, 35, 40, 0.045) 1px, transparent 1px),
+      #f7f8fa;
+    background-size: 40px 40px;
+  }
+}
+
