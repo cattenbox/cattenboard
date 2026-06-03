@@ -124,6 +124,7 @@ export function ArticleEditor({
   const articleChangeVersionRef = useRef(0);
   const lastSavedArticleVersionRef = useRef(0);
   const articleLoadingRef = useRef(Boolean(articleId));
+  const lastLoadedIdRef = useRef<string | null>(null);
 
   const markArticleDirty = useCallback(() => {
     if (articleLoadingRef.current) return;
@@ -519,7 +520,10 @@ export function ArticleEditor({
       setPublicArticleUrl(data.article.publicShareId ? buildPublicArticleUrl(data.article.publicShareId) : '');
       editor.commands.setContent(data.article.content as JSONContent, { emitUpdate: false });
       markArticleClean();
-      onNotify?.(t.loaded, 'success');
+      if (lastLoadedIdRef.current !== nextArticleId) {
+        lastLoadedIdRef.current = nextArticleId;
+        onNotify?.(t.loaded, 'success');
+      }
     } catch {
       setCurrentArticleId(nextArticleId);
       setTitle(t.untitledArticle);

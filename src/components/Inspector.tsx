@@ -1,4 +1,18 @@
-import { AlignCenter, AlignEndVertical, AlignHorizontalJustifyCenter, AlignLeft, AlignRight, AlignStartVertical, CornerDownRight, Ellipsis, Minus } from 'lucide-react';
+import { useState } from 'react';
+import {
+  AlignCenter,
+  AlignEndVertical,
+  AlignHorizontalJustifyCenter,
+  AlignLeft,
+  AlignRight,
+  AlignStartVertical,
+  CornerDownRight,
+  Ellipsis,
+  Minus,
+  ChevronDown,
+  ChevronRight,
+  Check,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -22,12 +36,22 @@ const fontFamilies = [
   { id: 'mono', label: 'Mono', value: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
 ];
 
-const fieldClassName = 'grid gap-1.5 text-xs font-semibold text-slate-500';
+const fieldClassName = 'grid gap-1.5 text-xs font-bold text-slate-500 dark:text-slate-400';
 const inputControlClassName =
-  'w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-[color:var(--theme)] focus:ring-2 focus:ring-[rgba(var(--theme-rgb),0.12)]';
-const segmentedClassName = 'inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1';
+  'w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-[color:var(--theme)] focus:ring-2 focus:ring-[rgba(var(--theme-rgb),0.12)]';
+const segmentedClassName = 'inline-flex rounded-lg border border-slate-200/80 dark:border-slate-800/80 bg-slate-50 dark:bg-slate-900/50 p-0.5';
 
 export function Inspector({ selectedShape, style, t, shapeCount, onStyleChange, onTextChange, onClear }: InspectorProps) {
+  const [openSections, setOpenSections] = useState({
+    style: true,
+    text: true,
+    layers: true,
+  });
+
+  const toggleSection = (section: keyof typeof openSections) => {
+    setOpenSections((prev) => ({ ...prev, [section]: !prev[section] }));
+  };
+
   const patchStyle = (patch: Partial<BoardStyle>) => onStyleChange({ ...style, ...patch });
   const selectedLabel = selectedShape ? t.shapeLabels[selectedShape.type] : t.defaults;
   const canEditText = selectedShape?.type === 'sticky' || selectedShape?.type === 'text' || selectedShape?.type === 'rectangle' || selectedShape?.type === 'ellipse';
@@ -37,178 +61,359 @@ export function Inspector({ selectedShape, style, t, shapeCount, onStyleChange, 
   const currentFontSize = canEditText && selectedShape && 'fontSize' in selectedShape ? selectedShape.fontSize ?? style.fontSize : style.fontSize;
   const currentTextAlign = canEditText && selectedShape && 'textAlign' in selectedShape ? selectedShape.textAlign ?? style.textAlign : style.textAlign;
   const currentVerticalAlign = canEditText && selectedShape && 'verticalAlign' in selectedShape ? selectedShape.verticalAlign ?? style.verticalAlign : style.verticalAlign;
-  const iconSize = 15;
+  const iconSize = 14;
+
+  const renderSectionHeader = (title: string, isOpen: boolean, onToggle: () => void) => (
+    <button
+      type="button"
+      onClick={onToggle}
+      className="flex w-full items-center justify-between pb-2 pt-1.5 text-[11px] font-black uppercase tracking-wider text-slate-400 dark:text-slate-500 hover:text-slate-650 dark:hover:text-slate-350 transition-colors border-b border-slate-100 dark:border-slate-800 mb-3"
+    >
+      <span>{title}</span>
+      {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+    </button>
+  );
 
   return (
-    <aside className="fixed right-4 top-[104px] z-50 grid max-h-[calc(100vh-130px)] w-[286px] gap-4 overflow-auto rounded-lg border border-[color:var(--line)] bg-white/95 p-4 shadow-sm backdrop-blur-md max-[1050px]:hidden">
-      <section>
-        <div className="flex items-start justify-between gap-3">
-          <h2 className="m-0 text-base font-bold text-slate-950">{t.style}</h2>
-          <span>{selectedLabel}</span>
-        </div>
+    <aside className="fixed right-4 top-[104px] z-50 grid max-h-[calc(100vh-130px)] w-[290px] gap-4.5 overflow-auto rounded-xl border border-slate-200/50 dark:border-slate-800/50 p-4 shadow-md max-[1050px]:hidden glass-panel">
+      
+      {/* Header Info */}
+      <div className="flex items-center justify-between border-b border-slate-150 dark:border-slate-800/60 pb-3">
+        <h2 className="m-0 text-[15px] font-black text-slate-900 dark:text-slate-100">{t.style}</h2>
+        <span className="text-xs font-bold text-slate-500 dark:text-slate-400 px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800">{selectedLabel}</span>
+      </div>
 
-        <label className={fieldClassName}>
-          <span>{t.fill}</span>
-          <div className="grid grid-cols-6 gap-2">
-            {colors.map((color) => (
-              <Button
-                key={color}
-                variant="ghost"
-                size="icon-sm"
-                className={style.fill === color ? 'aspect-square rounded-lg border border-slate-300 outline outline-2 outline-offset-2 outline-cyan-600' : 'aspect-square rounded-lg border border-slate-300'}
-                style={{ background: color }}
-                type="button"
-                aria-label={`${t.fill} ${color}`}
-                onClick={() => patchStyle({ fill: color })}
-              />
-            ))}
-          </div>
-        </label>
-
-        <label className={fieldClassName}>
-          <span>{t.stroke}</span>
-          <Input type="color" value={style.stroke} onChange={(event) => patchStyle({ stroke: event.target.value })} />
-        </label>
-
-        <label className={fieldClassName}>
-          <span>{t.strokeWidth}</span>
-          <Input
-            type="range"
-            min="1"
-            max="16"
-            value={style.strokeWidth}
-            onChange={(event) => patchStyle({ strokeWidth: Number(event.target.value) })}
-          />
-        </label>
-
-        {isConnector ? (
-          <>
-            <div className={fieldClassName}>
-              <span>{t.connectorRouting}</span>
-              <div className={segmentedClassName}>
-                <Button type="button" variant="ghost" size="icon-sm" className={style.connectorRouting === 'straight' ? 'active' : ''} title={t.connectorStraight} aria-label={t.connectorStraight} onClick={() => patchStyle({ connectorRouting: 'straight' })}>
-                  <Minus size={iconSize} />
-                </Button>
-                <Button type="button" variant="ghost" size="icon-sm" className={style.connectorRouting === 'elbow' ? 'active' : ''} title={t.connectorElbow} aria-label={t.connectorElbow} onClick={() => patchStyle({ connectorRouting: 'elbow' })}>
-                  <CornerDownRight size={iconSize} />
-                </Button>
-              </div>
-            </div>
-            <div className={fieldClassName}>
-              <span>{t.lineStyle}</span>
-              <div className={segmentedClassName}>
-                <Button type="button" variant="ghost" size="icon-sm" className={style.lineStyle === 'solid' ? 'active' : ''} title={t.lineSolid} aria-label={t.lineSolid} onClick={() => patchStyle({ lineStyle: 'solid' })}>
-                  <Minus size={iconSize} />
-                </Button>
-                <Button type="button" variant="ghost" size="icon-sm" className={style.lineStyle === 'dashed' ? 'active' : ''} title={t.lineDashed} aria-label={t.lineDashed} onClick={() => patchStyle({ lineStyle: 'dashed' })}>
-                  <Ellipsis size={iconSize} />
-                </Button>
-              </div>
-            </div>
-          </>
-        ) : null}
-
-        <label className={fieldClassName}>
-          <span>{t.opacity}</span>
-          <Input
-            type="range"
-            min="0.2"
-            max="1"
-            step="0.05"
-            value={style.opacity}
-            onChange={(event) => patchStyle({ opacity: Number(event.target.value) })}
-          />
-        </label>
-
-        <label className={fieldClassName}>
-          <span>{t.fontSize}</span>
-          <Input
-            type="number"
-            min="12"
-            max="96"
-            value={currentFontSize}
-            onChange={(event) => patchStyle({ fontSize: Number(event.target.value) })}
-          />
-        </label>
-
-        {canEditText ? (
-          <>
+      {/* Section 1: Style & Aesthetics */}
+      <section className="grid gap-3.5">
+        {renderSectionHeader(t.style, openSections.style, () => toggleSection('style'))}
+        
+        {openSections.style && (
+          <div className="grid gap-3.5 animate-in fade-in duration-200">
             <label className={fieldClassName}>
-              <span>{t.textColor}</span>
-              <Input type="color" value={currentTextColor} onChange={(event) => patchStyle({ textColor: event.target.value })} />
-            </label>
-            <div className={fieldClassName}>
-              <span>{t.fontFamily}</span>
-              <div className={segmentedClassName}>
-                {fontFamilies.map((font) => (
-                  <Button key={font.id} type="button" variant="ghost" size="sm" className={currentFontFamily === font.value ? 'active' : ''} style={{ fontFamily: font.value }} onClick={() => patchStyle({ fontFamily: font.value })}>
-                    {font.label}
+              <span>{t.fill}</span>
+              <div className="grid grid-cols-6 gap-2">
+                {colors.map((color) => (
+                  <Button
+                    key={color}
+                    variant="ghost"
+                    size="icon-sm"
+                    className={`size-7 rounded-full border border-slate-200 dark:border-slate-800 hover:scale-108 transition-transform relative p-0 overflow-hidden shrink-0 ${
+                      style.fill === color ? 'ring-2 ring-offset-2 ring-[color:var(--theme)] scale-102' : ''
+                    }`}
+                    style={{ background: color }}
+                    type="button"
+                    aria-label={`${t.fill} ${color}`}
+                    onClick={() => patchStyle({ fill: color })}
+                  >
+                    {style.fill === color && (
+                      <span className="absolute inset-0 flex items-center justify-center text-slate-800 drop-shadow-sm">
+                        <Check size={11} strokeWidth={3} />
+                      </span>
+                    )}
                   </Button>
                 ))}
               </div>
-            </div>
-            <div className={fieldClassName}>
-              <span>{t.textAlign}</span>
-              <div className={segmentedClassName}>
-                <Button type="button" variant="ghost" size="icon-sm" className={currentTextAlign === 'left' ? 'active' : ''} title={t.alignLeft} aria-label={t.alignLeft} onClick={() => patchStyle({ textAlign: 'left' })}>
-                  <AlignLeft size={iconSize} />
-                </Button>
-                <Button type="button" variant="ghost" size="icon-sm" className={currentTextAlign === 'center' ? 'active' : ''} title={t.alignCenter} aria-label={t.alignCenter} onClick={() => patchStyle({ textAlign: 'center' })}>
-                  <AlignCenter size={iconSize} />
-                </Button>
-                <Button type="button" variant="ghost" size="icon-sm" className={currentTextAlign === 'right' ? 'active' : ''} title={t.alignRight} aria-label={t.alignRight} onClick={() => patchStyle({ textAlign: 'right' })}>
-                  <AlignRight size={iconSize} />
-                </Button>
-              </div>
-            </div>
-            <div className={fieldClassName}>
-              <span>{t.verticalAlign}</span>
-              <div className={segmentedClassName}>
-                <Button type="button" variant="ghost" size="icon-sm" className={currentVerticalAlign === 'top' ? 'active' : ''} title={t.alignTop} aria-label={t.alignTop} onClick={() => patchStyle({ verticalAlign: 'top' })}>
-                  <AlignStartVertical size={iconSize} />
-                </Button>
-                <Button type="button" variant="ghost" size="icon-sm" className={currentVerticalAlign === 'middle' ? 'active' : ''} title={t.alignMiddle} aria-label={t.alignMiddle} onClick={() => patchStyle({ verticalAlign: 'middle' })}>
-                  <AlignHorizontalJustifyCenter size={iconSize} />
-                </Button>
-                <Button type="button" variant="ghost" size="icon-sm" className={currentVerticalAlign === 'bottom' ? 'active' : ''} title={t.alignBottom} aria-label={t.alignBottom} onClick={() => patchStyle({ verticalAlign: 'bottom' })}>
-                  <AlignEndVertical size={iconSize} />
-                </Button>
-              </div>
-            </div>
-          </>
-        ) : null}
+            </label>
 
-        {canEditText ? (
-          <label className={fieldClassName}>
-            <span>{t.content}</span>
-            <Textarea
-              className={inputControlClassName}
-              value={selectedShape.text ?? ''}
-              rows={5}
-              onChange={(event) => onTextChange(event.target.value)}
-            />
-          </label>
-        ) : null}
+            <div className="grid grid-cols-2 gap-3">
+              <label className={fieldClassName}>
+                <span>{t.stroke}</span>
+                <div className="flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 h-9.5">
+                  <input
+                    type="color"
+                    className="size-5 border-0 p-0 rounded-md cursor-pointer bg-transparent"
+                    value={style.stroke}
+                    onChange={(event) => patchStyle({ stroke: event.target.value })}
+                  />
+                  <span className="text-[11px] font-mono text-slate-600 dark:text-slate-400 uppercase leading-none">{style.stroke}</span>
+                </div>
+              </label>
+
+              <label className={fieldClassName}>
+                <span>{t.fontSize}</span>
+                <Input
+                  type="number"
+                  min="12"
+                  max="96"
+                  className="h-9.5 rounded-lg border border-slate-200 dark:border-slate-850 px-2.5 text-xs text-slate-900 dark:text-slate-100 bg-white dark:bg-slate-900"
+                  value={currentFontSize}
+                  onChange={(event) => patchStyle({ fontSize: Number(event.target.value) })}
+                />
+              </label>
+            </div>
+
+            <label className={fieldClassName}>
+              <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
+                <span>{t.strokeWidth}</span>
+                <span className="font-mono text-[11px] font-bold">{style.strokeWidth}px</span>
+              </div>
+              <input
+                type="range"
+                className="sleek-slider my-1.5"
+                min="1"
+                max="16"
+                value={style.strokeWidth}
+                onChange={(event) => patchStyle({ strokeWidth: Number(event.target.value) })}
+              />
+            </label>
+
+            <label className={fieldClassName}>
+              <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
+                <span>{t.opacity}</span>
+                <span className="font-mono text-[11px] font-bold">{Math.round(style.opacity * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                className="sleek-slider my-1.5"
+                min="0.2"
+                max="1"
+                step="0.05"
+                value={style.opacity}
+                onChange={(event) => patchStyle({ opacity: Number(event.target.value) })}
+              />
+            </label>
+
+            {isConnector && (
+              <div className="grid gap-3 border-t border-slate-100 dark:border-slate-800/80 pt-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-500 dark:text-slate-400">{t.connectorRouting}</span>
+                  <div className={segmentedClassName}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className={`h-6.5 px-2.5 text-xs rounded-md font-medium transition-all ${
+                        style.connectorRouting === 'straight'
+                          ? 'bg-white dark:bg-slate-850 shadow-sm border border-slate-200/40 dark:border-slate-700/50 text-slate-900 dark:text-slate-100 font-bold'
+                          : 'text-slate-500 hover:text-slate-700'
+                      }`}
+                      title={t.connectorStraight}
+                      aria-label={t.connectorStraight}
+                      onClick={() => patchStyle({ connectorRouting: 'straight' })}
+                    >
+                      <Minus size={iconSize} />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className={`h-6.5 px-2.5 text-xs rounded-md font-medium transition-all ${
+                        style.connectorRouting === 'elbow'
+                          ? 'bg-white dark:bg-slate-855 shadow-sm border border-slate-200/40 dark:border-slate-700/50 text-slate-900 dark:text-slate-100 font-bold'
+                          : 'text-slate-500 hover:text-slate-700'
+                      }`}
+                      title={t.connectorElbow}
+                      aria-label={t.connectorElbow}
+                      onClick={() => patchStyle({ connectorRouting: 'elbow' })}
+                    >
+                      <CornerDownRight size={iconSize} />
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-500 dark:text-slate-400">{t.lineStyle}</span>
+                  <div className={segmentedClassName}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className={`h-6.5 px-2.5 text-xs rounded-md font-medium transition-all ${
+                        style.lineStyle === 'solid'
+                          ? 'bg-white dark:bg-slate-850 shadow-sm border border-slate-200/40 dark:border-slate-700/50 text-slate-900 dark:text-slate-100 font-bold'
+                          : 'text-slate-500 hover:text-slate-700'
+                      }`}
+                      title={t.lineSolid}
+                      aria-label={t.lineSolid}
+                      onClick={() => patchStyle({ lineStyle: 'solid' })}
+                    >
+                      <Minus size={iconSize} />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className={`h-6.5 px-2.5 text-xs rounded-md font-medium transition-all ${
+                        style.lineStyle === 'dashed'
+                          ? 'bg-white dark:bg-slate-850 shadow-sm border border-slate-200/40 dark:border-slate-700/50 text-slate-900 dark:text-slate-100 font-bold'
+                          : 'text-slate-500 hover:text-slate-700'
+                      }`}
+                      title={t.lineDashed}
+                      aria-label={t.lineDashed}
+                      onClick={() => patchStyle({ lineStyle: 'dashed' })}
+                    >
+                      <Ellipsis size={iconSize} />
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
-      <section>
-        <div className="flex items-start justify-between gap-3">
-          <h2 className="m-0 text-base font-bold text-slate-950">{t.layers}</h2>
-          <span>{shapeCount}</span>
-        </div>
-        <div className="grid min-h-16 gap-2">
-          {selectedShape ? (
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-900">
-              <span>{selectedLabel}</span>
-              <small>{selectedShape.id}</small>
+      {/* Section 2: Text & Typography */}
+      {canEditText && (
+        <section className="grid gap-3.5">
+          {renderSectionHeader(t.fontFamily, openSections.text, () => toggleSection('text'))}
+          
+          {openSections.text && (
+            <div className="grid gap-3.5 animate-in fade-in duration-200">
+              <label className={fieldClassName}>
+                <span>{t.textColor}</span>
+                <div className="flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 h-9.5">
+                  <input
+                    type="color"
+                    className="size-5 border-0 p-0 rounded-md cursor-pointer bg-transparent"
+                    value={currentTextColor}
+                    onChange={(event) => patchStyle({ textColor: event.target.value })}
+                  />
+                  <span className="text-[11px] font-mono text-slate-650 dark:text-slate-400 uppercase leading-none">{currentTextColor}</span>
+                </div>
+              </label>
+
+              <div className="flex flex-col gap-1.5">
+                <span className="text-xs font-bold text-slate-500 dark:text-slate-400">{t.fontFamily}</span>
+                <div className={`${segmentedClassName} justify-stretch`}>
+                  {fontFamilies.map((font) => (
+                    <Button
+                      key={font.id}
+                      type="button"
+                      variant="ghost"
+                      className={`h-7 flex-1 text-[11px] rounded-md font-medium transition-all ${
+                        currentFontFamily === font.value
+                          ? 'bg-white dark:bg-slate-850 shadow-sm border border-slate-200/40 dark:border-slate-700/50 text-slate-900 dark:text-slate-100 font-bold'
+                          : 'text-slate-500 hover:text-slate-700'
+                      }`}
+                      style={{ fontFamily: font.value }}
+                      onClick={() => patchStyle({ fontFamily: font.value })}
+                    >
+                      {font.label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-500 dark:text-slate-400">{t.textAlign}</span>
+                <div className={segmentedClassName}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className={`h-6.5 px-2.5 text-xs rounded-md transition-all ${
+                      currentTextAlign === 'left' ? 'bg-white dark:bg-slate-850 shadow-sm border border-slate-200/40 dark:border-slate-700/50 text-slate-900 dark:text-slate-100' : 'text-slate-500'
+                    }`}
+                    title={t.alignLeft}
+                    aria-label={t.alignLeft}
+                    onClick={() => patchStyle({ textAlign: 'left' })}
+                  >
+                    <AlignLeft size={iconSize} />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className={`h-6.5 px-2.5 text-xs rounded-md transition-all ${
+                      currentTextAlign === 'center' ? 'bg-white dark:bg-slate-850 shadow-sm border border-slate-200/40 dark:border-slate-700/50 text-slate-900 dark:text-slate-100' : 'text-slate-500'
+                    }`}
+                    title={t.alignCenter}
+                    aria-label={t.alignCenter}
+                    onClick={() => patchStyle({ textAlign: 'center' })}
+                  >
+                    <AlignCenter size={iconSize} />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className={`h-6.5 px-2.5 text-xs rounded-md transition-all ${
+                      currentTextAlign === 'right' ? 'bg-white dark:bg-slate-850 shadow-sm border border-slate-200/40 dark:border-slate-700/50 text-slate-900 dark:text-slate-100' : 'text-slate-500'
+                    }`}
+                    title={t.alignRight}
+                    aria-label={t.alignRight}
+                    onClick={() => patchStyle({ textAlign: 'right' })}
+                  >
+                    <AlignRight size={iconSize} />
+                  </Button>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-500 dark:text-slate-400">{t.verticalAlign}</span>
+                <div className={segmentedClassName}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className={`h-6.5 px-2.5 text-xs rounded-md transition-all ${
+                      currentVerticalAlign === 'top' ? 'bg-white dark:bg-slate-850 shadow-sm border border-slate-200/40 dark:border-slate-700/50 text-slate-900 dark:text-slate-100' : 'text-slate-500'
+                    }`}
+                    title={t.alignTop}
+                    aria-label={t.alignTop}
+                    onClick={() => patchStyle({ verticalAlign: 'top' })}
+                  >
+                    <AlignStartVertical size={iconSize} />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className={`h-6.5 px-2.5 text-xs rounded-md transition-all ${
+                      currentVerticalAlign === 'middle' ? 'bg-white dark:bg-slate-850 shadow-sm border border-slate-200/40 dark:border-slate-700/50 text-slate-900 dark:text-slate-100' : 'text-slate-500'
+                    }`}
+                    title={t.alignMiddle}
+                    aria-label={t.alignMiddle}
+                    onClick={() => patchStyle({ verticalAlign: 'middle' })}
+                  >
+                    <AlignHorizontalJustifyCenter size={iconSize} />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className={`h-6.5 px-2.5 text-xs rounded-md transition-all ${
+                      currentVerticalAlign === 'bottom' ? 'bg-white dark:bg-slate-850 shadow-sm border border-slate-200/40 dark:border-slate-700/50 text-slate-900 dark:text-slate-100' : 'text-slate-500'
+                    }`}
+                    title={t.alignBottom}
+                    aria-label={t.alignBottom}
+                    onClick={() => patchStyle({ verticalAlign: 'bottom' })}
+                  >
+                    <AlignEndVertical size={iconSize} />
+                  </Button>
+                </div>
+              </div>
+
+              <label className={fieldClassName}>
+                <span>{t.content}</span>
+                <Textarea
+                  className={inputControlClassName}
+                  value={selectedShape.text ?? ''}
+                  rows={4}
+                  onChange={(event) => onTextChange(event.target.value)}
+                />
+              </label>
             </div>
-          ) : (
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">{t.emptySelection}</div>
           )}
-        </div>
+        </section>
+      )}
+
+      {/* Section 3: Layers */}
+      <section className="grid gap-3.5">
+        {renderSectionHeader(t.layers, openSections.layers, () => toggleSection('layers'))}
+        
+        {openSections.layers && (
+          <div className="grid gap-3 animate-in fade-in duration-200">
+            <div className="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-400 px-1">
+              <span>{t.layers}</span>
+              <span className="font-mono text-[11px] bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded-full">{shapeCount}</span>
+            </div>
+            <div className="grid min-h-12 gap-1.5">
+              {selectedShape ? (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-300">
+                  <span>{selectedLabel}</span>
+                  <small className="font-mono text-[10px] text-slate-450 dark:text-slate-500">{selectedShape.id}</small>
+                </div>
+              ) : (
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30 p-3 text-xs text-center text-slate-450 dark:text-slate-500 font-semibold">{t.emptySelection}</div>
+              )}
+            </div>
+          </div>
+        )}
       </section>
 
-      <Button type="button" variant="destructive" className="w-full border border-red-200 bg-red-50 text-red-700 hover:bg-red-100" onClick={onClear}>
+      {/* Clear Button */}
+      <Button type="button" variant="destructive" className="w-full border border-red-200/50 dark:border-red-900/30 bg-red-50 dark:bg-red-950/20 text-red-750 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-950/40 rounded-lg text-xs font-bold h-9 mt-1.5 shadow-none" onClick={onClear}>
         {t.clearBoard}
       </Button>
     </aside>

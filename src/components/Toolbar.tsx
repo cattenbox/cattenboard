@@ -11,6 +11,7 @@ import {
   Type,
 } from 'lucide-react';
 import type { ComponentType } from 'react';
+import { motion } from 'motion/react';
 import { Button } from '@/components/ui/button';
 import type { Messages } from '../i18n';
 import type { Tool } from '../types';
@@ -36,37 +37,59 @@ const tools: Array<{ id: Tool; icon: ComponentType<{ size?: number }> }> = [
 
 export function Toolbar({ activeTool, t, onToolChange, onImageInsert, onArticleInsert }: ToolbarProps) {
   return (
-    <aside className="fixed left-4 top-[104px] z-50 flex w-[50px] flex-col gap-1.5 rounded-lg border border-[color:var(--line)] bg-white/95 p-2 shadow-sm backdrop-blur-md max-[1050px]:top-[88px]" aria-label={t.drawingTools}>
+    <aside className="fixed left-4 top-[104px] z-50 flex w-[52px] flex-col gap-1.5 rounded-xl border border-slate-200/50 dark:border-slate-800/50 p-1.5 shadow-md max-[1050px]:top-[88px] glass-panel" aria-label={t.drawingTools}>
       {tools.map((tool) => {
         const Icon = tool.icon;
         const label = t.tools[tool.id];
+        const isActive = activeTool === tool.id;
 
         return (
-          <Button
-            key={tool.id}
-            variant="ghost"
-            size="icon"
-            className={activeTool === tool.id ? 'grid size-9 place-items-center rounded-lg p-0 text-slate-700 hover:bg-slate-100 active' : 'grid size-9 place-items-center rounded-lg p-0 text-slate-700 hover:bg-slate-100'}
-            type="button"
-            draggable={tool.id !== 'select' && tool.id !== 'hand'}
-            title={label}
-            aria-label={label}
-            onClick={() => onToolChange(tool.id)}
-            onDragStart={(event) => {
-              event.dataTransfer.effectAllowed = 'copy';
-              event.dataTransfer.setData('application/x-whiteboard-tool', tool.id);
-            }}
-          >
-            <Icon size={19} />
-          </Button>
+          <div key={tool.id} className="relative size-9">
+            {isActive && (
+              <motion.div
+                layoutId="activeToolBg"
+                className="absolute inset-0 rounded-lg bg-[rgba(var(--theme-rgb),0.10)] border border-[rgba(var(--theme-rgb),0.2)] dark:bg-[rgba(var(--theme-rgb),0.18)]"
+                transition={{ type: 'spring', stiffness: 450, damping: 30 }}
+              />
+            )}
+            <motion.div
+              whileHover={{ scale: 1.08 }}
+              whileTap={{ scale: 0.94 }}
+              className="size-full"
+            >
+              <Button
+                variant="ghost"
+                size="icon"
+                className={`size-full rounded-lg text-slate-700 dark:text-slate-350 hover:bg-transparent hover:text-[color:var(--theme)] ${isActive ? 'text-[color:var(--theme)] dark:text-[color:var(--theme)] bg-transparent hover:bg-transparent hover:text-[color:var(--theme-dark)]' : ''}`}
+                type="button"
+                draggable={tool.id !== 'select' && tool.id !== 'hand'}
+                title={label}
+                aria-label={label}
+                onClick={() => onToolChange(tool.id)}
+                onDragStart={(event) => {
+                  event.dataTransfer.effectAllowed = 'copy';
+                  event.dataTransfer.setData('application/x-whiteboard-tool', tool.id);
+                }}
+              >
+                <Icon size={18} />
+              </Button>
+            </motion.div>
+          </div>
         );
       })}
-      <Button className="grid size-9 place-items-center rounded-lg p-0 text-slate-700 hover:bg-slate-100" variant="ghost" size="icon" type="button" title={t.insertImage} aria-label={t.insertImage} onClick={onImageInsert}>
-        <ImagePlus size={19} />
-      </Button>
-      <Button className="grid size-9 place-items-center rounded-lg p-0 text-slate-700 hover:bg-slate-100" variant="ghost" size="icon" type="button" title={t.insertArticle} aria-label={t.insertArticle} onClick={onArticleInsert}>
-        <FileText size={19} />
-      </Button>
+      
+      <div className="my-1 h-px bg-slate-200 dark:bg-slate-800" />
+      
+      <motion.div whileHover={{ scale: 1.08 }} whileTap={{ scale: 0.94 }} className="size-9">
+        <Button className="size-full rounded-lg text-slate-700 dark:text-slate-350 hover:bg-transparent hover:text-[color:var(--theme)]" variant="ghost" size="icon" type="button" title={t.insertImage} aria-label={t.insertImage} onClick={onImageInsert}>
+          <ImagePlus size={18} />
+        </Button>
+      </motion.div>
+      <motion.div whileHover={{ scale: 1.08 }} whileTap={{ scale: 0.94 }} className="size-9">
+        <Button className="size-full rounded-lg text-slate-700 dark:text-slate-355 hover:bg-transparent hover:text-[color:var(--theme)]" variant="ghost" size="icon" type="button" title={t.insertArticle} aria-label={t.insertArticle} onClick={onArticleInsert}>
+          <FileText size={18} />
+        </Button>
+      </motion.div>
     </aside>
   );
 }

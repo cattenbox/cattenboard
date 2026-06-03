@@ -13,7 +13,7 @@ export const authRoutePageClassName =
   `min-h-screen overflow-auto p-px flex items-center justify-center flex-col ${pageGridBackgroundClassName}`;
 
 export const panelClassName =
-  'rounded-lg border border-[color:var(--line)] bg-white/95 shadow-sm backdrop-blur-md';
+  'rounded-xl border border-slate-205/50 dark:border-slate-800/60 bg-white/80 dark:bg-slate-900/80 shadow-[0_8px_32px_0_rgba(15,23,42,0.06)] backdrop-blur-md';
 
 export const authConfigPanelClassName = `${panelClassName} mx-auto mt-28 w-[min(560px,calc(100vw-48px))] p-5`;
 
@@ -102,15 +102,15 @@ export const quickActionsSectionClassName = 'grid gap-4';
 export const quickActionGridClassName = 'grid grid-cols-[repeat(auto-fit,minmax(230px,1fr))] gap-3';
 
 export const cardShellClassName =
-  'rounded-lg border border-slate-200 bg-white shadow-sm transition hover:-translate-y-px hover:shadow-md';
+  'rounded-xl border border-slate-200/70 dark:border-slate-800/80 bg-white dark:bg-slate-900/90 shadow-sm transition-all duration-300 hover:-translate-y-1.5 hover:shadow-xl hover:shadow-slate-100/50 dark:hover:shadow-black/30';
 
 export const quickActionCardClassName = `${cardShellClassName} grid gap-4 overflow-hidden p-4`;
 
 export const quickActionCopyClassName = 'grid gap-2 text-left';
 
-export const cardTitleClassName = 'm-0 text-[15px] font-semibold leading-5 text-slate-800';
+export const cardTitleClassName = 'm-0 text-[15px] font-bold leading-5 text-slate-850 dark:text-slate-200';
 
-export const cardDescriptionClassName = 'm-0 text-[13px] font-normal leading-5 text-slate-600';
+export const cardDescriptionClassName = 'm-0 text-[13px] font-normal leading-5 text-slate-600 dark:text-slate-400';
 
 export const listGridClassName = 'grid flex-1 auto-rows-max content-start gap-3';
 
@@ -120,28 +120,28 @@ export const emptyGridClassName = 'min-h-[360px] grid-cols-1 place-items-center 
 
 export const cardClassName = `${cardShellClassName} flex items-center justify-between gap-4 p-3 text-left`;
 
-export const cardAsTileClassName = `${cardClassName} min-h-[238px] flex-col items-center`;
+export const cardAsTileClassName = `${cardClassName} min-h-[238px] flex-col items-center spotlight-card`;
 
 export const cardContentClassName = 'grid w-full min-w-0 flex-1 gap-1 text-left';
 
-export const cardStrongClassName = 'truncate text-[15px] font-semibold leading-5 text-slate-800';
+export const cardStrongClassName = 'truncate text-[15px] font-bold leading-5 text-slate-850 dark:text-slate-200';
 
-export const cardMetaClassName = 'm-0 text-[13px] font-normal leading-5 text-slate-600';
+export const cardMetaClassName = 'm-0 text-[12px] font-medium leading-5 text-slate-550 dark:text-slate-450';
 
 export const cardActionsClassName = 'flex w-full max-w-[360px] items-center justify-between gap-2';
 
 export const cardActionsEndClassName = `${cardActionsClassName} justify-end`;
 
 export const previewBaseClassName =
-  'grid aspect-[1.68/1] w-full max-w-[360px] overflow-hidden rounded-lg border border-slate-200 bg-slate-50';
+  'grid aspect-[1.68/1] w-full max-w-[360px] overflow-hidden rounded-lg border border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60';
 
 export const boardPreviewClassName =
-  `${previewBaseClassName} [background:linear-gradient(90deg,rgba(var(--theme-rgb),0.08)_1px,transparent_1px),linear-gradient(rgba(var(--theme-rgb),0.08)_1px,transparent_1px),#fafafa] [background-size:18px_18px]`;
+  `${previewBaseClassName} bg-gradient-to-tr from-indigo-50/30 via-sky-50/20 to-emerald-50/15 [background:linear-gradient(90deg,rgba(31,35,40,0.035)_1px,transparent_1px),linear-gradient(rgba(31,35,40,0.035)_1px,transparent_1px),linear-gradient(to_top_right,rgba(99,102,241,0.06),rgba(14,165,233,0.04),rgba(16,185,129,0.02))] [background-size:12px_12px,12px_12px,auto] dark:from-slate-950 dark:to-slate-900/90 dark:[background:linear-gradient(90deg,rgba(255,255,255,0.02)_1px,transparent_1px),linear-gradient(rgba(255,255,255,0.02)_1px,transparent_1px),rgba(0,0,0,0.2)] dark:[background-size:12px_12px]`;
 
 export const articlePreviewClassName =
-  `${previewBaseClassName} relative block bg-white [background:linear-gradient(90deg,rgba(251,146,60,0.12)_1px,transparent_1px),linear-gradient(rgba(251,146,60,0.12)_1px,transparent_1px),linear-gradient(135deg,#fff7ed,#f8fafc_58%,#eef2ff)] [background-size:18px_18px,18px_18px,auto]`;
+  `${previewBaseClassName} relative block bg-white dark:bg-slate-950 [background:linear-gradient(90deg,rgba(251,146,60,0.06)_1px,transparent_1px),linear-gradient(rgba(251,146,60,0.06)_1px,transparent_1px),linear-gradient(135deg,rgba(255,247,237,0.5),rgba(248,250,252,0.5)_58%,rgba(238,242,255,0.5))] [background-size:16px_16px,16px_16px,auto] dark:[background:linear-gradient(90deg,rgba(251,146,60,0.1)_1px,transparent_1px),linear-gradient(rgba(251,146,60,0.1)_1px,transparent_1px),rgba(0,0,0,0.2)] dark:[background-size:16px_16px]`;
 
-export const agentPreviewClassName = `${boardPreviewClassName} place-items-center text-slate-700`;
+export const agentPreviewClassName = `${boardPreviewClassName} place-items-center text-slate-600 dark:text-slate-400`;
 
 export const assetGridClassName = 'grid flex-1 grid-cols-[repeat(auto-fill,minmax(240px,280px))] items-start justify-start gap-4';
 

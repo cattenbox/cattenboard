@@ -59,6 +59,23 @@
   font-synthesis: none;
   text-rendering: geometricPrecision;
   -webkit-font-smoothing: antialiased;
+
+  /* Toast custom styling variables */
+  --toast-bg: rgba(255, 255, 255, 0.88);
+  --toast-border: rgba(226, 232, 240, 0.8);
+  --toast-text: #0f172a;
+  --toast-success-bg: rgba(240, 253, 250, 0.92);
+  --toast-success-border: rgba(45, 212, 191, 0.35);
+  --toast-success-text: #0d9488;
+  --toast-error-bg: rgba(255, 241, 242, 0.92);
+  --toast-error-border: rgba(251, 113, 133, 0.35);
+  --toast-error-text: #e11d48;
+  --toast-warning-bg: rgba(254, 252, 232, 0.92);
+  --toast-warning-border: rgba(251, 191, 36, 0.35);
+  --toast-warning-text: #d97706;
+  --toast-info-bg: rgba(239, 246, 255, 0.92);
+  --toast-info-border: rgba(96, 165, 250, 0.35);
+  --toast-info-text: #2563eb;
 }
 
 :root[data-theme='purple'] {
@@ -135,6 +152,23 @@
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
   --sidebar-ring: oklch(0.556 0 0);
+
+  /* Toast custom styling variables */
+  --toast-bg: rgba(15, 23, 42, 0.88);
+  --toast-border: rgba(51, 65, 85, 0.5);
+  --toast-text: #f8fafc;
+  --toast-success-bg: rgba(2, 44, 34, 0.88);
+  --toast-success-border: rgba(20, 184, 166, 0.4);
+  --toast-success-text: #2dd4bf;
+  --toast-error-bg: rgba(69, 10, 20, 0.88);
+  --toast-error-border: rgba(244, 63, 94, 0.4);
+  --toast-error-text: #fb7185;
+  --toast-warning-bg: rgba(69, 26, 3, 0.88);
+  --toast-warning-border: rgba(245, 158, 11, 0.4);
+  --toast-warning-text: #fbbf24;
+  --toast-info-bg: rgba(30, 41, 59, 0.88);
+  --toast-info-border: rgba(59, 130, 246, 0.4);
+  --toast-info-text: #60a5fa;
 }
 
 @theme inline {

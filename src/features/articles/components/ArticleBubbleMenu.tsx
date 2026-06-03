@@ -33,7 +33,7 @@ export function ArticleBubbleMenu({
   setImageInsertOpen,
 }: ArticleBubbleMenuProps) {
   return (
-    <BubbleMenu editor={editor} options={{ placement: 'top', offset: 8 }} className="fixed z-[130] flex items-center gap-2 rounded-lg border border-slate-200 bg-white p-2 shadow-xl">
+    <BubbleMenu editor={editor} options={{ placement: 'top', offset: 8 }} className="fixed z-[130] flex items-center gap-1.5 rounded-xl border border-slate-200/60 dark:border-slate-800/80 bg-white/90 dark:bg-slate-900/90 p-1.5 shadow-[0_8px_32px_0_rgba(15,23,42,0.08)] dark:shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] backdrop-blur-md">
       <Select
         value={editor.isActive('heading', { level: 1 }) ? 'h1' : editor.isActive('heading', { level: 2 }) ? 'h2' : editor.isActive('heading', { level: 3 }) ? 'h3' : 'paragraph'}
         disabled={toolbarDisabled}
@@ -66,14 +66,14 @@ export function ArticleBubbleMenu({
           ))}
         </SelectContent>
       </Select>
-      <span className="h-6 w-px bg-slate-200" />
+      <span className="h-4 w-px bg-slate-200 dark:bg-slate-800" />
       <Button type="button" variant="ghost" size="icon-sm" title="Bold" disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleBold().run()}>
         <Bold size={14} />
       </Button>
       <Button type="button" variant="ghost" size="icon-sm" title="Italic" disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleItalic().run()}>
         <Italic size={14} />
       </Button>
-      <span className="h-6 w-px bg-slate-200" />
+      <span className="h-4 w-px bg-slate-200 dark:bg-slate-800" />
       <Button type="button" variant="ghost" size="icon-sm" title="Bullet list" disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleBulletList().run()}>
         <ListIcon size={14} />
       </Button>
@@ -83,7 +83,7 @@ export function ArticleBubbleMenu({
       <Button type="button" variant="ghost" size="icon-sm" title="Quote" disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleBlockquote().run()}>
         <Quote size={14} />
       </Button>
-      <span className="h-6 w-px bg-slate-200" />
+      <span className="h-4 w-px bg-slate-200 dark:bg-slate-800" />
       <Button type="button" variant="ghost" size="icon-sm" title={t.setLink} disabled={toolbarDisabled} onClick={onSetSelectedLink}>
         <LinkIcon size={14} />
       </Button>
@@ -96,7 +96,7 @@ export function ArticleBubbleMenu({
       <Button type="button" variant="ghost" size="icon-sm" title={t.commandTable} disabled={toolbarDisabled} onClick={() => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()}>
         <Table2 size={14} />
       </Button>
-      <span className="h-6 w-px bg-slate-200" />
+      <span className="h-4 w-px bg-slate-200 dark:bg-slate-800" />
       <div className="relative">
         <Button
           type="button"
@@ -112,7 +112,7 @@ export function ArticleBubbleMenu({
           <span className="absolute bottom-0 right-0 size-2 rounded-full border border-white" style={{ background: activeTextColor }} />
         </Button>
         {colorMenuOpen === 'text' ? (
-          <div className="absolute right-0 top-9 z-[140] grid grid-cols-6 gap-1 rounded-lg border border-slate-200 bg-white p-2 shadow-xl" role="menu" aria-label={t.textColor}>
+          <div className="absolute right-0 top-9.5 z-[140] grid grid-cols-6 gap-1 rounded-xl border border-slate-200/60 dark:border-slate-800/80 bg-white/95 dark:bg-slate-900/95 p-2 shadow-[0_8px_24px_rgba(15,23,42,0.12)] backdrop-blur-md animate-in fade-in-0 slide-in-from-top-1 duration-150" role="menu" aria-label={t.textColor}>
             {textColors.map((color) => (
               <Button
                 key={color}
@@ -162,7 +162,7 @@ export function ArticleBubbleMenu({
           <span className="absolute bottom-0 right-0 size-2 rounded-full border border-white" style={{ background: activeHighlightColor }} />
         </Button>
         {colorMenuOpen === 'highlight' ? (
-          <div className="absolute right-0 top-9 z-[140] grid grid-cols-6 gap-1 rounded-lg border border-slate-200 bg-white p-2 shadow-xl" role="menu" aria-label={t.highlightColor}>
+          <div className="absolute right-0 top-9.5 z-[140] grid grid-cols-6 gap-1 rounded-xl border border-slate-200/60 dark:border-slate-800/80 bg-white/95 dark:bg-slate-900/95 p-2 shadow-[0_8px_24px_rgba(15,23,42,0.12)] backdrop-blur-md animate-in fade-in-0 slide-in-from-top-1 duration-150" role="menu" aria-label={t.highlightColor}>
             {highlightColors.map((color) => (
               <Button
                 key={color}

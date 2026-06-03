@@ -73,23 +73,81 @@ const composerWaveColors = [
 ];
 
 const quickActionToneClassName: Record<QuickAction['tone'], string> = {
-  cyan: '[background:linear-gradient(90deg,rgba(255,255,255,0.62)_1px,transparent_1px),linear-gradient(rgba(255,255,255,0.62)_1px,transparent_1px),linear-gradient(135deg,#cffafe,#dbeafe)]',
-  pink: '[background:linear-gradient(90deg,rgba(255,255,255,0.62)_1px,transparent_1px),linear-gradient(rgba(255,255,255,0.62)_1px,transparent_1px),linear-gradient(135deg,#ffe4e6,#fce7f3)]',
-  violet: '[background:linear-gradient(90deg,rgba(255,255,255,0.62)_1px,transparent_1px),linear-gradient(rgba(255,255,255,0.62)_1px,transparent_1px),linear-gradient(135deg,#ede9fe,#dbeafe)]',
-  orange: '[background:linear-gradient(90deg,rgba(255,255,255,0.62)_1px,transparent_1px),linear-gradient(rgba(255,255,255,0.62)_1px,transparent_1px),linear-gradient(135deg,#ffedd5,#fef3c7)]',
-  blue: '[background:linear-gradient(90deg,rgba(255,255,255,0.62)_1px,transparent_1px),linear-gradient(rgba(255,255,255,0.62)_1px,transparent_1px),linear-gradient(135deg,#dbeafe,#e0f2fe)]',
-  lime: '[background:linear-gradient(90deg,rgba(255,255,255,0.62)_1px,transparent_1px),linear-gradient(rgba(255,255,255,0.62)_1px,transparent_1px),linear-gradient(135deg,#ecfccb,#dcfce7)]',
+  cyan: 'bg-gradient-to-tr from-cyan-500/5 to-cyan-500/12 dark:from-cyan-500/3 dark:to-cyan-500/10',
+  pink: 'bg-gradient-to-tr from-pink-500/5 to-pink-500/12 dark:from-pink-500/3 dark:to-pink-500/10',
+  violet: 'bg-gradient-to-tr from-violet-500/5 to-violet-500/12 dark:from-violet-500/3 dark:to-violet-500/10',
+  orange: 'bg-gradient-to-tr from-orange-500/5 to-orange-500/12 dark:from-orange-500/3 dark:to-orange-500/10',
+  blue: 'bg-gradient-to-tr from-blue-500/5 to-blue-500/12 dark:from-blue-500/3 dark:to-blue-500/10',
+  lime: 'bg-gradient-to-tr from-lime-500/5 to-lime-500/12 dark:from-lime-500/3 dark:to-lime-500/10',
 };
 
 function QuickActionArt({ tone }: { tone: QuickAction['tone'] }) {
+  const getIllustration = () => {
+    switch (tone) {
+      case 'cyan': // Diagram / Node Map
+        return (
+          <svg className="absolute inset-0 size-full stroke-cyan-500/30" fill="none" strokeWidth="2">
+            <path d="M40 50 L90 30 M90 30 L140 50 M90 30 L90 80 M90 80 L40 68 M90 80 L140 68" strokeDasharray="3 3" />
+            <circle cx="40" cy="50" r="5" className="fill-cyan-400 stroke-white dark:stroke-slate-950 stroke-2" />
+            <circle cx="90" cy="30" r="7" className="fill-cyan-500 stroke-white dark:stroke-slate-950 stroke-2" />
+            <circle cx="140" cy="50" r="5" className="fill-cyan-400 stroke-white dark:stroke-slate-950 stroke-2" />
+            <circle cx="90" cy="80" r="6" className="fill-cyan-500 stroke-white dark:stroke-slate-950 stroke-2" />
+            <circle cx="40" cy="68" r="4" className="fill-cyan-300 stroke-white dark:stroke-slate-950 stroke-2" />
+            <circle cx="140" cy="68" r="4" className="fill-cyan-300 stroke-white dark:stroke-slate-950 stroke-2" />
+          </svg>
+        );
+      case 'pink': // Article / Text lines
+        return (
+          <svg className="absolute inset-0 size-full stroke-pink-500/20" fill="none" strokeWidth="2">
+            <path d="M 25 35 H 125 M 25 50 H 155 M 25 65 H 140 M 25 80 H 90" strokeLinecap="round" />
+            <rect x="135" y="22" width="20" height="20" rx="4" className="fill-pink-100 dark:fill-pink-950/20 stroke-pink-400" />
+          </svg>
+        );
+      case 'violet': // Architecture / Overlapping Layouts
+        return (
+          <svg className="absolute inset-0 size-full stroke-violet-500/20" fill="none" strokeWidth="1.5">
+            <rect x="25" y="22" width="45" height="30" rx="6" className="fill-violet-50 dark:fill-violet-950/10 stroke-violet-400" />
+            <rect x="85" y="22" width="60" height="30" rx="6" className="fill-violet-50 dark:fill-violet-950/10 stroke-violet-400" />
+            <rect x="55" y="62" width="70" height="30" rx="6" className="fill-violet-100 dark:fill-violet-900/20 stroke-violet-500" strokeWidth="2" />
+            <path d="M 47 52 V 62 M 115 52 V 62" />
+          </svg>
+        );
+      case 'orange': // Timeline / Roadmap / Steps
+        return (
+          <svg className="absolute inset-0 size-full stroke-orange-500/25" fill="none" strokeWidth="2">
+            <path d="M 25 50 H 155" strokeDasharray="4 4" />
+            <circle cx="35" cy="50" r="6" className="fill-orange-400 stroke-white dark:stroke-slate-950 stroke-2" />
+            <circle cx="90" cy="50" r="6" className="fill-orange-500 stroke-white dark:stroke-slate-950 stroke-2" />
+            <circle cx="145" cy="50" r="6" className="fill-orange-400 stroke-white dark:stroke-slate-950 stroke-2" />
+            <path d="M 30 70 H 60 M 85 70 H 115 M 135 70 H 160" strokeWidth="1.5" />
+          </svg>
+        );
+      case 'blue': // Research Summary
+        return (
+          <svg className="absolute inset-0 size-full stroke-blue-500/20" fill="none" strokeWidth="2">
+            <rect x="30" y="22" width="55" height="50" rx="6" className="fill-blue-50 dark:fill-blue-950/10 stroke-blue-400" />
+            <path d="M 40 34 H 75 M 40 46 H 65 M 40 58 H 70" strokeWidth="1.5" strokeLinecap="round" />
+            <circle cx="115" cy="48" r="14" className="fill-blue-100 dark:fill-blue-900/30 stroke-blue-400" />
+            <path d="M 125 58 L 140 73" strokeWidth="3" strokeLinecap="round" stroke="rgba(59, 130, 246, 0.6)" />
+          </svg>
+        );
+      case 'lime': // Guides / Manuals
+        return (
+          <svg className="absolute inset-0 size-full stroke-lime-500/25" fill="none" strokeWidth="1.5">
+            <path d="M 45 35 H 125 M 45 48 H 135 M 45 61 H 115 M 45 74 H 95" strokeWidth="2" strokeLinecap="round" />
+            <path d="M 28 20 A 4 4 0 0 1 32 24 V 88 A 4 4 0 0 1 28 92 Z" className="fill-lime-400/80 stroke-lime-500" strokeWidth="1" />
+          </svg>
+        );
+    }
+  };
+
   return (
     <div
-      className={`relative h-24 w-full overflow-hidden rounded-lg border border-slate-200 bg-white [background-size:18px_18px,18px_18px,auto] ${quickActionToneClassName[tone]}`}
+      className={`relative h-24 w-full overflow-hidden rounded-xl border border-slate-200/50 dark:border-slate-800 bg-white dark:bg-slate-950 transition-all duration-300 group-hover/action:scale-101 shadow-[inset_0_1px_2px_rgba(0,0,0,0.02)] [background-size:14px_14px,14px_14px,auto] ${quickActionToneClassName[tone]}`}
       aria-hidden="true"
     >
-      <div className="absolute left-4 top-4 h-8 w-16 rounded-md bg-white/80 shadow-sm" />
-      <span className="absolute left-10 top-12 h-2 w-28 rounded-full bg-white/80" />
-      <div className="absolute bottom-4 right-4 h-2 w-20 rounded-full bg-white/80" />
+      <div className="absolute inset-0 opacity-40 bg-[linear-gradient(90deg,rgba(255,255,255,0.4)_1px,transparent_1px),linear-gradient(rgba(255,255,255,0.4)_1px,transparent_1px)] dark:bg-[linear-gradient(90deg,rgba(255,255,255,0.015)_1px,transparent_1px),linear-gradient(rgba(255,255,255,0.015)_1px,transparent_1px)] [background-size:12px_12px]" />
+      {getIllustration()}
     </div>
   );
 }
@@ -337,12 +395,12 @@ export function HomeGenerationBox({
     <div className={generationPageClassName}>
       <section className="relative overflow-visible rounded-none border-0 bg-transparent p-0 shadow-none">
         <div className="mb-4 flex items-start gap-3">
-          <Sparkles className="mt-1 text-slate-700" size={18} />
+          <Sparkles className="mt-1 text-slate-700 dark:text-slate-350" size={18} />
           <div>
-            <h2 className="m-0 text-base font-bold text-slate-950">
+            <h2 className="m-0 text-base font-bold text-slate-950 dark:text-white">
               {t.homeComposerTitle}
             </h2>
-            <p className="m-0 text-sm text-slate-500">
+            <p className="m-0 text-sm text-slate-500 dark:text-slate-400">
               {t.homeComposerSubtitle}
             </p>
           </div>
@@ -359,9 +417,9 @@ export function HomeGenerationBox({
             waveOpacity={0.6}
             waveWidth={48}
           />
-          <div className="relative z-10 rounded-[22px] border-2 border-cyan-100 bg-[#F9F9F9] p-2 shadow-none">
+          <div className="relative z-10 rounded-2xl border border-slate-200/60 dark:border-slate-800/80 bg-white/75 dark:bg-slate-900/75 p-3 shadow-md backdrop-blur-lg focus-within:border-[color:var(--theme)]/60 focus-within:shadow-[0_0_20px_-3px_rgba(var(--theme-rgb),0.12)] transition-all duration-300">
             <Textarea
-              className="min-h-40 resize-y rounded-[20px] border border-slate-100 bg-white px-4 py-3.5 focus-visible:ring-0"
+              className="min-h-36 resize-y rounded-xl border-0 bg-transparent px-3 py-2 text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus-visible:ring-0 focus-visible:ring-offset-0"
               value={prompt}
               placeholder={t.homeComposerPlaceholder}
               disabled={generating}
@@ -374,10 +432,10 @@ export function HomeGenerationBox({
                 }
               }}
             />
-            <div className="mt-2 flex items-center justify-between gap-3 px-2 text-xs font-semibold text-slate-500">
+            <div className="mt-2 flex items-center justify-between gap-3 px-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
               <div className="flex items-center gap-2">
                 <span
-                  className="size-1.5 rounded-sm bg-amber-500"
+                  className={`size-1.5 rounded-sm ${generating ? 'bg-cyan-500 animate-pulse' : 'bg-amber-500'}`}
                   aria-hidden="true"
                 />
                 <span>{status || t.composerHint}</span>
@@ -386,41 +444,47 @@ export function HomeGenerationBox({
                 {prompt.length} / 5,000 {t.characters}
               </span>
             </div>
-            <div className="mt-3 flex items-center justify-between gap-3">
+            <div className="mt-3 flex items-center justify-between gap-3 flex-wrap">
               <div
-                className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1"
+                className="relative inline-flex rounded-lg bg-slate-100/80 dark:bg-slate-850 p-0.5 border border-slate-200/30 dark:border-slate-800/30"
                 aria-label={t.generateTarget}
               >
-                <Button
+                {/* Sliding indicator background */}
+                <div
+                  className="absolute bottom-0.5 top-0.5 rounded-[6px] bg-white dark:bg-slate-700 shadow-sm transition-all duration-200 ease-out"
+                  style={{
+                    left: kind === 'article' ? '2px' : 'calc(50% + 1px)',
+                    width: 'calc(50% - 3px)',
+                  }}
+                />
+                <button
                   type="button"
-                  variant="ghost"
                   className={[
-                    'h-8 gap-1.5 rounded-md px-3 text-sm font-bold',
+                    'relative z-10 flex h-7 items-center justify-center gap-1.5 rounded-[6px] px-3.5 text-xs font-bold transition-colors cursor-pointer select-none border-0',
                     kind === 'article'
-                      ? 'bg-(--theme) text-white hover:bg-(--theme) hover:text-white'
-                      : 'text-slate-700 hover:bg-white',
+                      ? 'text-[color:var(--theme)] dark:text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200',
                   ].join(' ')}
                   disabled={generating}
                   onClick={() => setKind('article')}
                 >
-                  <FileText size={15} />
+                  <FileText size={14} className={kind === 'article' ? 'text-[color:var(--theme)] dark:text-white' : 'text-slate-500'} />
                   {t.generateArticle}
-                </Button>
-                <Button
+                </button>
+                <button
                   type="button"
-                  variant="ghost"
                   className={[
-                    'h-8 gap-1.5 rounded-md px-3 text-sm font-bold',
+                    'relative z-10 flex h-7 items-center justify-center gap-1.5 rounded-[6px] px-3.5 text-xs font-bold transition-colors cursor-pointer select-none border-0',
                     kind === 'board'
-                      ? 'bg-(--theme) text-white hover:bg-(--theme) hover:text-white'
-                      : 'text-slate-700 hover:bg-white',
+                      ? 'text-[color:var(--theme)] dark:text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200',
                   ].join(' ')}
                   disabled={generating}
                   onClick={() => setKind('board')}
                 >
-                  <LayoutGrid size={15} />
+                  <LayoutGrid size={14} className={kind === 'board' ? 'text-[color:var(--theme)] dark:text-white' : 'text-slate-500'} />
                   {t.generateBoard}
-                </Button>
+                </button>
               </div>
 
               <div className="flex min-w-0 items-center gap-2">
@@ -434,11 +498,11 @@ export function HomeGenerationBox({
                 />
                 <Button
                   type="button"
-                  className="h-9 rounded-lg bg-(--theme) px-4 text-sm font-bold text-white hover:bg-(--theme-dark) hover:text-white"
+                  className="h-8 gap-1.5 rounded-lg bg-[color:var(--theme)] hover:bg-[color:var(--theme-dark)] dark:hover:bg-[color:var(--theme)] px-4 text-xs font-bold text-white shadow-sm transition-all duration-200 active:scale-97 disabled:opacity-50 disabled:scale-100 disabled:pointer-events-none"
                   disabled={generating || !agentId || !prompt.trim()}
                   onClick={() => void generate()}
                 >
-                  <Send size={16} />
+                  <Send size={13} className={generating ? 'animate-spin' : ''} />
                   {generating ? t.loading : t.generate}
                 </Button>
               </div>
@@ -455,7 +519,15 @@ export function HomeGenerationBox({
           {quickActions.map((action) => (
             <article
               key={action.title}
-              className={`${quickActionCardClassName} flex`}
+              className={`${quickActionCardClassName} group/action flex spotlight-card`}
+              onMouseMove={(event) => {
+                const card = event.currentTarget;
+                const rect = card.getBoundingClientRect();
+                const x = event.clientX - rect.left;
+                const y = event.clientY - rect.top;
+                card.style.setProperty('--mouse-x', `${x}px`);
+                card.style.setProperty('--mouse-y', `${y}px`);
+              }}
             >
               <QuickActionArt tone={action.tone} />
               <div className={quickActionCopyClassName}>
@@ -464,14 +536,16 @@ export function HomeGenerationBox({
                 <Button
                   type="button"
                   variant="outline"
+                  className="h-8 gap-1.5 rounded-lg border-slate-200 hover:border-[color:var(--theme)] hover:bg-[color:var(--theme-soft)] hover:text-[color:var(--theme)] dark:border-slate-800 dark:hover:border-[color:var(--theme)] text-slate-700 dark:text-slate-350 text-xs font-bold shadow-none transition-all duration-300"
                   onClick={() => {
                     setKind(action.kind);
                     setPrompt(action.prompt);
                     setStatus('');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
                   }}
                 >
                   {t.tryNow}
-                  <ArrowRight size={14} />
+                  <ArrowRight size={13} className="transition-transform duration-300 group-hover/action:translate-x-0.5" />
                 </Button>
               </div>
             </article>
@@ -486,7 +560,18 @@ export function HomeGenerationBox({
         <div className={resultsListClassName}>
           {generating ? <BoardCardSkeleton viewMode="cards" /> : null}
           {showResultsEmptyState ? (
-            <EmptyListState message={t.noGeneratedResults} />
+            <EmptyListState
+              message={t.noGeneratedResults}
+              suggestions={[
+                t.quickActionDiagramPrompt,
+                t.quickActionArchitecturePrompt,
+                t.quickActionResearchPrompt,
+              ]}
+              onSelectPrompt={(p) => {
+                setPrompt(p);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+            />
           ) : null}
           {results.map((result) =>
             result.kind === 'board' ? (
@@ -501,6 +586,14 @@ export function HomeGenerationBox({
                     event.preventDefault();
                     onOpenBoard(result.boardId, result.snapshot);
                   }
+                }}
+                onMouseMove={(event) => {
+                  const card = event.currentTarget;
+                  const rect = card.getBoundingClientRect();
+                  const x = event.clientX - rect.left;
+                  const y = event.clientY - rect.top;
+                  card.style.setProperty('--mouse-x', `${x}px`);
+                  card.style.setProperty('--mouse-y', `${y}px`);
                 }}
               >
                 <BoardPreviewPlaceholder />
@@ -533,6 +626,14 @@ export function HomeGenerationBox({
                     event.preventDefault();
                     onOpenArticle(result.articleId);
                   }
+                }}
+                onMouseMove={(event) => {
+                  const card = event.currentTarget;
+                  const rect = card.getBoundingClientRect();
+                  const x = event.clientX - rect.left;
+                  const y = event.clientY - rect.top;
+                  card.style.setProperty('--mouse-x', `${x}px`);
+                  card.style.setProperty('--mouse-y', `${y}px`);
                 }}
               >
                 <ArticlePreviewPlaceholder />
