@@ -59,14 +59,14 @@ export function AuthPanel({
             {...routingProps}
             appearance={appearance}
             signInUrl="/sign-in"
-            forceRedirectUrl="/"
+            forceRedirectUrl="/app"
           />
         ) : (
           <SignIn
             {...routingProps}
             appearance={appearance}
             signUpUrl="/sign-up"
-            forceRedirectUrl="/"
+            forceRedirectUrl="/app"
           />
         )}
       </div>

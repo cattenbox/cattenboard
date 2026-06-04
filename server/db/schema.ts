@@ -1,4 +1,4 @@
-import { jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
+import { boolean, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 
 export const workspaces = pgTable(
   'workspaces',
@@ -104,3 +104,12 @@ export const agents = pgTable(
     pk: primaryKey({ columns: [table.userId, table.agentId] }),
   }),
 );
+
+export const userBilling = pgTable('user_billing', {
+  userId: text('user_id').primaryKey(),
+  isPremium: boolean('is_premium').notNull().default(false),
+  aiCount: integer('ai_count').notNull().default(0),
+  aiLimit: integer('ai_limit').notNull().default(10),
+  extraCredits: integer('extra_credits').notNull().default(0),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});

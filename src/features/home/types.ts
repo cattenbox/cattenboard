@@ -66,6 +66,8 @@ export type BoardHomeProps = {
   onOpenAgent: (agentId: string, scope: Scope) => void;
   onOpenArticle: (articleId: string) => void;
   onOpenBoard: (boardId: string, snapshot: BoardSnapshot) => void;
+  onOpenBilling: () => void;
+  onUsageLimitExceeded: () => void;
 };
 
 export type ViewToggleSlot = ReactNode;

@@ -14,9 +14,9 @@ describe('home section routes', () => {
   });
 
   test('builds stable paths for returning to lists', () => {
-    expect(homeSectionPath('boards')).toBe('/?section=boards');
-    expect(homeSectionPath('articles')).toBe('/?section=articles');
-    expect(homeSectionPath('agents')).toBe('/?section=agents');
-    expect(homeSectionPath('generate')).toBe('/');
+    expect(homeSectionPath('boards')).toBe('/app?section=boards');
+    expect(homeSectionPath('articles')).toBe('/app?section=articles');
+    expect(homeSectionPath('agents')).toBe('/app?section=agents');
+    expect(homeSectionPath('generate')).toBe('/app');
   });
 });

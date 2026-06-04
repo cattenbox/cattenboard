@@ -19,6 +19,7 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { LanguageToggle } from '@/components/LanguageToggle';
 import { ThemeToggle } from '@/components/ThemeToggle';
+import { readAiErrorMessage } from '@/lib/apiErrors';
 import { showToast, type ToastKind } from '@/lib/notifications';
 import {
   uploadDropzoneActiveClassName,
@@ -78,6 +79,7 @@ type AssetLibraryProps = {
   t: Messages;
   onBack: () => void;
   onLanguageChange: (language: Language) => void;
+  onUsageLimitExceeded: () => void;
 };
 
 function createAssetId() {
@@ -114,7 +116,7 @@ function AssetCardSkeleton() {
   );
 }
 
-function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEndpoint' | 't'>) {
+function AssetLibraryContent({ apiEndpoint, t, onUsageLimitExceeded }: Pick<AssetLibraryProps, 'apiEndpoint' | 't' | 'onUsageLimitExceeded'>) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { getToken } = useAuth();
   const [assets, setAssets] = useState<AssetItem[]>([]);
@@ -276,15 +278,7 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
         body: JSON.stringify({ prompt: trimmedPrompt, size }),
       });
       if (!response.ok) {
-        let errMsg = 'Failed to generate image';
-        try {
-          const errData = await response.json() as { error?: string };
-          if (errData.error === 'security_threat') {
-            errMsg = t.potentialSecurityThreat;
-          } else if (errData.error) {
-            errMsg = errData.error;
-          }
-        } catch {}
+        const errMsg = await readAiErrorMessage(response, 'Failed to generate image', t, onUsageLimitExceeded);
         throw new Error(errMsg);
       }
 
@@ -329,15 +323,7 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
         body: JSON.stringify({ prompt: trimmedPrompt }),
       });
       if (!response.ok) {
-        let errMsg = 'Failed to optimize prompt';
-        try {
-          const errData = await response.json() as { error?: string };
-          if (errData.error === 'security_threat') {
-            errMsg = t.potentialSecurityThreat;
-          } else if (errData.error) {
-            errMsg = errData.error;
-          }
-        } catch {}
+        const errMsg = await readAiErrorMessage(response, 'Failed to optimize prompt', t, onUsageLimitExceeded);
         throw new Error(errMsg);
       }
 
@@ -589,7 +575,7 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
   );
 }
 
-export function AssetLibrary({ authEnabled, apiEndpoint, language, t, onBack, onLanguageChange }: AssetLibraryProps) {
+export function AssetLibrary({ authEnabled, apiEndpoint, language, t, onBack, onLanguageChange, onUsageLimitExceeded }: AssetLibraryProps) {
   if (!authEnabled) {
     return (
       <main className={gridPageClassName}>
@@ -661,7 +647,7 @@ export function AssetLibrary({ authEnabled, apiEndpoint, language, t, onBack, on
                   </div>
                 </header>
                 <div className={subpageContentClassName}>
-                  <AssetLibraryContent apiEndpoint={apiEndpoint} t={t} />
+                  <AssetLibraryContent apiEndpoint={apiEndpoint} t={t} onUsageLimitExceeded={onUsageLimitExceeded} />
                 </div>
               </div>
             </>

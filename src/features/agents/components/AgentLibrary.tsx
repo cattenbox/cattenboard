@@ -16,6 +16,7 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { LanguageToggle } from '@/components/LanguageToggle';
 import { ThemeToggle } from '@/components/ThemeToggle';
+import { readAiErrorMessage } from '@/lib/apiErrors';
 import {
   authActionsClassName,
   authPanelShellClassName,
@@ -52,6 +53,7 @@ type AgentLibraryProps = {
   onBack: () => void;
   onLanguageChange: (language: Language) => void;
   onNotify?: (message: string, kind?: ToastKind) => void;
+  onUsageLimitExceeded: () => void;
 };
 
 const AUTOSAVE_DELAY_MS = 1400;
@@ -123,7 +125,8 @@ function AgentEditor({
   onNotify,
   t,
   language,
-}: Pick<AgentLibraryProps, 'agentId' | 'apiEndpoint' | 'initialProjectId' | 'initialWorkspaceId' | 'language' | 'onNotify' | 't'>) {
+  onUsageLimitExceeded,
+}: Pick<AgentLibraryProps, 'agentId' | 'apiEndpoint' | 'initialProjectId' | 'initialWorkspaceId' | 'language' | 'onNotify' | 't' | 'onUsageLimitExceeded'>) {
   const { getToken, isSignedIn, orgId } = useAuth();
   const queryClient = useQueryClient();
   const endpoint = apiEndpoint?.replace(/\/$/, '');
@@ -312,15 +315,7 @@ function AgentEditor({
         }),
       });
       if (!response.ok) {
-        let errMsg = 'Failed to improve agent';
-        try {
-          const errData = await response.json() as { error?: string };
-          if (errData.error === 'security_threat') {
-            errMsg = t.potentialSecurityThreat;
-          } else if (errData.error) {
-            errMsg = errData.error;
-          }
-        } catch {}
+        const errMsg = await readAiErrorMessage(response, 'Failed to improve agent', t, onUsageLimitExceeded);
         throw new Error(errMsg);
       }
 
@@ -391,6 +386,7 @@ function AgentEditor({
     markDirty,
     name,
     onNotify,
+    onUsageLimitExceeded,
     prompt,
     t.agentImproveFailed,
     t.agentImproveRequired,

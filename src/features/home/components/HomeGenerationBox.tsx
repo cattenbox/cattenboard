@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { WavyBackground } from '@/components/ui/wavy-background';
 import { AgentSelect } from '@/features/agents/components/AgentSelect';
+import { readAiErrorMessage } from '@/lib/apiErrors';
 import { showToast } from '@/lib/notifications';
 import { getAgentLayout, getGenerationAgents } from '@/agents';
 import {
@@ -59,7 +60,7 @@ import {
 
 type HomeGenerationBoxProps = Pick<
   BoardHomeProps,
-  'apiEndpoint' | 'language' | 't' | 'onOpenArticle' | 'onOpenBoard'
+  'apiEndpoint' | 'language' | 't' | 'onOpenArticle' | 'onOpenBoard' | 'onUsageLimitExceeded'
 > & {
   scope: Scope;
 };
@@ -178,6 +179,7 @@ export function HomeGenerationBox({
   t,
   onOpenArticle,
   onOpenBoard,
+  onUsageLimitExceeded,
   scope,
 }: HomeGenerationBoxProps) {
   const { getToken } = useAuth();
@@ -329,15 +331,7 @@ export function HomeGenerationBox({
         },
       );
       if (!response.ok) {
-        let errMsg = 'Generation failed';
-        try {
-          const errData = await response.json() as { error?: string };
-          if (errData.error === 'security_threat') {
-            errMsg = t.potentialSecurityThreat;
-          } else if (errData.error) {
-            errMsg = errData.error;
-          }
-        } catch {}
+        const errMsg = await readAiErrorMessage(response, 'Generation failed', t, onUsageLimitExceeded);
         throw new Error(errMsg);
       }
 

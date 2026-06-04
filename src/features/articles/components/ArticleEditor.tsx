@@ -19,6 +19,7 @@ import { Plugin } from '@tiptap/pm/state';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { ImageInsertModal } from '@/features/assets/components/ImageInsertModal';
+import { readAiErrorMessage } from '@/lib/apiErrors';
 import type { ArticleDocument, BoardSummary } from '@/types';
 import { emptyContent, createArticleId, extractEmbeddedBoardIds, makeExcerpt, textToArticleBlocks } from '../articleContent';
 import { AUTOSAVE_DELAY_MS, closedSlashMenu, highlightColors, slashMenuMaxHeight, slashMenuWidth, textColors } from '../articleEditorConfig';
@@ -97,7 +98,8 @@ export function ArticleEditor({
   onNotify,
   t,
   onOpenBoard,
-}: Pick<ArticleLibraryProps, 'articleId' | 'authEnabled' | 'apiEndpoint' | 'language' | 'onNotify' | 't' | 'onOpenBoard'>) {
+  onUsageLimitExceeded,
+}: Pick<ArticleLibraryProps, 'articleId' | 'authEnabled' | 'apiEndpoint' | 'language' | 'onNotify' | 't' | 'onOpenBoard' | 'onUsageLimitExceeded'>) {
   const { getToken } = useAuth();
   const titleInputRef = useRef<HTMLTextAreaElement>(null);
   const endpoint = apiEndpoint?.replace(/\/$/, '');
@@ -386,15 +388,7 @@ export function ArticleEditor({
         }),
       });
       if (!response.ok) {
-        let errMsg = 'Failed to generate content';
-        try {
-          const errData = await response.json() as { error?: string };
-          if (errData.error === 'security_threat') {
-            errMsg = t.potentialSecurityThreat;
-          } else if (errData.error) {
-            errMsg = errData.error;
-          }
-        } catch {}
+        const errMsg = await readAiErrorMessage(response, 'Failed to generate content', t, onUsageLimitExceeded);
         throw new Error(errMsg);
       }
       let generatedText = '';
@@ -712,15 +706,7 @@ export function ArticleEditor({
         }),
       });
       if (!response.ok) {
-        let errMsg = 'Failed to optimize selected text';
-        try {
-          const errData = await response.json() as { error?: string };
-          if (errData.error === 'security_threat') {
-            errMsg = t.potentialSecurityThreat;
-          } else if (errData.error) {
-            errMsg = errData.error;
-          }
-        } catch {}
+        const errMsg = await readAiErrorMessage(response, 'Failed to optimize selected text', t, onUsageLimitExceeded);
         throw new Error(errMsg);
       }
 
@@ -891,6 +877,7 @@ export function ArticleEditor({
             t={t}
             onClose={() => setImageInsertOpen(false)}
             onInsert={insertArticleImage}
+            onUsageLimitExceeded={onUsageLimitExceeded}
           />
         ) : null}
       </div>

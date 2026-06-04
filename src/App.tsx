@@ -16,7 +16,9 @@ import { ArticleLibrary } from '@/features/articles/components/ArticleLibrary';
 import { PublicArticleView } from '@/features/articles/components/PublicArticleView';
 import { AssetLibrary } from '@/features/assets/components/AssetLibrary';
 import { AuthPanel } from './components/AuthPanel';
+import { BillingModal } from './components/BillingModal';
 import { BoardHome } from '@/features/home/components/BoardHome';
+import { LandingPage } from './components/LandingPage';
 import { authRoutePageClassName } from '@/features/home/components/homeStyles';
 import { homeSectionPath } from '@/features/home/homeRoutes';
 import { CanvasBoard } from '@/features/board/components/CanvasBoard';
@@ -47,6 +49,7 @@ import {
 import type { GeneratedDiagram } from './diagramGeneration';
 import { messages } from './i18n';
 import type { Messages } from './i18n';
+import { readAiErrorMessage } from '@/lib/apiErrors';
 import { showToast, type ToastKind } from '@/lib/notifications';
 import type {
   AgentLayout,
@@ -116,12 +119,14 @@ type HomeRouteProps = {
   onNewBoard: (scope?: { workspaceId: string; projectId: string }) => string;
   onImport: () => void;
   onOpenAssets: () => void;
+  onOpenBilling: () => void;
   onOpenAgent: (
     agentId: string,
     scope: { workspaceId: string; projectId: string },
   ) => void;
   onOpenArticle: (articleId: string) => void;
   onOpenBoard: (boardId: string, snapshot: BoardSnapshot) => void;
+  onUsageLimitExceeded: () => void;
 };
 
 type EditorRouteProps = {
@@ -151,6 +156,7 @@ type EditorRouteProps = {
   onImport: () => void;
   onAIGenerateBoard: () => void;
   onOpenAssets: () => void;
+  onOpenBilling: () => void;
   onOpenArticles: () => void;
   onLanguageChange: (language: Language) => void;
   onNewBoard: () => string;
@@ -210,6 +216,7 @@ function EditorRoute({
   onImageInsert,
   onImport,
   onOpenAssets,
+  onOpenBilling,
   onOpenArticles,
   onLanguageChange,
   onNewBoard,
@@ -261,6 +268,7 @@ function EditorRoute({
         onExport={onExport}
         onImport={onImport}
         onAIGenerateBoard={onAIGenerateBoard}
+        onOpenBilling={onOpenBilling}
         onOpenAssets={onOpenAssets}
         onOpenArticles={onOpenArticles}
         canUndo={canUndo}
@@ -326,6 +334,7 @@ type ArticleRouteProps = {
   t: Messages;
   onNotify: (message: string, kind?: ToastKind) => void;
   onLanguageChange: (language: Language) => void;
+  onUsageLimitExceeded: () => void;
 };
 
 function ArticleRoute(props: ArticleRouteProps) {
@@ -369,6 +378,7 @@ type AgentRouteProps = {
   t: Messages;
   onNotify: (message: string, kind?: ToastKind) => void;
   onLanguageChange: (language: Language) => void;
+  onUsageLimitExceeded: () => void;
 };
 
 function AgentRoute(props: AgentRouteProps) {
@@ -412,6 +422,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   const [boardChangeVersion, setBoardChangeVersion] = useState(0);
   const [imageInsertOpen, setImageInsertOpen] = useState(false);
   const [articleInsertOpen, setArticleInsertOpen] = useState(false);
+  const [billingModalOpen, setBillingModalOpen] = useState(false);
   const [aiBoardOpen, setAiBoardOpen] = useState(false);
   const [aiBoardPrompt, setAiBoardPrompt] = useState('');
   const [aiBoardAgentId, setAiBoardAgentId] = useState('');
@@ -440,6 +451,9 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
 
   const notify = useCallback((message: string, kind: ToastKind = 'info') => {
     showToast(message, kind);
+  }, []);
+  const handleUsageLimitExceeded = useCallback(() => {
+    setBillingModalOpen(true);
   }, []);
 
   const markBoardDirty = useCallback(() => {
@@ -1002,15 +1016,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
         }),
       });
       if (!response.ok) {
-        let errMsg = 'Failed to generate board';
-        try {
-          const errData = await response.json() as { error?: string };
-          if (errData.error === 'security_threat') {
-            errMsg = t.potentialSecurityThreat;
-          } else if (errData.error) {
-            errMsg = errData.error;
-          }
-        } catch {}
+        const errMsg = await readAiErrorMessage(response, 'Failed to generate board', t, handleUsageLimitExceeded);
         throw new Error(errMsg);
       }
 
@@ -1220,6 +1226,18 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
         <Route
           path="/"
           element={
+            <LandingPage
+              authEnabled={authEnabled}
+              isSignedIn={isSignedIn}
+              language={language}
+              t={t}
+              onLanguageChange={handleLanguageChange}
+            />
+          }
+        />
+        <Route
+          path="/app"
+          element={
             <HomeRoute
               authEnabled={authEnabled}
               apiEndpoint={apiEndpoint}
@@ -1229,6 +1247,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
               onNewBoard={createNewBoard}
               onImport={() => importInputRef.current?.click()}
               onOpenAssets={() => navigate('/assets')}
+              onOpenBilling={() => setBillingModalOpen(true)}
               onOpenAgent={(agentId, scope) =>
                 navigate(
                   `/agents/${encodeURIComponent(agentId)}?workspaceId=${encodeURIComponent(scope.workspaceId)}&projectId=${encodeURIComponent(scope.projectId)}`,
@@ -1240,6 +1259,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
               onOpenBoard={(nextBoardId, nextSnapshot) =>
                 restoreSnapshot(nextSnapshot, nextBoardId)
               }
+              onUsageLimitExceeded={handleUsageLimitExceeded}
             />
           }
         />
@@ -1255,8 +1275,9 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
               apiEndpoint={apiEndpoint}
               language={language}
               t={t}
-              onBack={() => navigate('/')}
+              onBack={() => navigate('/app')}
               onLanguageChange={handleLanguageChange}
+              onUsageLimitExceeded={handleUsageLimitExceeded}
             />
           }
         />
@@ -1274,6 +1295,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
               onNotify={notify}
               t={t}
               onLanguageChange={handleLanguageChange}
+              onUsageLimitExceeded={handleUsageLimitExceeded}
             />
           }
         />
@@ -1291,6 +1313,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
               onNotify={notify}
               t={t}
               onLanguageChange={handleLanguageChange}
+              onUsageLimitExceeded={handleUsageLimitExceeded}
             />
           }
         />
@@ -1325,6 +1348,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
               onImageInsert={() => setImageInsertOpen(true)}
               onImport={() => importInputRef.current?.click()}
               onAIGenerateBoard={() => setAiBoardOpen(true)}
+              onOpenBilling={() => setBillingModalOpen(true)}
               onOpenAssets={() => navigate('/assets')}
               onOpenArticles={() => navigate(homeSectionPath('articles'))}
               onLanguageChange={handleLanguageChange}
@@ -1351,6 +1375,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
           t={t}
           onClose={() => setImageInsertOpen(false)}
           onInsert={insertImageFromSource}
+          onUsageLimitExceeded={handleUsageLimitExceeded}
         />
       ) : null}
       {articleInsertOpen ? (
@@ -1363,6 +1388,12 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
           onInsert={insertArticleReference}
         />
       ) : null}
+      <BillingModal
+        apiEndpoint={apiEndpoint}
+        open={billingModalOpen}
+        t={t}
+        onClose={() => setBillingModalOpen(false)}
+      />
       {aiBoardOpen ? (
         <div
           className="fixed inset-0 z-[110] grid place-items-center bg-slate-950/35 p-5 backdrop-blur-sm"

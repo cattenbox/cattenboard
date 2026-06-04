@@ -13,4 +13,5 @@ export type ArticleLibraryProps = {
   onLanguageChange: (language: Language) => void;
   onOpenArticle: (articleId: string) => void;
   onOpenBoard: (boardId: string) => void;
+  onUsageLimitExceeded: () => void;
 };

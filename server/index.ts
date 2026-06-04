@@ -3,10 +3,12 @@ import { randomUUID } from 'node:crypto';
 import { verifyToken } from '@clerk/backend';
 import { and, desc, eq } from 'drizzle-orm';
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { serveStatic } from 'hono/bun';
 import { cors } from 'hono/cors';
 import { db } from './db/client';
 import { agents, articles, assets, boards, projects } from './db/schema';
+import { createBillingService, isMockCheckoutPlan, serializeBillingStatus } from './billing';
 import { createOpenRouterTextStream } from './openRouterStream';
 import { buildPublicArticlePath, createPublicShareId } from './publicArticles';
 import { filterSearchCandidates, normalizeSearchQuery, type SearchCandidate } from './search';
@@ -14,6 +16,7 @@ import { isSafeAiInput } from './aiSafety';
 
 const app = new Hono();
 const port = Number(process.env.SERVER_PORT ?? 8787);
+const billingService = createBillingService(db);
 
 type BoardSnapshot = {
   version: 1;
@@ -829,6 +832,13 @@ async function getUserId(authorization?: string) {
   return auth.ok ? auth.scope.dataOwnerId : undefined;
 }
 
+async function enforceAiUsageLimit(context: Context, userId: string) {
+  const usage = await billingService.checkAndIncrementAiUsage(userId);
+  if (usage.allowed) return undefined;
+
+  return context.json({ error: 'usage_limit_exceeded' }, 403);
+}
+
 app.use(
   '*',
   cors({
@@ -840,6 +850,38 @@ app.use(
 );
 
 app.get('/health', (context) => context.json({ ok: true }));
+
+app.get('/billing/status', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) return context.json({ error: 'Unauthorized' }, 401);
+
+    const status = await billingService.getOrCreateStatus(userId);
+    return context.json({ status: serializeBillingStatus(status) });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to load billing status' }, 500);
+  }
+});
+
+app.post('/billing/checkout-mock', async (context) => {
+  try {
+    const userId = await getUserId(context.req.header('authorization'));
+    if (!userId) return context.json({ error: 'Unauthorized' }, 401);
+
+    const body = (await context.req.json()) as { plan?: unknown; product?: unknown; type?: unknown };
+    const plan = body.plan ?? body.product ?? body.type;
+    if (!isMockCheckoutPlan(plan)) {
+      return context.json({ error: 'Invalid checkout plan' }, 400);
+    }
+
+    const status = await billingService.applyCheckout(userId, plan);
+    return context.json({ ok: true, status: serializeBillingStatus(status) });
+  } catch (error) {
+    console.error(error);
+    return context.json({ error: 'Failed to complete mock checkout' }, 500);
+  }
+});
 
 app.get('/workspaces', async (context) => {
   try {
@@ -1089,6 +1131,9 @@ app.post('/agents/optimize-prompt', async (context) => {
     if (!isSafeAiInput(name) || !isSafeAiInput(prompt)) {
       return context.json({ error: 'security_threat' }, 400);
     }
+
+    const usageLimitResponse = await enforceAiUsageLimit(context, userId);
+    if (usageLimitResponse) return usageLimitResponse;
 
     const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
@@ -1397,6 +1442,9 @@ app.post('/boards/generate-content', async (context) => {
       return context.json({ error: 'security_threat' }, 400);
     }
 
+    const usageLimitResponse = await enforceAiUsageLimit(context, userId);
+    if (usageLimitResponse) return usageLimitResponse;
+
     const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
       headers: {
@@ -1704,6 +1752,9 @@ app.post('/articles/optimize-selection', async (context) => {
       return context.json({ error: 'security_threat' }, 400);
     }
 
+    const usageLimitResponse = await enforceAiUsageLimit(context, userId);
+    if (usageLimitResponse) return usageLimitResponse;
+
     const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
       headers: {
@@ -1773,6 +1824,9 @@ app.post('/articles/generate-document', async (context) => {
     if (!isSafeAiInput(prompt)) {
       return context.json({ error: 'security_threat' }, 400);
     }
+
+    const usageLimitResponse = await enforceAiUsageLimit(context, userId);
+    if (usageLimitResponse) return usageLimitResponse;
 
     const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
@@ -1864,6 +1918,9 @@ app.post('/articles/generate-content', async (context) => {
     if (!isSafeAiInput(instruction) || !isSafeAiInput(articleContext)) {
       return context.json({ error: 'security_threat' }, 400);
     }
+
+    const usageLimitResponse = await enforceAiUsageLimit(context, userId);
+    if (usageLimitResponse) return usageLimitResponse;
 
     const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
@@ -2026,6 +2083,9 @@ app.post('/assets/optimize-prompt', async (context) => {
       return context.json({ error: 'security_threat' }, 400);
     }
 
+    const usageLimitResponse = await enforceAiUsageLimit(context, userId);
+    if (usageLimitResponse) return usageLimitResponse;
+
     const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
       headers: {
@@ -2093,6 +2153,9 @@ app.post('/assets/generate-image', async (context) => {
     if (!isSafeAiInput(prompt)) {
       return context.json({ error: 'security_threat' }, 400);
     }
+
+    const usageLimitResponse = await enforceAiUsageLimit(context, userId);
+    if (usageLimitResponse) return usageLimitResponse;
 
     const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',

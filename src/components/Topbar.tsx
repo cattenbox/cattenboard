@@ -1,4 +1,4 @@
-import { ArrowLeft, Download, FilePlus2, FileText, FileUp, Images, Minus, Plus, Share2, Redo2, Sparkles, Undo2 } from 'lucide-react';
+import { ArrowLeft, CreditCard, Download, FilePlus2, FileText, FileUp, Images, Minus, Plus, Share2, Redo2, Sparkles, Undo2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -25,6 +25,7 @@ type TopbarProps = {
   onExport: () => void;
   onImport: () => void;
   onAIGenerateBoard: () => void;
+  onOpenBilling: () => void;
   onOpenAssets: () => void;
   onOpenArticles: () => void;
   canUndo: boolean;
@@ -51,6 +52,7 @@ export function Topbar({
   onExport,
   onImport,
   onAIGenerateBoard,
+  onOpenBilling,
   onOpenAssets,
   onOpenArticles,
   canUndo,
@@ -149,6 +151,9 @@ export function Topbar({
           </Button>
           <Button type="button" variant="outline" size="icon" className="size-8 rounded-lg text-slate-700 dark:text-slate-300 transition-all hover:scale-102" title={t.aiGenerateBoard} aria-label={t.aiGenerateBoard} onClick={onAIGenerateBoard}>
             <Sparkles size={15} />
+          </Button>
+          <Button type="button" variant="outline" size="icon" className="size-8 rounded-lg text-slate-700 dark:text-slate-300 transition-all hover:scale-102" title={t.manageBilling} aria-label={t.manageBilling} onClick={onOpenBilling}>
+            <CreditCard size={15} />
           </Button>
           <Button type="button" variant="outline" size="icon" className="size-8 rounded-lg text-slate-700 dark:text-slate-300 transition-all hover:scale-102" title={t.assetLibrary} aria-label={t.assetLibrary} onClick={onOpenAssets}>
             <Images size={15} />

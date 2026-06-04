@@ -6,7 +6,7 @@ import {
   UserButton,
   useUser,
 } from '@clerk/clerk-react';
-import { Bot, FileText, Images, PanelsTopLeft, Sparkles } from 'lucide-react';
+import { Bot, CreditCard, FileText, Images, PanelsTopLeft, Sparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
@@ -75,6 +75,8 @@ export function BoardHome({
   onOpenAgent,
   onOpenArticle,
   onOpenBoard,
+  onOpenBilling,
+  onUsageLimitExceeded,
 }: BoardHomeProps) {
   const { user } = useUser();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -224,6 +226,18 @@ export function BoardHome({
                         <SidebarMenuButton
                           type="button"
                           className={getRailButtonClassName(labelsVisible)}
+                          title={t.manageBilling}
+                          aria-label={t.manageBilling}
+                          onClick={onOpenBilling}
+                        >
+                          <CreditCard size={16} />
+                          <span>{t.billing}</span>
+                        </SidebarMenuButton>
+                      </SidebarMenuItem>
+                      <SidebarMenuItem>
+                        <SidebarMenuButton
+                          type="button"
+                          className={getRailButtonClassName(labelsVisible)}
                           title={t.assetLibrary}
                           aria-label={t.assetLibrary}
                           onClick={onOpenAssets}
@@ -281,6 +295,7 @@ export function BoardHome({
                         t={t}
                         onOpenArticle={onOpenArticle}
                         onOpenBoard={onOpenBoard}
+                        onUsageLimitExceeded={onUsageLimitExceeded}
                       />
                     ) : activeSection === 'boards' ? (
                       <SavedBoardList

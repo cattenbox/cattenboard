@@ -7,5 +7,5 @@ export function parseHomeSection(value: string | null | undefined): HomeSection 
 }
 
 export function homeSectionPath(section: HomeSection) {
-  return section === 'generate' ? '/' : `/?section=${section}`;
+  return section === 'generate' ? '/app' : `/app?section=${section}`;
 }

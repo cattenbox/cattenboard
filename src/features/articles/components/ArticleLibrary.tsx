@@ -121,6 +121,7 @@ export function ArticleLibrary(props: ArticleLibraryProps) {
                     onNotify={props.onNotify}
                     t={props.t}
                     onOpenBoard={props.onOpenBoard}
+                    onUsageLimitExceeded={props.onUsageLimitExceeded}
                   />
                 </div>
               </div>

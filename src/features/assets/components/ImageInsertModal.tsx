@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import { readAiErrorMessage } from '@/lib/apiErrors';
 import { showToast, type ToastKind } from '@/lib/notifications';
 import {
   uploadDropzoneActiveClassName,
@@ -36,6 +37,7 @@ type ImageInsertModalProps = {
   t: Messages;
   onClose: () => void;
   onInsert: (src: string, name: string) => void;
+  onUsageLimitExceeded: () => void;
 };
 
 type AuthenticatedImageTabsProps = Pick<ImageInsertModalProps, 'apiEndpoint' | 't' | 'onInsert' | 'onClose'> & {
@@ -47,6 +49,7 @@ type AuthenticatedImageTabsProps = Pick<ImageInsertModalProps, 'apiEndpoint' | '
   setPrompt: (prompt: string) => void;
   setSize: (size: string) => void;
   setStatus: (status: string, kind?: ToastKind) => void;
+  onUsageLimitExceeded: () => void;
 };
 
 function readFileAsDataUrl(file: File) {
@@ -93,6 +96,7 @@ function AuthenticatedImageTabs({
   setPrompt,
   setSize,
   setStatus,
+  onUsageLimitExceeded,
 }: AuthenticatedImageTabsProps) {
   const { getToken } = useAuth();
   const [assets, setAssets] = useState<AssetItem[]>([]);
@@ -151,15 +155,7 @@ function AuthenticatedImageTabs({
         body: JSON.stringify({ prompt: trimmedPrompt }),
       });
       if (!response.ok) {
-        let errMsg = 'Failed to optimize prompt';
-        try {
-          const errData = await response.json() as { error?: string };
-          if (errData.error === 'security_threat') {
-            errMsg = t.potentialSecurityThreat;
-          } else if (errData.error) {
-            errMsg = errData.error;
-          }
-        } catch {}
+        const errMsg = await readAiErrorMessage(response, 'Failed to optimize prompt', t, onUsageLimitExceeded);
         throw new Error(errMsg);
       }
 
@@ -200,15 +196,7 @@ function AuthenticatedImageTabs({
         body: JSON.stringify({ prompt: trimmedPrompt, size }),
       });
       if (!response.ok) {
-        let errMsg = 'Failed to generate image';
-        try {
-          const errData = await response.json() as { error?: string };
-          if (errData.error === 'security_threat') {
-            errMsg = t.potentialSecurityThreat;
-          } else if (errData.error) {
-            errMsg = errData.error;
-          }
-        } catch {}
+        const errMsg = await readAiErrorMessage(response, 'Failed to generate image', t, onUsageLimitExceeded);
         throw new Error(errMsg);
       }
 
@@ -289,7 +277,7 @@ function AuthenticatedImageTabs({
   return null;
 }
 
-export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInsert }: ImageInsertModalProps) {
+export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInsert, onUsageLimitExceeded }: ImageInsertModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [activeTab, setActiveTab] = useState<'library' | 'upload' | 'generate'>('library');
   const [dragActive, setDragActive] = useState(false);
@@ -418,10 +406,11 @@ export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInser
                 onClose={onClose}
                 onInsert={onInsert}
                 setLoading={setLoading}
-                setPrompt={setPrompt}
-                setSize={setSize}
-                setStatus={setRequestStatus}
-              />
+              setPrompt={setPrompt}
+              setSize={setSize}
+              setStatus={setRequestStatus}
+              onUsageLimitExceeded={onUsageLimitExceeded}
+            />
             </SignedIn>
           </>
         ) : (
