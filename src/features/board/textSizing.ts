@@ -130,17 +130,19 @@ export function getAutoExpandedTextHeight(shape: Extract<BoardShape, { type: 're
   return Math.ceil(contentHeight + getTextVerticalPadding(shape));
 }
 
-export function updateShapeTextAndAutoHeight(shape: BoardShape, text: string): BoardShape {
+export function updateShapeTextAndAutoHeight(shape: BoardShape, text: string, minHeight?: number): BoardShape {
   if (shape.type === 'text') {
     return { ...shape, text };
   }
 
   if (shape.type === 'rectangle' || shape.type === 'ellipse' || shape.type === 'sticky') {
     const requiredHeight = getAutoExpandedTextHeight(shape, text);
+    const resolvedMin = minHeight !== undefined ? Math.abs(minHeight) : Math.abs(shape.height);
+    const sign = shape.height < 0 ? -1 : 1;
     return {
       ...shape,
       text,
-      height: expandSignedDimension(shape.height, requiredHeight),
+      height: sign * Math.max(resolvedMin, requiredHeight),
     };
   }
 

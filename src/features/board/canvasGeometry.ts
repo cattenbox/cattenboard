@@ -75,22 +75,34 @@ export function getShapeCenter(shape: BoundedShape): Point {
   };
 }
 
-export function getCardinalAnchorPoint(shape: BoundedShape, toward: Point): Point {
+export function getCardinalSide(shape: BoundedShape, point: Point): 'top' | 'bottom' | 'left' | 'right' {
   const bounds = getShapeBounds(shape);
-  const dx = toward.x - bounds.centerX;
-  const dy = toward.y - bounds.centerY;
+  const dx = point.x - bounds.centerX;
+  const dy = point.y - bounds.centerY;
 
   if (Math.abs(dx) >= Math.abs(dy)) {
-    return {
-      x: dx >= 0 ? bounds.right : bounds.left,
-      y: bounds.centerY,
-    };
+    return dx >= 0 ? 'right' : 'left';
   }
 
-  return {
-    x: bounds.centerX,
-    y: dy >= 0 ? bounds.bottom : bounds.top,
-  };
+  return dy >= 0 ? 'bottom' : 'top';
+}
+
+export function getCardinalPointForSide(shape: BoundedShape, side: 'top' | 'bottom' | 'left' | 'right'): Point {
+  const bounds = getShapeBounds(shape);
+  switch (side) {
+    case 'top':
+      return { x: bounds.centerX, y: bounds.top };
+    case 'bottom':
+      return { x: bounds.centerX, y: bounds.bottom };
+    case 'left':
+      return { x: bounds.left, y: bounds.centerY };
+    case 'right':
+      return { x: bounds.right, y: bounds.centerY };
+  }
+}
+
+export function getCardinalAnchorPoint(shape: BoundedShape, toward: Point): Point {
+  return getCardinalPointForSide(shape, getCardinalSide(shape, toward));
 }
 
 export function compactConnectorPoints(points: Point[]) {
@@ -150,10 +162,26 @@ export function getConnectorPointsForShapes(connector: ConnectorShape, shapes: B
   };
   const startTarget = findBoundShape(connector.startBindingId);
   const endTarget = findBoundShape(connector.endBindingId);
-  const startToward = endTarget ? getShapeCenter(endTarget) : rawEnd;
-  const endToward = startTarget ? getShapeCenter(startTarget) : rawStart;
-  const start = startTarget ? getCardinalAnchorPoint(startTarget, startToward) : rawStart;
-  const end = endTarget ? getCardinalAnchorPoint(endTarget, endToward) : rawEnd;
+
+  let start = rawStart;
+  if (startTarget) {
+    if (connector.startBindingPoint) {
+      start = getCardinalPointForSide(startTarget, connector.startBindingPoint);
+    } else {
+      const startToward = endTarget ? getShapeCenter(endTarget) : rawEnd;
+      start = getCardinalAnchorPoint(startTarget, startToward);
+    }
+  }
+
+  let end = rawEnd;
+  if (endTarget) {
+    if (connector.endBindingPoint) {
+      end = getCardinalPointForSide(endTarget, connector.endBindingPoint);
+    } else {
+      const endToward = startTarget ? getShapeCenter(startTarget) : rawStart;
+      end = getCardinalAnchorPoint(endTarget, endToward);
+    }
+  }
 
   // For curves with user-customized control point (stored as 3 points = 6 numbers: start, Q, end)
   if (connector.routing === 'curve' && connector.points.length >= 6) {

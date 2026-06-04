@@ -17,7 +17,7 @@ export type Point = {
 
 export type ConnectorRouting = 'straight' | 'curve';
 export type LineStyle = 'solid' | 'dashed';
-export type ConnectorArrowHead = 'end' | 'none';
+export type ConnectorArrowHead = 'none' | 'end' | 'both';
 export type TextHorizontalAlign = 'left' | 'center' | 'right';
 export type TextVerticalAlign = 'top' | 'middle' | 'bottom';
 
@@ -86,6 +86,8 @@ export type BoardShape =
       arrowHead?: ConnectorArrowHead;
       startBindingId?: string;
       endBindingId?: string;
+      startBindingPoint?: 'top' | 'bottom' | 'left' | 'right';
+      endBindingPoint?: 'top' | 'bottom' | 'left' | 'right';
     }
   | {
       id: string;
@@ -120,6 +122,7 @@ export type BoardStyle = {
   fontSize: number;
   connectorRouting: ConnectorRouting;
   lineStyle: LineStyle;
+  connectorArrowHead: ConnectorArrowHead;
   textAlign: TextHorizontalAlign;
   verticalAlign: TextVerticalAlign;
 };

@@ -11,6 +11,8 @@ import {
   ChevronDown,
   ChevronRight,
   Check,
+  ArrowRight,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -60,6 +62,8 @@ export function Inspector({ selectedShape, style, t, shapeCount, onStyleChange, 
   const currentFontSize = canEditText && selectedShape && 'fontSize' in selectedShape ? selectedShape.fontSize ?? style.fontSize : style.fontSize;
   const currentTextAlign = canEditText && selectedShape && 'textAlign' in selectedShape ? selectedShape.textAlign ?? style.textAlign : style.textAlign;
   const currentVerticalAlign = canEditText && selectedShape && 'verticalAlign' in selectedShape ? selectedShape.verticalAlign ?? style.verticalAlign : style.verticalAlign;
+  const currentLineStyle = isConnector && selectedShape && 'lineStyle' in selectedShape ? selectedShape.lineStyle ?? style.lineStyle : style.lineStyle;
+  const currentArrowHead = isConnector && selectedShape && 'arrowHead' in selectedShape ? selectedShape.arrowHead ?? style.connectorArrowHead : style.connectorArrowHead;
   const iconSize = 14;
 
   const renderSectionHeader = (title: string, isOpen: boolean, onToggle: () => void) => (
@@ -181,7 +185,7 @@ export function Inspector({ selectedShape, style, t, shapeCount, onStyleChange, 
                       type="button"
                       variant="ghost"
                       className={`h-6.5 px-2.5 text-xs rounded-md font-medium transition-all ${
-                        style.lineStyle === 'solid'
+                        currentLineStyle === 'solid'
                           ? 'bg-white dark:bg-slate-850 shadow-sm border border-slate-200/40 dark:border-slate-700/50 text-slate-900 dark:text-slate-100 font-bold'
                           : 'text-slate-500 hover:text-slate-700'
                       }`}
@@ -195,7 +199,7 @@ export function Inspector({ selectedShape, style, t, shapeCount, onStyleChange, 
                       type="button"
                       variant="ghost"
                       className={`h-6.5 px-2.5 text-xs rounded-md font-medium transition-all ${
-                        style.lineStyle === 'dashed'
+                        currentLineStyle === 'dashed'
                           ? 'bg-white dark:bg-slate-850 shadow-sm border border-slate-200/40 dark:border-slate-700/50 text-slate-900 dark:text-slate-100 font-bold'
                           : 'text-slate-500 hover:text-slate-700'
                       }`}
@@ -204,6 +208,54 @@ export function Inspector({ selectedShape, style, t, shapeCount, onStyleChange, 
                       onClick={() => patchStyle({ lineStyle: 'dashed' })}
                     >
                       <Ellipsis size={iconSize} />
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-500 dark:text-slate-400">{t.arrowHead}</span>
+                  <div className={segmentedClassName}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className={`h-6.5 px-2.5 text-xs rounded-md font-medium transition-all ${
+                        currentArrowHead === 'none'
+                          ? 'bg-white dark:bg-slate-850 shadow-sm border border-slate-200/40 dark:border-slate-700/50 text-slate-900 dark:text-slate-100 font-bold'
+                          : 'text-slate-500 hover:text-slate-700'
+                      }`}
+                      title={t.arrowHeadNone}
+                      aria-label={t.arrowHeadNone}
+                      onClick={() => patchStyle({ connectorArrowHead: 'none' })}
+                    >
+                      <Minus size={iconSize} />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className={`h-6.5 px-2.5 text-xs rounded-md font-medium transition-all ${
+                        currentArrowHead === 'end'
+                          ? 'bg-white dark:bg-slate-850 shadow-sm border border-slate-200/40 dark:border-slate-700/50 text-slate-900 dark:text-slate-100 font-bold'
+                          : 'text-slate-500 hover:text-slate-700'
+                      }`}
+                      title={t.arrowHeadEnd}
+                      aria-label={t.arrowHeadEnd}
+                      onClick={() => patchStyle({ connectorArrowHead: 'end' })}
+                    >
+                      <ArrowRight size={iconSize} />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className={`h-6.5 px-2.5 text-xs rounded-md font-medium transition-all ${
+                        currentArrowHead === 'both'
+                          ? 'bg-white dark:bg-slate-850 shadow-sm border border-slate-200/40 dark:border-slate-700/50 text-slate-900 dark:text-slate-100 font-bold'
+                          : 'text-slate-500 hover:text-slate-700'
+                      }`}
+                      title={t.arrowHeadBoth}
+                      aria-label={t.arrowHeadBoth}
+                      onClick={() => patchStyle({ connectorArrowHead: 'both' })}
+                    >
+                      <ArrowLeftRight size={iconSize} />
                     </Button>
                   </div>
                 </div>

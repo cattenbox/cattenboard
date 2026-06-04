@@ -5,9 +5,9 @@ import type Konva from 'konva';
 import { Textarea } from '@/components/ui/textarea';
 import { ARTICLE_REFERENCE_EXCERPT_FONT_SIZE, ARTICLE_REFERENCE_ICON_SIZE, ARTICLE_REFERENCE_PADDING, ARTICLE_REFERENCE_TITLE_FONT_SIZE, ARTICLE_REFERENCE_TITLE_LINE_HEIGHT, ARTICLE_REFERENCE_TITLE_X, getArticleReferenceLayout } from '@/articleLayout';
 import type { BoardShape, Point, Tool } from '@/types';
-import { GRID_SIZE, MAX_SCALE, MIN_SCALE, createId, getCardinalAnchorPoint, getConnectorEndpointsForShapes, getConnectorPointsForShapes, getPointer, getRenderedBounds, getSegmentOrientation, getShapeBounds, hasPosition, hasBounds, moveConnectorSegment, movePositionedShapeInShapes, pointListFromNumbers, pointListToNumbers, translateConnectorPoints } from '../canvasGeometry';
+import { GRID_SIZE, MAX_SCALE, MIN_SCALE, createId, getCardinalAnchorPoint, getConnectorEndpointsForShapes, getConnectorPointsForShapes, getPointer, getRenderedBounds, getSegmentOrientation, getShapeBounds, hasPosition, hasBounds, moveConnectorSegment, movePositionedShapeInShapes, pointListFromNumbers, pointListToNumbers, translateConnectorPoints, getCardinalSide, getCardinalPointForSide } from '../canvasGeometry';
 import type { CanvasBoardProps, ConnectorSegmentDragState, EditableShape, SnapPreview, TextEditorState } from '../types';
-import { updateShapeTextAndAutoHeight } from '../textSizing';
+import { updateShapeTextAndAutoHeight, estimateMarkdownTextHeight } from '../textSizing';
 import { MarkdownText } from './MarkdownText';
 
 export const textEditorTextareaClassName =
@@ -66,6 +66,8 @@ export function CanvasBoard({
   const [stageSize, setStageSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
   const segmentDragRef = useRef<ConnectorSegmentDragState | null>(null);
   const textEditorElementRef = useRef<HTMLTextAreaElement | null>(null);
+  const originalTextRef = useRef<string | null>(null);
+  const originalHeightRef = useRef<number | null>(null);
 
   useEffect(() => {
     const handleResize = () => setStageSize({ width: window.innerWidth, height: window.innerHeight });
@@ -182,7 +184,9 @@ export function CanvasBoard({
 
     if (tool === 'connector') {
       const id = createId('connector');
-      const startBindingId = findSnapTarget(point)?.id;
+      const snapTarget = findSnapTarget(point);
+      const startBindingId = snapTarget?.id;
+      const startBindingPoint = snapTarget && hasBounds(snapTarget) ? getCardinalSide(snapTarget, point) : undefined;
       onShapesChange([
         ...shapes,
         {
@@ -193,7 +197,9 @@ export function CanvasBoard({
           strokeWidth: style.strokeWidth,
           routing: style.connectorRouting,
           lineStyle: style.lineStyle,
+          arrowHead: style.connectorArrowHead,
           startBindingId,
+          startBindingPoint,
         },
       ]);
       if (mode === 'draw') setDraftId(id);
@@ -250,13 +256,20 @@ export function CanvasBoard({
   const updateConnectorEndpoint = (connector: Extract<BoardShape, { type: 'connector' }>, handle: 'start' | 'end', point: Point, commit = false) => {
     const rawStart = { x: connector.points[0] ?? 0, y: connector.points[1] ?? 0 };
     const rawEnd = { x: connector.points[connector.points.length - 2] ?? rawStart.x, y: connector.points[connector.points.length - 1] ?? rawStart.y };
-    const otherPoint = handle === 'start' ? rawEnd : rawStart;
     const snapTarget = commit ? findSnapTarget(point, handle === 'start' ? connector.endBindingId : connector.startBindingId) : undefined;
-    const nextPoint = snapTarget && hasBounds(snapTarget) ? getCardinalAnchorPoint(snapTarget, otherPoint) : point;
+    const side = snapTarget && hasBounds(snapTarget) ? getCardinalSide(snapTarget, point) : undefined;
+    const nextPoint = snapTarget && hasBounds(snapTarget) && side ? getCardinalPointForSide(snapTarget, side) : point;
+
+    // Preserve interior control points (if any)
+    const storedInterior = connector.points.length > 4 ? connector.points.slice(2, -2) : [];
 
     updateShape(connector.id, {
-      points: handle === 'start' ? [nextPoint.x, nextPoint.y, rawEnd.x, rawEnd.y] : [rawStart.x, rawStart.y, nextPoint.x, nextPoint.y],
-      ...(handle === 'start' ? { startBindingId: snapTarget?.id } : { endBindingId: snapTarget?.id }),
+      points: handle === 'start'
+        ? [nextPoint.x, nextPoint.y, ...storedInterior, rawEnd.x, rawEnd.y]
+        : [rawStart.x, rawStart.y, ...storedInterior, nextPoint.x, nextPoint.y],
+      ...(handle === 'start'
+        ? { startBindingId: snapTarget?.id, startBindingPoint: side }
+        : { endBindingId: snapTarget?.id, endBindingPoint: side }),
     } as Partial<BoardShape>);
   };
 
@@ -267,12 +280,10 @@ export function CanvasBoard({
       return;
     }
 
-    const rawStart = { x: connector.points[0] ?? 0, y: connector.points[1] ?? 0 };
-    const rawEnd = { x: connector.points[connector.points.length - 2] ?? rawStart.x, y: connector.points[connector.points.length - 1] ?? rawStart.y };
-    const otherPoint = handle === 'start' ? rawEnd : rawStart;
+    const side = getCardinalSide(snapTarget, point);
     setSnapPreview({
       targetId: snapTarget.id,
-      point: getCardinalAnchorPoint(snapTarget, otherPoint),
+      point: getCardinalPointForSide(snapTarget, side),
     });
   };
 
@@ -312,7 +323,8 @@ export function CanvasBoard({
 
     if (draft.type === 'connector') {
       const snapTarget = findSnapTarget(point, draft.startBindingId);
-      const endPoint = snapTarget && hasBounds(snapTarget) ? getCardinalAnchorPoint(snapTarget, { x: draft.points[0], y: draft.points[1] }) : point;
+      const side = snapTarget && hasBounds(snapTarget) ? getCardinalSide(snapTarget, point) : undefined;
+      const endPoint = snapTarget && hasBounds(snapTarget) && side ? getCardinalPointForSide(snapTarget, side) : point;
       if (snapTarget && hasBounds(snapTarget)) {
         setSnapPreview({ targetId: snapTarget.id, point: endPoint });
       } else {
@@ -321,6 +333,7 @@ export function CanvasBoard({
       updateShape(draftId, {
         points: [draft.points[0], draft.points[1], endPoint.x, endPoint.y],
         endBindingId: snapTarget?.id,
+        endBindingPoint: side,
       } as Partial<BoardShape>);
     }
 
@@ -381,6 +394,8 @@ export function CanvasBoard({
   };
 
   const openTextEditor = (shape: EditableShape) => {
+    originalTextRef.current = shape.text ?? '';
+    originalHeightRef.current = 'height' in shape ? shape.height : null;
     const width = shape.type === 'text' ? 420 : Math.max(120, Math.abs(shape.width) - 28);
     const height = shape.type === 'text' ? 120 : Math.max(72, Math.abs(shape.height) - 28);
     const x = (shape.x + (shape.type === 'text' ? 0 : 14)) * scale + position.x;
@@ -406,10 +421,12 @@ export function CanvasBoard({
     onShapesChange(
       shapes.map((shape) =>
         shape.id === textEditor.shapeId && (shape.type === 'sticky' || shape.type === 'text' || shape.type === 'rectangle' || shape.type === 'ellipse')
-          ? updateShapeTextAndAutoHeight(shape, textEditor.value)
+          ? updateShapeTextAndAutoHeight(shape, textEditor.value, originalHeightRef.current ?? undefined)
           : shape,
       ),
     );
+    originalTextRef.current = null;
+    originalHeightRef.current = null;
     setTextEditor(null);
   };
 
@@ -595,6 +612,8 @@ export function CanvasBoard({
             points: translateConnectorPoints(shape.points, dx, dy),
             startBindingId: undefined,
             endBindingId: undefined,
+            startBindingPoint: undefined,
+            endBindingPoint: undefined,
           } as Partial<BoardShape>);
         },
       };
@@ -624,7 +643,17 @@ export function CanvasBoard({
             onClick={() => onSelect(shape.id)}
             onTap={() => onSelect(shape.id)}
           />
-          {shape.arrowHead === 'none' ? <Line {...visualProps} /> : <Arrow {...visualProps} pointerLength={15} pointerWidth={15} />}
+          {shape.arrowHead === 'none' ? (
+            <Line {...visualProps} />
+          ) : (
+            <Arrow
+              {...visualProps}
+              pointerAtBeginning={shape.arrowHead === 'both'}
+              pointerAtEnding={shape.arrowHead === 'end' || shape.arrowHead === 'both'}
+              pointerLength={15}
+              pointerWidth={15}
+            />
+          )}
         </Group>
       );
     }
@@ -782,26 +811,68 @@ export function CanvasBoard({
           <Transformer ref={transformerRef} rotateEnabled={false} borderStroke="#0891b2" anchorFill="#ffffff" anchorStroke="#0891b2" anchorSize={9} />
         </Layer>
       </Stage>
-      {textEditor ? (
-        <Textarea
-          ref={textEditorElementRef}
-          className={textEditorTextareaClassName}
-          value={textEditor.value}
-          autoFocus
-          style={getTextEditorTextareaStyle(textEditor, scale)}
-          onChange={(event) => setTextEditor({ ...textEditor, value: event.target.value })}
-          onBlur={commitTextEditor}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') {
-              setTextEditor(null);
-            }
-            if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-              event.preventDefault();
-              commitTextEditor();
-            }
-          }}
-        />
-      ) : null}
+      {textEditor ? (() => {
+        const editingShape = shapes.find((s) => s.id === textEditor.shapeId);
+        let dynamicHeight = textEditor.height;
+        if (editingShape) {
+          if ('height' in editingShape) {
+            dynamicHeight = Math.max(72, Math.abs(editingShape.height) - 28) * scale;
+          } else if (editingShape.type === 'text') {
+            const textHeight = estimateMarkdownTextHeight(
+              textEditor.value,
+              420,
+              editingShape.fontSize,
+              editingShape.textColor ?? editingShape.fill
+            );
+            dynamicHeight = Math.max(120, textHeight) * scale;
+          }
+        }
+        const dynamicStyle = {
+          ...getTextEditorTextareaStyle(textEditor, scale),
+          height: dynamicHeight,
+        };
+        return (
+          <Textarea
+            ref={textEditorElementRef}
+            className={textEditorTextareaClassName}
+            value={textEditor.value}
+            autoFocus
+            style={dynamicStyle}
+            onChange={(event) => {
+              const nextValue = event.target.value;
+              setTextEditor({ ...textEditor, value: nextValue });
+              onShapesChange(
+                shapes.map((s) =>
+                  s.id === textEditor.shapeId && (s.type === 'sticky' || s.type === 'text' || s.type === 'rectangle' || s.type === 'ellipse')
+                    ? updateShapeTextAndAutoHeight(s, nextValue, originalHeightRef.current ?? undefined)
+                    : s,
+                ),
+              );
+            }}
+            onBlur={commitTextEditor}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                if (originalTextRef.current !== null) {
+                  onShapesChange(
+                    shapes.map((s) =>
+                      s.id === textEditor.shapeId && (s.type === 'sticky' || s.type === 'text' || s.type === 'rectangle' || s.type === 'ellipse')
+                        ? updateShapeTextAndAutoHeight(s, originalTextRef.current!, originalHeightRef.current ?? undefined)
+                        : s,
+                    ),
+                  );
+                }
+                originalTextRef.current = null;
+                originalHeightRef.current = null;
+                setTextEditor(null);
+              }
+              if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                event.preventDefault();
+                commitTextEditor();
+              }
+            }}
+          />
+        );
+      })() : null}
     </main>
   );
 }

@@ -70,6 +70,7 @@ const initialStyle: BoardStyle = {
   fontSize: 26,
   connectorRouting: 'straight',
   lineStyle: 'solid',
+  connectorArrowHead: 'end',
   textAlign: 'left',
   verticalAlign: 'top',
 };
@@ -1094,6 +1095,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
                   ? {
                       routing: nextStyle.connectorRouting,
                       lineStyle: nextStyle.lineStyle,
+                      arrowHead: nextStyle.connectorArrowHead,
                     }
                   : {}),
               }
