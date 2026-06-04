@@ -304,11 +304,7 @@ export function HomeGenerationBox({
       showToast(t.promptRequired, 'warning');
       return;
     }
-    if (!agentId) {
-      setStatus(t.aiAgentRequired);
-      showToast(t.aiAgentRequired, 'warning');
-      return;
-    }
+
 
     setGenerating(true);
     setStatus(kind === 'board' ? t.generatingBoard : t.generatingContent);
@@ -545,7 +541,7 @@ export function HomeGenerationBox({
                 <Button
                   type="button"
                   className="h-8 gap-1.5 rounded-lg bg-[color:var(--theme)] hover:bg-[color:var(--theme-dark)] dark:hover:bg-[color:var(--theme)] px-4 text-xs font-bold text-white shadow-sm transition-all duration-200 active:scale-97 disabled:opacity-50 disabled:scale-100 disabled:pointer-events-none"
-                  disabled={generating || !agentId || !prompt.trim()}
+                  disabled={generating || !prompt.trim()}
                   onClick={() => void generate()}
                 >
                   <Send size={13} className={generating ? 'animate-spin' : ''} />

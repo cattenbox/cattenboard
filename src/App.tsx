@@ -981,10 +981,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
       notify(t.promptRequired, 'warning');
       return;
     }
-    if (!aiBoardAgentId) {
-      notify(t.aiAgentRequired, 'warning');
-      return;
-    }
+
 
     setAiBoardGenerating(true);
     notify(t.generatingBoard, 'loading');
@@ -1438,7 +1435,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
               </Button>
               <Button
                 type="button"
-                disabled={aiBoardGenerating || !aiBoardAgentId}
+                disabled={aiBoardGenerating || !aiBoardPrompt.trim()}
                 onClick={() => void generateBoardWithAI()}
               >
                 {aiBoardGenerating ? t.generatingBoard : t.generate}

@@ -302,8 +302,16 @@ function readRequestedAgentId(body: { agentId?: unknown; agent?: unknown }) {
   return candidate.trim() ? normalizeAgentId(candidate) : undefined;
 }
 
-async function resolveGenerationAgent(userId: string, agentId: string | undefined, workspaceId: string, projectId: string): Promise<GenerationAgentDefinition | undefined> {
-  if (!agentId) return undefined;
+async function resolveGenerationAgent(userId: string, agentId: string | undefined, workspaceId: string, projectId: string): Promise<GenerationAgentDefinition> {
+  const defaultAgent: GenerationAgentDefinition = {
+    agentId: 'default',
+    name: 'AI Assistant',
+    description: 'Generic AI assistant',
+    prompt: 'You are a helpful assistant that designs and structures content.',
+    layout: 'generic',
+  };
+
+  if (!agentId) return defaultAgent;
 
   const [agent] = await db
     .select()
@@ -311,7 +319,7 @@ async function resolveGenerationAgent(userId: string, agentId: string | undefine
     .where(and(eq(agents.userId, userId), eq(agents.agentId, agentId), eq(agents.workspaceId, workspaceId), eq(agents.projectId, projectId)))
     .limit(1);
 
-  if (!agent) return undefined;
+  if (!agent) return defaultAgent;
 
   return {
     agentId: agent.agentId,
@@ -1389,10 +1397,6 @@ app.post('/boards/generate-content', async (context) => {
       return context.json({ error: 'security_threat' }, 400);
     }
 
-    if (!generationAgent) {
-      return context.json({ error: 'Agent not found' }, 400);
-    }
-
     const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
       headers: {
@@ -1768,10 +1772,6 @@ app.post('/articles/generate-document', async (context) => {
 
     if (!isSafeAiInput(prompt)) {
       return context.json({ error: 'security_threat' }, 400);
-    }
-
-    if (!generationAgent) {
-      return context.json({ error: 'Agent not found' }, 400);
     }
 
     const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
