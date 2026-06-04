@@ -51,7 +51,7 @@ export type QuickAction = {
   description: string;
   prompt: string;
   kind: GenerationKind;
-  tone: 'cyan' | 'pink' | 'violet' | 'orange' | 'blue' | 'lime';
+  tone: 'cyan' | 'pink' | 'violet' | 'orange' | 'blue' | 'lime' | 'rose' | 'amber';
 };
 
 export type BoardHomeProps = {

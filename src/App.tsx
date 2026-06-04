@@ -535,9 +535,10 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     if (!availableAiBoardAgents.length) {
       setAiBoardAgentId('');
     } else if (
+      aiBoardAgentId !== '' &&
       !availableAiBoardAgents.some((agent) => agent.agentId === aiBoardAgentId)
     ) {
-      setAiBoardAgentId(availableAiBoardAgents[0].agentId);
+      setAiBoardAgentId('');
     }
   }, [aiBoardAgentId, availableAiBoardAgents]);
 
@@ -1422,6 +1423,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
               value={aiBoardAgentId}
               label={t.aiAgent}
               emptyLabel={t.noGenerationAgents}
+              placeholder={t.selectAgentPlaceholder}
               disabled={aiBoardGenerating}
               onChange={setAiBoardAgentId}
             />

@@ -17,6 +17,7 @@ type AgentSelectProps = {
   value: string;
   className?: string;
   onChange: (agentId: string) => void;
+  placeholder?: string;
 };
 
 export function AgentSelect({
@@ -27,12 +28,14 @@ export function AgentSelect({
   label,
   value,
   onChange,
+  placeholder,
 }: AgentSelectProps) {
   const selectedAgent = useMemo(
     () => agents.find((agent) => agent.agentId === value),
     [agents, value],
   );
   const isDisabled = disabled || agents.length === 0;
+  const fallbackLabel = agents.length > 0 ? (placeholder || 'Select...') : emptyLabel;
   const fieldClassName =
     'inline-flex h-9 w-[min(340px,44vw)] min-w-[260px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-3';
 
@@ -43,7 +46,7 @@ export function AgentSelect({
         {label}
       </span>
       <Select
-        value={selectedAgent?.agentId}
+        value={selectedAgent?.agentId || undefined}
         disabled={isDisabled}
         onValueChange={onChange}
       >
@@ -51,8 +54,8 @@ export function AgentSelect({
           className="h-8 min-w-0 flex-1 border-0 bg-transparent px-1 text-xs font-bold text-slate-500 shadow-none hover:bg-transparent focus-visible:ring-0"
           aria-label={label}
         >
-          <SelectValue placeholder={emptyLabel}>
-            {selectedAgent?.name || emptyLabel}
+          <SelectValue placeholder={fallbackLabel}>
+            {selectedAgent?.name || fallbackLabel}
           </SelectValue>
         </SelectTrigger>
         <SelectContent

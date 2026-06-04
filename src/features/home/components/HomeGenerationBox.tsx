@@ -79,6 +79,8 @@ const quickActionToneClassName: Record<QuickAction['tone'], string> = {
   orange: 'bg-gradient-to-tr from-orange-500/5 to-orange-500/12 dark:from-orange-500/3 dark:to-orange-500/10',
   blue: 'bg-gradient-to-tr from-blue-500/5 to-blue-500/12 dark:from-blue-500/3 dark:to-blue-500/10',
   lime: 'bg-gradient-to-tr from-lime-500/5 to-lime-500/12 dark:from-lime-500/3 dark:to-lime-500/10',
+  rose: 'bg-gradient-to-tr from-rose-500/5 to-rose-500/12 dark:from-rose-500/3 dark:to-rose-500/10',
+  amber: 'bg-gradient-to-tr from-amber-500/5 to-amber-500/12 dark:from-amber-500/3 dark:to-amber-500/10',
 };
 
 function QuickActionArt({ tone }: { tone: QuickAction['tone'] }) {
@@ -136,6 +138,24 @@ function QuickActionArt({ tone }: { tone: QuickAction['tone'] }) {
           <svg className="absolute inset-0 size-full stroke-lime-500/25" fill="none" strokeWidth="1.5">
             <path d="M 45 35 H 125 M 45 48 H 135 M 45 61 H 115 M 45 74 H 95" strokeWidth="2" strokeLinecap="round" />
             <path d="M 28 20 A 4 4 0 0 1 32 24 V 88 A 4 4 0 0 1 28 92 Z" className="fill-lime-400/80 stroke-lime-500" strokeWidth="1" />
+          </svg>
+        );
+      case 'rose': // Foodie
+        return (
+          <svg className="absolute inset-0 size-full stroke-rose-500/25" fill="none" strokeWidth="1.5">
+            <rect x="30" y="22" width="60" height="50" rx="6" className="fill-rose-50 dark:fill-rose-950/10 stroke-rose-400" />
+            <path d="M 40 34 H 80 M 40 46 H 70 M 40 58 H 75" strokeWidth="1.5" strokeLinecap="round" />
+            <path d="M 125 35 C 120 35 115 40 115 45 C 115 48 117 50 120 52 C 115 54 110 58 110 65 H 140 C 140 58 135 54 130 52 C 133 50 135 48 135 45 C 135 40 130 35 125 35 Z" className="fill-rose-100 dark:fill-rose-900/30 stroke-rose-400" strokeWidth="1.5" />
+            <rect x="115" y="65" width="20" height="6" rx="2" className="fill-rose-200 dark:fill-rose-800 stroke-rose-500" strokeWidth="1" />
+          </svg>
+        );
+      case 'amber': // Travel Assistant
+        return (
+          <svg className="absolute inset-0 size-full stroke-amber-500/25" fill="none" strokeWidth="1.5">
+            <path d="M 30 25 L 60 35 L 90 25 L 120 35 V 75 L 90 65 L 60 75 L 30 65 Z" className="fill-amber-50 dark:fill-amber-950/10 stroke-amber-400" strokeLinejoin="round" />
+            <path d="M 45 45 Q 75 60 75 40 Q 75 20 105 45" stroke="rgba(245, 158, 11, 0.4)" strokeWidth="2" strokeDasharray="3 3" />
+            <path d="M 145 35 C 140 30 135 35 135 42 C 135 50 145 60 145 60 C 145 60 155 50 155 42 C 155 35 150 30 145 35 Z" className="fill-amber-100 dark:fill-amber-900/30 stroke-amber-500" strokeWidth="1.5" />
+            <circle cx="145" cy="42" r="3" className="fill-amber-500 stroke-none" />
           </svg>
         );
     }
@@ -205,8 +225,8 @@ export function HomeGenerationBox({
   useEffect(() => {
     if (!generationAgents.length) {
       setAgentId('');
-    } else if (!generationAgents.some((agent) => agent.agentId === agentId)) {
-      setAgentId(generationAgents[0].agentId);
+    } else if (agentId !== '' && !generationAgents.some((agent) => agent.agentId === agentId)) {
+      setAgentId('');
     }
   }, [agentId, generationAgents]);
 
@@ -253,6 +273,20 @@ export function HomeGenerationBox({
         prompt: t.quickActionMeditationPrompt,
         kind: 'article',
         tone: 'lime',
+      },
+      {
+        title: t.quickActionFoodieTitle,
+        description: t.quickActionFoodieDescription,
+        prompt: t.quickActionFoodiePrompt,
+        kind: 'article',
+        tone: 'rose',
+      },
+      {
+        title: t.quickActionTravelTitle,
+        description: t.quickActionTravelDescription,
+        prompt: t.quickActionTravelPrompt,
+        kind: 'board',
+        tone: 'amber',
       },
     ],
     [t],
@@ -504,6 +538,7 @@ export function HomeGenerationBox({
                   value={agentId}
                   label={t.aiAgent}
                   emptyLabel={t.noGenerationAgents}
+                  placeholder={t.selectAgentPlaceholder}
                   disabled={generating}
                   onChange={setAgentId}
                 />
