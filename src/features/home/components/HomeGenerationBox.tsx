@@ -522,153 +522,157 @@ export function HomeGenerationBox({
         </div>
       </section>
 
-      <section className={quickActionsSectionClassName}>
-        <div className={sectionHeaderClassName}>
-          <h2 className={sectionTitleClassName}>{t.quickActions}</h2>
-        </div>
-        <div className={quickActionGridClassName}>
-          {quickActions.map((action) => (
-            <article
-              key={action.title}
-              className={`${quickActionCardClassName} group/action flex spotlight-card`}
-              onMouseMove={(event) => {
-                const card = event.currentTarget;
-                const rect = card.getBoundingClientRect();
-                const x = event.clientX - rect.left;
-                const y = event.clientY - rect.top;
-                card.style.setProperty('--mouse-x', `${x}px`);
-                card.style.setProperty('--mouse-y', `${y}px`);
-              }}
-            >
-              <QuickActionArt tone={action.tone} />
-              <div className={quickActionCopyClassName}>
-                <h3 className={cardTitleClassName}>{action.title}</h3>
-                <p className={cardDescriptionClassName}>{action.description}</p>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="h-8 gap-1.5 rounded-lg border-slate-200 hover:border-[color:var(--theme)] hover:bg-[color:var(--theme-soft)] hover:text-[color:var(--theme)] dark:border-slate-800 dark:hover:border-[color:var(--theme)] text-slate-700 dark:text-slate-350 text-xs font-bold shadow-none transition-all duration-300"
-                  onClick={() => {
-                    setKind(action.kind);
-                    setPrompt(action.prompt);
-                    setStatus('');
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
+      {results.length === 0 && !generating && (
+        <section className={quickActionsSectionClassName}>
+          <div className={sectionHeaderClassName}>
+            <h2 className={sectionTitleClassName}>{t.quickActions}</h2>
+          </div>
+          <div className={quickActionGridClassName}>
+            {quickActions.map((action) => (
+              <article
+                key={action.title}
+                className={`${quickActionCardClassName} group/action flex spotlight-card`}
+                onMouseMove={(event) => {
+                  const card = event.currentTarget;
+                  const rect = card.getBoundingClientRect();
+                  const x = event.clientX - rect.left;
+                  const y = event.clientY - rect.top;
+                  card.style.setProperty('--mouse-x', `${x}px`);
+                  card.style.setProperty('--mouse-y', `${y}px`);
+                }}
+              >
+                <QuickActionArt tone={action.tone} />
+                <div className={quickActionCopyClassName}>
+                  <h3 className={cardTitleClassName}>{action.title}</h3>
+                  <p className={cardDescriptionClassName}>{action.description}</p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="h-8 gap-1.5 rounded-lg border-slate-200 hover:border-[color:var(--theme)] hover:bg-[color:var(--theme-soft)] hover:text-[color:var(--theme)] dark:border-slate-800 dark:hover:border-[color:var(--theme)] text-slate-700 dark:text-slate-350 text-xs font-bold shadow-none transition-all duration-300"
+                    onClick={() => {
+                      setKind(action.kind);
+                      setPrompt(action.prompt);
+                      setStatus('');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                  >
+                    {t.tryNow}
+                    <ArrowRight size={13} className="transition-transform duration-300 group-hover/action:translate-x-0.5" />
+                  </Button>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {(results.length > 0 || generating) && (
+        <section className={generationResultsSectionClassName}>
+          <div className={sectionHeaderClassName}>
+            <h2 className={sectionTitleClassName}>{t.generatedResults}</h2>
+          </div>
+          <div className={resultsListClassName}>
+            {generating ? <BoardCardSkeleton viewMode="cards" /> : null}
+            {showResultsEmptyState ? (
+              <EmptyListState
+                message={t.noGeneratedResults}
+                suggestions={[
+                  t.quickActionDiagramPrompt,
+                  t.quickActionArchitecturePrompt,
+                  t.quickActionResearchPrompt,
+                ]}
+                onSelectPrompt={(p) => {
+                  setPrompt(p);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+              />
+            ) : null}
+            {results.map((result) =>
+              result.kind === 'board' ? (
+                <article
+                  key={result.id}
+                  className={cardAsTileClassName}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => onOpenBoard(result.boardId, result.snapshot)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      onOpenBoard(result.boardId, result.snapshot);
+                    }
+                  }}
+                  onMouseMove={(event) => {
+                    const card = event.currentTarget;
+                    const rect = card.getBoundingClientRect();
+                    const x = event.clientX - rect.left;
+                    const y = event.clientY - rect.top;
+                    card.style.setProperty('--mouse-x', `${x}px`);
+                    card.style.setProperty('--mouse-y', `${y}px`);
                   }}
                 >
-                  {t.tryNow}
-                  <ArrowRight size={13} className="transition-transform duration-300 group-hover/action:translate-x-0.5" />
-                </Button>
-              </div>
-            </article>
-          ))}
-        </div>
-      </section>
-
-      <section className={generationResultsSectionClassName}>
-        <div className={sectionHeaderClassName}>
-          <h2 className={sectionTitleClassName}>{t.generatedResults}</h2>
-        </div>
-        <div className={resultsListClassName}>
-          {generating ? <BoardCardSkeleton viewMode="cards" /> : null}
-          {showResultsEmptyState ? (
-            <EmptyListState
-              message={t.noGeneratedResults}
-              suggestions={[
-                t.quickActionDiagramPrompt,
-                t.quickActionArchitecturePrompt,
-                t.quickActionResearchPrompt,
-              ]}
-              onSelectPrompt={(p) => {
-                setPrompt(p);
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-            />
-          ) : null}
-          {results.map((result) =>
-            result.kind === 'board' ? (
-              <article
-                key={result.id}
-                className={cardAsTileClassName}
-                role="button"
-                tabIndex={0}
-                onClick={() => onOpenBoard(result.boardId, result.snapshot)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault();
-                    onOpenBoard(result.boardId, result.snapshot);
-                  }
-                }}
-                onMouseMove={(event) => {
-                  const card = event.currentTarget;
-                  const rect = card.getBoundingClientRect();
-                  const x = event.clientX - rect.left;
-                  const y = event.clientY - rect.top;
-                  card.style.setProperty('--mouse-x', `${x}px`);
-                  card.style.setProperty('--mouse-y', `${y}px`);
-                }}
-              >
-                <BoardPreviewPlaceholder />
-                <div className={cardContentClassName}>
-                  <h3 className={cardTitleClassName}>{result.title}</h3>
-                  <p className={cardMetaClassName}>{result.excerpt}</p>
-                </div>
-                <div className={cardActionsEndClassName}>
-                  <Button
-                    type="button"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onOpenBoard(result.boardId, result.snapshot);
-                    }}
-                  >
-                    <FolderOpen size={16} />
-                    {t.openBoard}
-                  </Button>
-                </div>
-              </article>
-            ) : (
-              <article
-                key={result.id}
-                className={cardAsTileClassName}
-                role="button"
-                tabIndex={0}
-                onClick={() => onOpenArticle(result.articleId)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault();
-                    onOpenArticle(result.articleId);
-                  }
-                }}
-                onMouseMove={(event) => {
-                  const card = event.currentTarget;
-                  const rect = card.getBoundingClientRect();
-                  const x = event.clientX - rect.left;
-                  const y = event.clientY - rect.top;
-                  card.style.setProperty('--mouse-x', `${x}px`);
-                  card.style.setProperty('--mouse-y', `${y}px`);
-                }}
-              >
-                <ArticlePreviewPlaceholder />
-                <div className={cardContentClassName}>
-                  <strong className={cardStrongClassName}>{result.title}</strong>
-                  <span className={`${cardMetaClassName} line-clamp-3`}>{result.excerpt}</span>
-                </div>
-                <div className={cardActionsEndClassName}>
-                  <Button
-                    type="button"
-                    onClick={(event) => {
-                      event.stopPropagation();
+                  <BoardPreviewPlaceholder />
+                  <div className={cardContentClassName}>
+                    <h3 className={cardTitleClassName}>{result.title}</h3>
+                    <p className={cardMetaClassName}>{result.excerpt}</p>
+                  </div>
+                  <div className={cardActionsEndClassName}>
+                    <Button
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onOpenBoard(result.boardId, result.snapshot);
+                      }}
+                    >
+                      <FolderOpen size={16} />
+                      {t.openBoard}
+                    </Button>
+                  </div>
+                </article>
+              ) : (
+                <article
+                  key={result.id}
+                  className={cardAsTileClassName}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => onOpenArticle(result.articleId)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
                       onOpenArticle(result.articleId);
-                    }}
-                  >
-                    <FolderOpen size={16} />
-                    {t.openArticle}
-                  </Button>
-                </div>
-              </article>
-            ),
-          )}
-        </div>
-      </section>
+                    }
+                  }}
+                  onMouseMove={(event) => {
+                    const card = event.currentTarget;
+                    const rect = card.getBoundingClientRect();
+                    const x = event.clientX - rect.left;
+                    const y = event.clientY - rect.top;
+                    card.style.setProperty('--mouse-x', `${x}px`);
+                    card.style.setProperty('--mouse-y', `${y}px`);
+                  }}
+                >
+                  <ArticlePreviewPlaceholder />
+                  <div className={cardContentClassName}>
+                    <strong className={cardStrongClassName}>{result.title}</strong>
+                    <span className={`${cardMetaClassName} line-clamp-3`}>{result.excerpt}</span>
+                  </div>
+                  <div className={cardActionsEndClassName}>
+                    <Button
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onOpenArticle(result.articleId);
+                      }}
+                    >
+                      <FolderOpen size={16} />
+                      {t.openArticle}
+                    </Button>
+                  </div>
+                </article>
+              ),
+            )}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

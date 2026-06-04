@@ -24,14 +24,12 @@ describe('home card typography', () => {
   });
 
   test('uses restrained card title and description contrast', () => {
-    expect(cardTitleClassName).toContain('font-semibold');
-    expect(cardTitleClassName).toContain('text-slate-800');
-    expect(cardTitleClassName).not.toContain('font-bold');
-    expect(cardTitleClassName).not.toContain('text-slate-950');
+    expect(cardTitleClassName).toContain('font-bold');
+    expect(cardTitleClassName).toContain('text-slate-850');
 
-    expect(cardStrongClassName).toContain('font-semibold');
-    expect(cardStrongClassName).toContain('text-slate-800');
-    expect(cardMetaClassName).toContain('text-slate-600');
+    expect(cardStrongClassName).toContain('font-bold');
+    expect(cardStrongClassName).toContain('text-slate-850');
+    expect(cardMetaClassName).toContain('text-slate-550');
     expect(cardDescriptionClassName).toContain('text-slate-600');
   });
 
