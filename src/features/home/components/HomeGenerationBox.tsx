@@ -298,7 +298,18 @@ export function HomeGenerationBox({
           }),
         },
       );
-      if (!response.ok) throw new Error('Generation failed');
+      if (!response.ok) {
+        let errMsg = 'Generation failed';
+        try {
+          const errData = await response.json() as { error?: string };
+          if (errData.error === 'security_threat') {
+            errMsg = t.potentialSecurityThreat;
+          } else if (errData.error) {
+            errMsg = errData.error;
+          }
+        } catch {}
+        throw new Error(errMsg);
+      }
 
       if (kind === 'article') {
         const data = (await response.json()) as GeneratedArticleResponse;
@@ -382,8 +393,8 @@ export function HomeGenerationBox({
       setPrompt('');
       setStatus(t.boardGenerated);
       showToast(t.boardGenerated, 'success');
-    } catch {
-      const failedMessage = kind === 'board' ? t.boardGenerateFailed : t.contentGenerateFailed;
+    } catch (err) {
+      const failedMessage = err instanceof Error ? err.message : (kind === 'board' ? t.boardGenerateFailed : t.contentGenerateFailed);
       setStatus(failedMessage);
       showToast(failedMessage, 'error');
     } finally {

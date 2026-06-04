@@ -57,8 +57,11 @@ export function OrganizationWorkspaceGate({
   }, [auth.isSignedIn, auth.orgId, onScopeChange, scope.workspaceId]);
 
   const isResolvingWorkspace = auth.isSignedIn && !auth.orgId && Boolean(firstWorkspaceId) && !activationFailed;
+  const hasActiveOrg = Boolean(auth.orgId);
+  const shouldShowLoading = !auth.isLoaded ||
+    (!hasActiveOrg && (!isLoaded || userMemberships.isLoading || isResolvingWorkspace || pendingWorkspaceId));
 
-  if (!auth.isLoaded || !isLoaded || userMemberships.isLoading || isResolvingWorkspace || pendingWorkspaceId) {
+  if (shouldShowLoading) {
     return <HomeLoadingShell t={t} />;
   }
 

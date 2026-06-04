@@ -1,6 +1,7 @@
 import { SignedIn, SignedOut, SignInButton, SignUpButton, useAuth } from '@clerk/clerk-react';
 import { ImagePlus, RefreshCw, Sparkles, Upload, WandSparkles, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { validateFile } from '@/lib/fileValidation';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -149,15 +150,26 @@ function AuthenticatedImageTabs({
         },
         body: JSON.stringify({ prompt: trimmedPrompt }),
       });
-      if (!response.ok) throw new Error('Failed to optimize prompt');
+      if (!response.ok) {
+        let errMsg = 'Failed to optimize prompt';
+        try {
+          const errData = await response.json() as { error?: string };
+          if (errData.error === 'security_threat') {
+            errMsg = t.potentialSecurityThreat;
+          } else if (errData.error) {
+            errMsg = errData.error;
+          }
+        } catch {}
+        throw new Error(errMsg);
+      }
 
       const data = (await response.json()) as { prompt?: string };
       if (data.prompt) {
         setPrompt(data.prompt);
         setStatus(t.promptOptimized, 'success');
       }
-    } catch {
-      setStatus(t.promptOptimizeFailed, 'error');
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : t.promptOptimizeFailed, 'error');
     } finally {
       setLoading(false);
     }
@@ -187,7 +199,18 @@ function AuthenticatedImageTabs({
         },
         body: JSON.stringify({ prompt: trimmedPrompt, size }),
       });
-      if (!response.ok) throw new Error('Failed to generate image');
+      if (!response.ok) {
+        let errMsg = 'Failed to generate image';
+        try {
+          const errData = await response.json() as { error?: string };
+          if (errData.error === 'security_threat') {
+            errMsg = t.potentialSecurityThreat;
+          } else if (errData.error) {
+            errMsg = errData.error;
+          }
+        } catch {}
+        throw new Error(errMsg);
+      }
 
       const data = (await response.json()) as { asset?: AssetItem };
       if (!data.asset) throw new Error('Missing generated asset');
@@ -196,8 +219,8 @@ function AuthenticatedImageTabs({
       setPrompt('');
       setStatus(t.generated, 'success');
       onClose();
-    } catch {
-      setStatus(t.generateFailed, 'error');
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : t.generateFailed, 'error');
     } finally {
       setLoading(false);
     }
@@ -281,9 +304,14 @@ export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInser
   };
 
   const uploadFiles = async (files: FileList | File[] | null) => {
-    const file = Array.from(files ?? []).find((item) => item.type.startsWith('image/'));
-    if (!file) {
-      setRequestStatus(t.unsupportedAsset, 'warning');
+    const file = Array.from(files ?? [])[0];
+    if (!file) return;
+
+    const validation = validateFile(file, ['image']);
+    if (!validation.isValid) {
+      const errorKey = validation.errorKey;
+      const errorMsg = errorKey ? (t as unknown as Record<string, string>)[errorKey] : undefined;
+      setRequestStatus(errorMsg || t.unsupportedAsset, 'warning');
       return;
     }
 

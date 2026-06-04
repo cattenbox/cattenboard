@@ -1,6 +1,7 @@
 import { SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
-import { ImagePlus, PanelsTopLeft, Plus, RefreshCw, Sparkles, Trash2, Upload, WandSparkles, X } from 'lucide-react';
+import { ArrowLeft, ImagePlus, Plus, RefreshCw, Sparkles, Trash2, Upload, WandSparkles, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { validateFile } from '@/lib/fileValidation';
 import { AuthPanel } from '@/components/AuthPanel';
 import { EmptyListState } from '@/components/EmptyListState';
 import { Button } from '@/components/ui/button';
@@ -197,11 +198,15 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
     if (nextFiles.length === 0) return;
 
     for (const file of nextFiles) {
-      const kind = file.type.startsWith('video/') ? 'video' : file.type.startsWith('image/') ? 'image' : undefined;
-      if (!kind) {
-        setRequestStatus(t.unsupportedAsset, 'warning');
+      const validation = validateFile(file, ['image', 'video']);
+      if (!validation.isValid) {
+        const errorKey = validation.errorKey;
+        const errorMsg = errorKey ? (t as unknown as Record<string, string>)[errorKey] : undefined;
+        setRequestStatus(errorMsg || t.unsupportedAsset, 'warning');
         continue;
       }
+
+      const kind = file.type.toLowerCase().startsWith('video/') ? 'video' : 'image';
 
       try {
         const dataUrl = await readFileAsDataUrl(file);
@@ -270,7 +275,18 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
         },
         body: JSON.stringify({ prompt: trimmedPrompt, size }),
       });
-      if (!response.ok) throw new Error('Failed to generate image');
+      if (!response.ok) {
+        let errMsg = 'Failed to generate image';
+        try {
+          const errData = await response.json() as { error?: string };
+          if (errData.error === 'security_threat') {
+            errMsg = t.potentialSecurityThreat;
+          } else if (errData.error) {
+            errMsg = errData.error;
+          }
+        } catch {}
+        throw new Error(errMsg);
+      }
 
       const data = (await response.json()) as { asset?: AssetItem };
       if (data.asset) {
@@ -281,8 +297,8 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
       setPrompt('');
       setIsAddOpen(false);
       setRequestStatus(t.generated, 'success');
-    } catch {
-      setRequestStatus(t.generateFailed, 'error');
+    } catch (err) {
+      setRequestStatus(err instanceof Error ? err.message : t.generateFailed, 'error');
     } finally {
       setLoading(false);
     }
@@ -312,15 +328,26 @@ function AssetLibraryContent({ apiEndpoint, t }: Pick<AssetLibraryProps, 'apiEnd
         },
         body: JSON.stringify({ prompt: trimmedPrompt }),
       });
-      if (!response.ok) throw new Error('Failed to optimize prompt');
+      if (!response.ok) {
+        let errMsg = 'Failed to optimize prompt';
+        try {
+          const errData = await response.json() as { error?: string };
+          if (errData.error === 'security_threat') {
+            errMsg = t.potentialSecurityThreat;
+          } else if (errData.error) {
+            errMsg = errData.error;
+          }
+        } catch {}
+        throw new Error(errMsg);
+      }
 
       const data = (await response.json()) as { prompt?: string };
       if (data.prompt) {
         setPrompt(data.prompt);
         setRequestStatus(t.promptOptimized, 'success');
       }
-    } catch {
-      setRequestStatus(t.promptOptimizeFailed, 'error');
+    } catch (err) {
+      setRequestStatus(err instanceof Error ? err.message : t.promptOptimizeFailed, 'error');
     } finally {
       setLoading(false);
     }
@@ -603,7 +630,7 @@ export function AssetLibrary({ authEnabled, apiEndpoint, language, t, onBack, on
                   <SidebarMenu className={`${getRailNavClassName(labelsVisible)} mt-4`} aria-label={t.assetLibrary}>
                     <SidebarMenuItem>
                       <SidebarMenuButton type="button" className={getRailButtonClassName(labelsVisible)} title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
-                        <PanelsTopLeft size={16} />
+                        <ArrowLeft size={16} />
                         <span>{t.backToBoards}</span>
                       </SidebarMenuButton>
                     </SidebarMenuItem>

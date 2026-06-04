@@ -10,6 +10,7 @@ import { agents, articles, assets, boards, projects } from './db/schema';
 import { createOpenRouterTextStream } from './openRouterStream';
 import { buildPublicArticlePath, createPublicShareId } from './publicArticles';
 import { filterSearchCandidates, normalizeSearchQuery, type SearchCandidate } from './search';
+import { isSafeAiInput } from './aiSafety';
 
 const app = new Hono();
 const port = Number(process.env.SERVER_PORT ?? 8787);
@@ -215,6 +216,7 @@ function isAgentInput(value: unknown): value is AgentInput {
   const agent = value as Partial<AgentInput>;
   return typeof agent.name === 'string' && agent.name.trim().length > 0 && typeof agent.prompt === 'string' && agent.prompt.trim().length > 0;
 }
+
 
 function extractReferencedArticleIds(snapshot: unknown) {
   if (!snapshot || typeof snapshot !== 'object') return [];
@@ -1076,6 +1078,10 @@ app.post('/agents/optimize-prompt', async (context) => {
       return context.json({ error: 'Agent prompt or name is required' }, 400);
     }
 
+    if (!isSafeAiInput(name) || !isSafeAiInput(prompt)) {
+      return context.json({ error: 'security_threat' }, 400);
+    }
+
     const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
       headers: {
@@ -1377,6 +1383,10 @@ app.post('/boards/generate-content', async (context) => {
 
     if (!prompt) {
       return context.json({ error: 'Prompt is required' }, 400);
+    }
+
+    if (!isSafeAiInput(prompt)) {
+      return context.json({ error: 'security_threat' }, 400);
     }
 
     if (!generationAgent) {
@@ -1686,6 +1696,10 @@ app.post('/articles/optimize-selection', async (context) => {
       return context.json({ error: 'Selected text is required' }, 400);
     }
 
+    if (!isSafeAiInput(text)) {
+      return context.json({ error: 'security_threat' }, 400);
+    }
+
     const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
       headers: {
@@ -1750,6 +1764,10 @@ app.post('/articles/generate-document', async (context) => {
 
     if (!prompt) {
       return context.json({ error: 'Prompt is required' }, 400);
+    }
+
+    if (!isSafeAiInput(prompt)) {
+      return context.json({ error: 'security_threat' }, 400);
     }
 
     if (!generationAgent) {
@@ -1841,6 +1859,10 @@ app.post('/articles/generate-content', async (context) => {
 
     if (!instruction) {
       return context.json({ error: 'Instruction is required' }, 400);
+    }
+
+    if (!isSafeAiInput(instruction) || !isSafeAiInput(articleContext)) {
+      return context.json({ error: 'security_threat' }, 400);
     }
 
     const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
@@ -2000,6 +2022,10 @@ app.post('/assets/optimize-prompt', async (context) => {
       return context.json({ error: 'Prompt is required' }, 400);
     }
 
+    if (!isSafeAiInput(prompt)) {
+      return context.json({ error: 'security_threat' }, 400);
+    }
+
     const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
       headers: {
@@ -2062,6 +2088,10 @@ app.post('/assets/generate-image', async (context) => {
 
     if (!prompt) {
       return context.json({ error: 'Prompt is required' }, 400);
+    }
+
+    if (!isSafeAiInput(prompt)) {
+      return context.json({ error: 'security_threat' }, 400);
     }
 
     const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {

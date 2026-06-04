@@ -11,7 +11,14 @@ import './tailwind.css';
 import type { Language } from './types';
 
 const clerkPublishableKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY as string | undefined;
-const queryClient = new QueryClient();
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 1000 * 30, // 30 seconds
+      gcTime: 1000 * 60 * 5, // 5 minutes
+    },
+  },
+});
 
 function Root() {
   const [language, setLanguage] = useState<Language>(() => getInitialLanguage());

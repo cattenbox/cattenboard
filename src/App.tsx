@@ -1003,7 +1003,18 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
           projectId,
         }),
       });
-      if (!response.ok) throw new Error('Failed to generate board');
+      if (!response.ok) {
+        let errMsg = 'Failed to generate board';
+        try {
+          const errData = await response.json() as { error?: string };
+          if (errData.error === 'security_threat') {
+            errMsg = t.potentialSecurityThreat;
+          } else if (errData.error) {
+            errMsg = errData.error;
+          }
+        } catch {}
+        throw new Error(errMsg);
+      }
 
       const data = (await response.json()) as GeneratedBoardResponse;
       const generatedDiagram = data.board?.diagram;
@@ -1049,8 +1060,8 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
       setAiBoardOpen(false);
       notify(t.boardGenerated, 'success');
       navigate(`/boards/${encodeURIComponent(nextBoardId)}`);
-    } catch {
-      notify(t.boardGenerateFailed, 'error');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t.boardGenerateFailed, 'error');
     } finally {
       setAiBoardGenerating(false);
     }

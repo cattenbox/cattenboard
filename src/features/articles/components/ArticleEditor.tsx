@@ -385,7 +385,18 @@ export function ArticleEditor({
           language,
         }),
       });
-      if (!response.ok) throw new Error('Failed to generate content');
+      if (!response.ok) {
+        let errMsg = 'Failed to generate content';
+        try {
+          const errData = await response.json() as { error?: string };
+          if (errData.error === 'security_threat') {
+            errMsg = t.potentialSecurityThreat;
+          } else if (errData.error) {
+            errMsg = errData.error;
+          }
+        } catch {}
+        throw new Error(errMsg);
+      }
       let generatedText = '';
       const insertFrom = editor.state.selection.from;
       let renderedTo = insertFrom;
@@ -435,8 +446,8 @@ export function ArticleEditor({
       setAiInstruction('');
       setAiPromptOpen(false);
       onNotify?.(t.contentGenerated, 'success');
-    } catch {
-      onNotify?.(t.contentGenerateFailed, 'error');
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : t.contentGenerateFailed, 'error');
     } finally {
       setGeneratingContent(false);
     }
@@ -700,15 +711,26 @@ export function ArticleEditor({
           language,
         }),
       });
-      if (!response.ok) throw new Error('Failed to optimize selected text');
+      if (!response.ok) {
+        let errMsg = 'Failed to optimize selected text';
+        try {
+          const errData = await response.json() as { error?: string };
+          if (errData.error === 'security_threat') {
+            errMsg = t.potentialSecurityThreat;
+          } else if (errData.error) {
+            errMsg = errData.error;
+          }
+        } catch {}
+        throw new Error(errMsg);
+      }
 
       const data = (await response.json()) as { text?: string };
       if (!data.text) throw new Error('Missing optimized text');
 
       editor.chain().focus().insertContent(data.text).run();
       onNotify?.(t.textOptimized, 'success');
-    } catch {
-      onNotify?.(t.textOptimizeFailed, 'error');
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : t.textOptimizeFailed, 'error');
     } finally {
       setOptimizing(false);
     }

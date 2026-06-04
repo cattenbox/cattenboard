@@ -1,6 +1,6 @@
 import { SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Bot, PanelsTopLeft, Save, Sparkles } from 'lucide-react';
+import { ArrowLeft, Bot, Save, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AuthPanel } from '@/components/AuthPanel';
 import { Button } from '@/components/ui/button';
@@ -311,7 +311,18 @@ function AgentEditor({
           stream: true,
         }),
       });
-      if (!response.ok) throw new Error('Failed to improve agent');
+      if (!response.ok) {
+        let errMsg = 'Failed to improve agent';
+        try {
+          const errData = await response.json() as { error?: string };
+          if (errData.error === 'security_threat') {
+            errMsg = t.potentialSecurityThreat;
+          } else if (errData.error) {
+            errMsg = errData.error;
+          }
+        } catch {}
+        throw new Error(errMsg);
+      }
 
       const contentType = response.headers.get('content-type') ?? '';
       let nextPrompt = '';
@@ -366,9 +377,10 @@ function AgentEditor({
       markDirty();
       setSaveStatus(t.agentImproved);
       onNotify?.(t.agentImproved, 'success');
-    } catch {
-      setSaveStatus(t.agentImproveFailed);
-      onNotify?.(t.agentImproveFailed, 'error');
+    } catch (err) {
+      const failedMessage = err instanceof Error ? err.message : t.agentImproveFailed;
+      setSaveStatus(failedMessage);
+      onNotify?.(failedMessage, 'error');
     } finally {
       setImproving(false);
     }
@@ -539,7 +551,7 @@ export function AgentLibrary(props: AgentLibraryProps) {
                   <SidebarMenu className={`${getRailNavClassName(labelsVisible)} mt-4`} aria-label={t.agentLibrary}>
                     <SidebarMenuItem>
                       <SidebarMenuButton type="button" className={getRailButtonClassName(labelsVisible)} title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
-                        <PanelsTopLeft size={16} />
+                        <ArrowLeft size={16} />
                         <span>{t.backToBoards}</span>
                       </SidebarMenuButton>
                     </SidebarMenuItem>

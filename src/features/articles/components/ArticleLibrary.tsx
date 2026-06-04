@@ -1,5 +1,5 @@
 import { SignedIn, SignedOut, UserButton } from '@clerk/clerk-react';
-import { PanelsTopLeft } from 'lucide-react';
+import { ArrowLeft } from 'lucide-react';
 import { AuthPanel } from '@/components/AuthPanel';
 import {
   Sidebar,
@@ -82,7 +82,7 @@ export function ArticleLibrary(props: ArticleLibraryProps) {
                   <SidebarMenu className={`${getRailNavClassName(labelsVisible)} mt-4`} aria-label={t.articleLibrary}>
                     <SidebarMenuItem>
                       <SidebarMenuButton type="button" className={getRailButtonClassName(labelsVisible)} title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
-                        <PanelsTopLeft size={16} />
+                        <ArrowLeft size={16} />
                         <span>{t.backToBoards}</span>
                       </SidebarMenuButton>
                     </SidebarMenuItem>
