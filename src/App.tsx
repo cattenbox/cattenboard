@@ -295,6 +295,7 @@ function EditorRoute({
         position={position}
         onViewportChange={onViewportChange}
         onArticleOpen={onArticleOpen}
+        onToolChange={onToolChange}
       />
       <Inspector
         selectedShape={selectedShape}
@@ -944,7 +945,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
                 ? '#7c3aed'
                 : '#0f766e',
           strokeWidth: 3,
-          routing: layout === 'travel' ? 'elbow' : 'straight',
+          routing: layout === 'travel' ? 'curve' : 'straight',
           lineStyle: 'solid',
         };
       });

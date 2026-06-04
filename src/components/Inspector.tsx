@@ -6,7 +6,6 @@ import {
   AlignLeft,
   AlignRight,
   AlignStartVertical,
-  CornerDownRight,
   Ellipsis,
   Minus,
   ChevronDown,
@@ -175,40 +174,6 @@ export function Inspector({ selectedShape, style, t, shapeCount, onStyleChange, 
 
             {isConnector && (
               <div className="grid gap-3 border-t border-slate-100 dark:border-slate-800/80 pt-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-500 dark:text-slate-400">{t.connectorRouting}</span>
-                  <div className={segmentedClassName}>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      className={`h-6.5 px-2.5 text-xs rounded-md font-medium transition-all ${
-                        style.connectorRouting === 'straight'
-                          ? 'bg-white dark:bg-slate-850 shadow-sm border border-slate-200/40 dark:border-slate-700/50 text-slate-900 dark:text-slate-100 font-bold'
-                          : 'text-slate-500 hover:text-slate-700'
-                      }`}
-                      title={t.connectorStraight}
-                      aria-label={t.connectorStraight}
-                      onClick={() => patchStyle({ connectorRouting: 'straight' })}
-                    >
-                      <Minus size={iconSize} />
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      className={`h-6.5 px-2.5 text-xs rounded-md font-medium transition-all ${
-                        style.connectorRouting === 'elbow'
-                          ? 'bg-white dark:bg-slate-855 shadow-sm border border-slate-200/40 dark:border-slate-700/50 text-slate-900 dark:text-slate-100 font-bold'
-                          : 'text-slate-500 hover:text-slate-700'
-                      }`}
-                      title={t.connectorElbow}
-                      aria-label={t.connectorElbow}
-                      onClick={() => patchStyle({ connectorRouting: 'elbow' })}
-                    >
-                      <CornerDownRight size={iconSize} />
-                    </Button>
-                  </div>
-                </div>
-
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-500 dark:text-slate-400">{t.lineStyle}</span>
                   <div className={segmentedClassName}>

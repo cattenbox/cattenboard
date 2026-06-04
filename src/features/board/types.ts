@@ -13,6 +13,7 @@ export type CanvasBoardProps = {
   position: Point;
   onViewportChange: (viewport: { scale?: number; position?: Point }) => void;
   onArticleOpen?: (articleId: string) => void;
+  onToolChange?: (tool: Tool) => void;
 };
 
 

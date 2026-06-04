@@ -58,7 +58,7 @@ export function buildGeneratedBoardShapes(articles: Array<Pick<ArticleSummary, '
       points: [shape.x + shape.width, shape.y + shape.height / 2, next.x, next.y + next.height / 2],
       stroke: layout === 'travel' ? '#0891b2' : layout === 'architecture' ? '#7c3aed' : '#0f766e',
       strokeWidth: 3,
-      routing: layout === 'travel' ? 'elbow' : 'straight',
+      routing: layout === 'travel' ? 'curve' : 'straight',
       lineStyle: 'solid',
     };
   });
@@ -75,7 +75,7 @@ export function buildGeneratedBoardShapes(articles: Array<Pick<ArticleSummary, '
       fontFamily: 'Inter, ui-sans-serif, system-ui',
       fontSize: 34,
     },
-    ...connectors,
     ...articleShapes,
+    ...connectors,
   ];
 }

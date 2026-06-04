@@ -5,7 +5,7 @@ import type Konva from 'konva';
 import { Textarea } from '@/components/ui/textarea';
 import { ARTICLE_REFERENCE_EXCERPT_FONT_SIZE, ARTICLE_REFERENCE_ICON_SIZE, ARTICLE_REFERENCE_PADDING, ARTICLE_REFERENCE_TITLE_FONT_SIZE, ARTICLE_REFERENCE_TITLE_LINE_HEIGHT, ARTICLE_REFERENCE_TITLE_X, getArticleReferenceLayout } from '@/articleLayout';
 import type { BoardShape, Point, Tool } from '@/types';
-import { GRID_SIZE, MAX_SCALE, MIN_SCALE, createId, getCardinalAnchorPoint, getConnectorEndpointsForShapes, getConnectorPointsForShapes, getPointer, getRenderedBounds, getSegmentOrientation, getShapeBounds, hasPosition, hasBounds, moveConnectorSegment, movePositionedShapeInShapes, pointListFromNumbers, pointListToNumbers } from '../canvasGeometry';
+import { GRID_SIZE, MAX_SCALE, MIN_SCALE, createId, getCardinalAnchorPoint, getConnectorEndpointsForShapes, getConnectorPointsForShapes, getPointer, getRenderedBounds, getSegmentOrientation, getShapeBounds, hasPosition, hasBounds, moveConnectorSegment, movePositionedShapeInShapes, pointListFromNumbers, pointListToNumbers, translateConnectorPoints } from '../canvasGeometry';
 import type { CanvasBoardProps, ConnectorSegmentDragState, EditableShape, SnapPreview, TextEditorState } from '../types';
 import { updateShapeTextAndAutoHeight } from '../textSizing';
 import { MarkdownText } from './MarkdownText';
@@ -53,6 +53,7 @@ export function CanvasBoard({
   position,
   onViewportChange,
   onArticleOpen,
+  onToolChange,
 }: CanvasBoardProps) {
   const stageRef = useRef<Konva.Stage>(null);
   const transformerRef = useRef<Konva.Transformer>(null);
@@ -196,6 +197,7 @@ export function CanvasBoard({
         },
       ]);
       if (mode === 'draw') setDraftId(id);
+      if (mode === 'drop') onToolChange?.('select');
       return;
     }
 
@@ -206,6 +208,7 @@ export function CanvasBoard({
       onShapesChange([...shapes, { id, type: tool, x: point.x - (mode === 'drop' ? width / 2 : 0), y: point.y - (mode === 'drop' ? height / 2 : 0), width, height, textColor: style.textColor, fontFamily: style.fontFamily, fontSize: style.fontSize, textAlign: style.textAlign, verticalAlign: style.verticalAlign, ...common }]);
       if (mode === 'draw') setDraftId(id);
       onSelect(id);
+      if (mode === 'drop') onToolChange?.('select');
       return;
     }
 
@@ -213,13 +216,18 @@ export function CanvasBoard({
       const id = createId('sticky');
       onShapesChange([...shapes, { id, type: 'sticky', x: point.x - 80, y: point.y - 48, width: 178, height: 120, fill: '#fde68a', text: t.newIdea, textColor: style.textColor, fontFamily: style.fontFamily, fontSize: style.fontSize, textAlign: style.textAlign, verticalAlign: style.verticalAlign }]);
       onSelect(id);
+      onToolChange?.('select');
       return;
     }
 
     if (tool === 'text') {
       const id = createId('text');
-      onShapesChange([...shapes, { id, type: 'text', x: point.x, y: point.y, text: t.newText, fill: style.stroke, textColor: style.textColor, fontFamily: style.fontFamily, fontSize: style.fontSize, textAlign: style.textAlign, verticalAlign: style.verticalAlign }]);
+      const newTextShape = { id, type: 'text' as const, x: point.x, y: point.y, text: t.newText, fill: style.stroke, textColor: style.textColor, fontFamily: style.fontFamily, fontSize: style.fontSize, textAlign: style.textAlign, verticalAlign: style.verticalAlign };
+      onShapesChange([...shapes, newTextShape]);
       onSelect(id);
+      setTimeout(() => openTextEditor(newTextShape), 0);
+      onToolChange?.('select');
+      return;
     }
   };
 
@@ -324,6 +332,9 @@ export function CanvasBoard({
   const handlePointerUp = () => {
     stageRef.current?.draggable(activeTool === 'hand' || spacePressed);
     setSnapPreview(null);
+    if (draftId && activeTool !== 'pen') {
+      onToolChange?.('select');
+    }
     setDraftId(null);
   };
 
@@ -407,70 +418,7 @@ export function CanvasBoard({
     if (!connector) return null;
 
     const { start, end } = getConnectorEndpoints(connector);
-    const connectorPointList = pointListFromNumbers(getConnectorPoints(connector));
-    const renderSegmentHandle = (segmentStart: Point, segmentEnd: Point, segmentIndex: number) => {
-      const orientation = getSegmentOrientation(segmentStart, segmentEnd);
-      const cursor = orientation === 'horizontal' ? 'ns-resize' : 'ew-resize';
 
-      return (
-        <Line
-          key={`${connector.id}-segment-${segmentIndex}`}
-          x={0}
-          y={0}
-          points={[segmentStart.x, segmentStart.y, segmentEnd.x, segmentEnd.y]}
-          stroke="rgba(8, 145, 178, 0.01)"
-          strokeWidth={Math.max(22, connector.strokeWidth + 18)}
-          lineCap="round"
-          lineJoin="round"
-          draggable
-          onMouseEnter={(event) => {
-            const container = event.target.getStage()?.container();
-            if (container) container.style.cursor = cursor;
-          }}
-          onMouseLeave={(event) => {
-            const container = event.target.getStage()?.container();
-            if (container) container.style.cursor = '';
-          }}
-          onClick={(event) => {
-            event.cancelBubble = true;
-            onSelect(connector.id);
-          }}
-          onTap={(event) => {
-            event.cancelBubble = true;
-            onSelect(connector.id);
-          }}
-          onDragStart={(event) => {
-            event.cancelBubble = true;
-            onSelect(connector.id);
-            segmentDragRef.current = {
-              connectorId: connector.id,
-              segmentIndex,
-              points: pointListFromNumbers(getConnectorPoints(connector)),
-            };
-          }}
-          onDragMove={(event) => {
-            event.cancelBubble = true;
-            const dragState = segmentDragRef.current;
-            if (!dragState || dragState.connectorId !== connector.id || dragState.segmentIndex !== segmentIndex) return;
-
-            const delta = { x: event.target.x(), y: event.target.y() };
-            if (Math.abs(delta.x) < 0.5 && Math.abs(delta.y) < 0.5) return;
-
-            const nextPoints = moveConnectorSegment(dragState.points, segmentIndex, delta);
-            dragState.points = nextPoints;
-            event.target.position({ x: 0, y: 0 });
-            updateShape(connector.id, { points: pointListToNumbers(nextPoints) } as Partial<BoardShape>);
-          }}
-          onDragEnd={(event) => {
-            event.cancelBubble = true;
-            event.target.position({ x: 0, y: 0 });
-            segmentDragRef.current = null;
-            const container = event.target.getStage()?.container();
-            if (container) container.style.cursor = '';
-          }}
-        />
-      );
-    };
     const renderHandle = (point: Point, handle: 'start' | 'end') => (
       <Circle
         key={`${connector.id}-${handle}`}
@@ -499,16 +447,83 @@ export function CanvasBoard({
       />
     );
 
+    // Curve/Straight: single control point handle
+    const renderConnectorControlPoint = () => {
+      // Get Q position: from stored points (6 numbers) or compute midpoint
+      const q = connector.points.length >= 6
+        ? { x: connector.points[2], y: connector.points[3] }
+        : { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+
+      const updateControlPoint = (newPos: Point) => {
+        const rawStart = { x: connector.points[0], y: connector.points[1] };
+        const rawEnd = { x: connector.points[connector.points.length - 2], y: connector.points[connector.points.length - 1] };
+        updateShape(connector.id, {
+          routing: 'curve',
+          points: [rawStart.x, rawStart.y, newPos.x, newPos.y, rawEnd.x, rawEnd.y],
+        } as Partial<BoardShape>);
+      };
+
+      const resetToStraight = () => {
+        const rawStart = { x: connector.points[0], y: connector.points[1] };
+        const rawEnd = { x: connector.points[connector.points.length - 2], y: connector.points[connector.points.length - 1] };
+        updateShape(connector.id, {
+          routing: 'straight',
+          points: [rawStart.x, rawStart.y, rawEnd.x, rawEnd.y],
+        } as Partial<BoardShape>);
+      };
+
+      return (
+        <Group key={`${connector.id}-cp`}>
+          {connector.routing === 'curve' && (
+            <Line
+              points={[start.x, start.y, q.x, q.y, end.x, end.y]}
+              stroke="#0891b2"
+              strokeWidth={1 / scale}
+              dash={[6 / scale, 4 / scale]}
+              opacity={0.4}
+              listening={false}
+            />
+          )}
+          <Circle
+            x={q.x}
+            y={q.y}
+            radius={6}
+            fill="#0891b2"
+            stroke="#ffffff"
+            strokeWidth={2}
+            draggable
+            onMouseEnter={(event) => {
+              const container = event.target.getStage()?.container();
+              if (container) container.style.cursor = 'move';
+            }}
+            onMouseLeave={(event) => {
+              const container = event.target.getStage()?.container();
+              if (container) container.style.cursor = '';
+            }}
+            onClick={(event) => { event.cancelBubble = true; }}
+            onDblClick={(event) => {
+              event.cancelBubble = true;
+              resetToStraight();
+            }}
+            onDblTap={(event) => {
+              event.cancelBubble = true;
+              resetToStraight();
+            }}
+            onDragMove={(event) => {
+              event.cancelBubble = true;
+              updateControlPoint({ x: event.target.x(), y: event.target.y() });
+            }}
+            onDragEnd={(event) => {
+              event.cancelBubble = true;
+            }}
+          />
+        </Group>
+      );
+    };
+
     return (
       <>
-        {connector.routing === 'elbow'
-          ? connectorPointList.slice(0, -1).map((point, index) => {
-              const nextPoint = connectorPointList[index + 1];
-              if (!nextPoint || index === 0 || index >= connectorPointList.length - 2) return null;
-              if (Math.hypot(nextPoint.x - point.x, nextPoint.y - point.y) < 16) return null;
-              return renderSegmentHandle(point, nextPoint, index);
-            })
-          : null}
+        {renderConnectorControlPoint()}
         {renderHandle(start, 'start')}
         {renderHandle(end, 'end')}
       </>
@@ -561,6 +576,29 @@ export function CanvasBoard({
 
     if (shape.type === 'connector') {
       const connectorPoints = getConnectorPoints(shape);
+      const connectorDragHandlers = {
+        draggable: activeTool === 'select',
+        onDragStart: (event: Konva.KonvaEventObject<DragEvent>) => {
+          event.cancelBubble = true;
+          onSelect(shape.id);
+        },
+        onDragMove: (event: Konva.KonvaEventObject<DragEvent>) => {
+          event.cancelBubble = true;
+        },
+        onDragEnd: (event: Konva.KonvaEventObject<DragEvent>) => {
+          event.cancelBubble = true;
+          const dx = event.target.x();
+          const dy = event.target.y();
+          event.target.position({ x: 0, y: 0 });
+          if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+          updateShape(shape.id, {
+            points: translateConnectorPoints(shape.points, dx, dy),
+            startBindingId: undefined,
+            endBindingId: undefined,
+          } as Partial<BoardShape>);
+        },
+      };
+      const isCurve = shape.routing === 'curve';
       const visualProps = {
         ...common,
         points: connectorPoints,
@@ -570,10 +608,11 @@ export function CanvasBoard({
         dash: shape.lineStyle === 'dashed' ? [12, 8] : undefined,
         lineCap: 'round' as const,
         lineJoin: 'round' as const,
+        bezier: isCurve,
       };
 
       return (
-        <Group key={shape.id}>
+        <Group key={shape.id} {...connectorDragHandlers}>
           <Line
             id={`${shape.id}-hit`}
             points={connectorPoints}
@@ -581,10 +620,11 @@ export function CanvasBoard({
             strokeWidth={Math.max(18, shape.strokeWidth + 14)}
             lineCap="round"
             lineJoin="round"
+            bezier={isCurve}
             onClick={() => onSelect(shape.id)}
             onTap={() => onSelect(shape.id)}
           />
-          {shape.arrowHead === 'none' ? <Line {...visualProps} /> : <Arrow {...visualProps} pointerLength={12} pointerWidth={12} />}
+          {shape.arrowHead === 'none' ? <Line {...visualProps} /> : <Arrow {...visualProps} pointerLength={15} pointerWidth={15} />}
         </Group>
       );
     }

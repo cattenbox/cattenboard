@@ -178,7 +178,7 @@ export function buildGeneratedDiagramShapes(diagram: GeneratedDiagram, name: str
       points: [from.x + NODE_WIDTH / 2, from.y + NODE_HEIGHT / 2, to.x + NODE_WIDTH / 2, to.y + NODE_HEIGHT / 2],
       stroke: connectorColor,
       strokeWidth: 3,
-      routing: 'elbow',
+      routing: 'curve',
       lineStyle: 'solid',
       startBindingId: `diagram-node-${edge.from}`,
       endBindingId: `diagram-node-${edge.to}`,
@@ -197,8 +197,8 @@ export function buildGeneratedDiagramShapes(diagram: GeneratedDiagram, name: str
       fontFamily: 'Inter, ui-sans-serif, system-ui',
       fontSize: 38,
     },
-    ...edgeShapes,
     ...nodeShapes,
+    ...edgeShapes,
   ];
 }
 
@@ -299,7 +299,7 @@ function buildGeneratedSequenceShapes(diagram: GeneratedDiagram, name: string): 
             points: [fromX, y, fromX + 92, y, fromX + 92, y + 34, fromX, y + 34],
             stroke,
             strokeWidth: 2.5,
-            routing: 'elbow',
+            routing: 'curve',
             lineStyle,
           }
         : {
@@ -315,5 +315,5 @@ function buildGeneratedSequenceShapes(diagram: GeneratedDiagram, name: string): 
     return [connector, label];
   });
 
-  return [titleShape, ...lifelineShapes, ...messageShapes, ...participantShapes];
+  return [titleShape, ...lifelineShapes, ...participantShapes, ...messageShapes];
 }

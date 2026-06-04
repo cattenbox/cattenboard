@@ -15,7 +15,7 @@ export type Point = {
   y: number;
 };
 
-export type ConnectorRouting = 'straight' | 'elbow';
+export type ConnectorRouting = 'straight' | 'curve';
 export type LineStyle = 'solid' | 'dashed';
 export type ConnectorArrowHead = 'end' | 'none';
 export type TextHorizontalAlign = 'left' | 'center' | 'right';

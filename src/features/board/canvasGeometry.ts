@@ -154,11 +154,12 @@ export function getConnectorPointsForShapes(connector: ConnectorShape, shapes: B
   const endToward = startTarget ? getShapeCenter(startTarget) : rawStart;
   const start = startTarget ? getCardinalAnchorPoint(startTarget, startToward) : rawStart;
   const end = endTarget ? getCardinalAnchorPoint(endTarget, endToward) : rawEnd;
-  const storedPoints = pointListFromNumbers(connector.points);
-  const manualInteriorPoints = connector.routing === 'elbow' && storedPoints.length > 2 ? storedPoints.slice(1, -1) : [];
 
-  if (manualInteriorPoints.length > 0) {
-    return pointListToNumbers([start, ...manualInteriorPoints, end]);
+  // For curves with user-customized control point (stored as 3 points = 6 numbers: start, Q, end)
+  if (connector.routing === 'curve' && connector.points.length >= 6) {
+    const storedPoints = pointListFromNumbers(connector.points);
+    const q = storedPoints[1]; // quadratic control point
+    return quadraticToCubicBezier(start, q, end);
   }
 
   return makeConnectorPoints(start, end, connector.routing);
@@ -188,29 +189,44 @@ export function movePositionedShapeInShapes(shapes: BoardShape[], shapeId: strin
   );
 }
 
-export function makeConnectorPoints(start: Point, end: Point, routing: 'straight' | 'elbow' = 'straight') {
+export function translateConnectorPoints(points: number[], dx: number, dy: number): number[] {
+  return points.map((value, index) => (index % 2 === 0 ? value + dx : value + dy));
+}
+
+export function getDefaultCurveControlPoint(start: Point, end: Point): Point {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 1) return { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+  const offset = Math.max(30, dist * 0.25);
+  const midX = (start.x + end.x) / 2;
+  const midY = (start.y + end.y) / 2;
+  // Offset perpendicular to the start→end direction
+  return {
+    x: midX + (-dy / dist) * offset,
+    y: midY + (dx / dist) * offset,
+  };
+}
+
+export function quadraticToCubicBezier(start: Point, q: Point, end: Point): number[] {
+  // Convert quadratic bezier (single control point) to cubic bezier (two control points)
+  // for Konva rendering. Cubic cp1 = start + 2/3*(Q-start), cp2 = end + 2/3*(Q-end)
+  return [
+    start.x, start.y,
+    start.x + (2 / 3) * (q.x - start.x), start.y + (2 / 3) * (q.y - start.y),
+    end.x + (2 / 3) * (q.x - end.x), end.y + (2 / 3) * (q.y - end.y),
+    end.x, end.y,
+  ];
+}
+
+export function makeConnectorPoints(start: Point, end: Point, routing: 'straight' | 'curve' = 'straight') {
   const dx = end.x - start.x;
   const dy = end.y - start.y;
 
-  if (routing !== 'elbow' || Math.abs(dx) < 4 || Math.abs(dy) < 4) {
+  if (routing !== 'curve' || (Math.abs(dx) < 4 && Math.abs(dy) < 4)) {
     return [start.x, start.y, end.x, end.y];
   }
 
-  if (Math.abs(dy) > Math.abs(dx) * 1.15) {
-    const midY = start.y + dy / 2;
-    return compactConnectorPoints([
-      start,
-      { x: start.x, y: midY },
-      { x: end.x, y: midY },
-      end,
-    ]);
-  }
-
-  const midX = start.x + dx / 2;
-  return compactConnectorPoints([
-    start,
-    { x: midX, y: start.y },
-    { x: midX, y: end.y },
-    end,
-  ]);
+  const q = getDefaultCurveControlPoint(start, end);
+  return quadraticToCubicBezier(start, q, end);
 }

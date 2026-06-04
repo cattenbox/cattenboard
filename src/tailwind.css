@@ -219,6 +219,10 @@
     @apply box-border border-border outline-ring/50;
   }
 
+  .glass-panel {
+    @apply border border-white/20 bg-white/96 shadow-[0_8px_32px_0_rgba(15,23,42,0.06)] backdrop-blur-md dark:border-white/10 dark:bg-slate-900/96;
+  }
+
   html,
   body,
   #root {
