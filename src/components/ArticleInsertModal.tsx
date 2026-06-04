@@ -94,32 +94,45 @@ function ArticlePicker({ currentBoardId, apiEndpoint, t, onClose, onInsert }: Om
 
   return (
     <>
-      <div className="flex items-center gap-2">
-        <span>{availableArticles.length === 0 ? t.noAvailableArticles : `${availableArticles.length} ${t.articles}`}</span>
-        <Button type="button" variant="outline" disabled={loading} onClick={() => void loadArticles({ notifyResult: true })}>
-          <RefreshCw size={16} />
+      <div className="flex items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800/80 pb-3 mb-1">
+        <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+          {availableArticles.length === 0 ? t.noAvailableArticles : `${availableArticles.length} ${t.articles}`}
+        </span>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="h-8 gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900 border-slate-200/60 dark:border-slate-800/80"
+          disabled={loading}
+          onClick={() => void loadArticles({ notifyResult: true })}
+        >
+          <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
           {t.refresh}
         </Button>
       </div>
       {status ? <p className={statusTextClassName}>{status}</p> : null}
-      <div className="grid gap-3">
+      <div className="grid gap-3 max-h-[380px] overflow-y-auto pr-1">
         {availableArticles.length === 0 && !loading ? <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">{articles.length === 0 ? t.noArticles : t.noAvailableArticles}</div> : null}
         {availableArticles.map((article) => (
           <Button
             key={article.articleId}
             type="button"
             variant="ghost"
-            className={`${cardShellClassName} justify-start gap-3 p-3 text-left`}
+            className="w-full h-auto justify-start gap-3.5 p-3.5 text-left rounded-xl border border-slate-200/70 dark:border-slate-800 bg-white dark:bg-slate-900/90 shadow-sm hover:bg-slate-50 dark:hover:bg-slate-850 hover:border-slate-300 dark:hover:border-slate-700 transition-all duration-200 whitespace-normal"
             onClick={() => {
               onInsert(article);
               onClose();
             }}
           >
-            <FileText size={18} />
-            <span>
-              <strong>{article.title}</strong>
-              <small>{article.excerpt || t.emptyArticle}</small>
-            </span>
+            <FileText size={18} className="shrink-0 text-cyan-600 dark:text-cyan-400" />
+            <div className="flex flex-col flex-1 min-w-0 overflow-hidden whitespace-normal">
+              <span className="text-sm font-semibold text-slate-800 dark:text-slate-200 line-clamp-1 leading-snug w-full">
+                {article.title}
+              </span>
+              <span className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 mt-1 leading-relaxed w-full">
+                {article.excerpt || t.emptyArticle}
+              </span>
+            </div>
           </Button>
         ))}
       </div>

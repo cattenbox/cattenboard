@@ -177,7 +177,10 @@ export function CanvasBoard({
 
     if (tool === 'pen') {
       const id = createId('pen');
-      onShapesChange([...shapes, { id, type: 'pen', points: [point.x - 36, point.y, point.x - 12, point.y - 20, point.x + 14, point.y + 22, point.x + 42, point.y - 8], stroke: style.stroke, strokeWidth: style.strokeWidth }]);
+      const penPoints = mode === 'drop'
+        ? [point.x - 36, point.y, point.x - 12, point.y - 20, point.x + 14, point.y + 22, point.x + 42, point.y - 8]
+        : [point.x, point.y, point.x, point.y];
+      onShapesChange([...shapes, { id, type: 'pen', points: penPoints, stroke: style.stroke, strokeWidth: style.strokeWidth }]);
       if (mode === 'draw') setDraftId(id);
       return;
     }
