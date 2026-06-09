@@ -20,7 +20,7 @@ export const authConfigPanelClassName = `${panelClassName} mx-auto mt-28 w-[min(
 export const statusTextClassName = 'm-0 text-sm text-slate-500';
 
 export const appShellClassName =
-  `flex min-h-screen w-full [min-height:100dvh] ${pageGridBackgroundClassName} max-[1050px]:flex-col`;
+  `flex min-h-screen w-full overflow-x-hidden [min-height:100dvh] ${pageGridBackgroundClassName} max-[1050px]:flex-col`;
 
 export const sidebarClassName =
   'relative sticky top-0 z-50 flex w-[var(--sidebar-width,64px)] min-w-[var(--sidebar-width,64px)] max-w-[var(--sidebar-width,64px)] shrink-0 basis-[var(--sidebar-width,64px)] self-stretch overflow-hidden flex-col items-center gap-2 rounded-none border-0 border-r border-[color:var(--line)] bg-white/95 px-2.5 py-3 text-sidebar-foreground shadow-none backdrop-blur [min-height:100dvh] max-[1050px]:h-auto max-[1050px]:min-h-0 max-[1050px]:w-full max-[1050px]:min-w-0 max-[1050px]:max-w-none max-[1050px]:basis-auto max-[1050px]:overflow-visible max-[1050px]:flex-row max-[1050px]:border-r-0 max-[1050px]:border-b max-[1050px]:px-3 max-[1050px]:py-2';
@@ -102,7 +102,7 @@ export const quickActionsSectionClassName = 'grid gap-4';
 export const quickActionGridClassName = 'grid grid-cols-[repeat(auto-fit,minmax(230px,1fr))] gap-3';
 
 export const cardShellClassName =
-  'rounded-xl border border-slate-200/70 dark:border-slate-800/80 bg-white dark:bg-slate-900/90 shadow-sm transition-all duration-300 hover:-translate-y-1.5 hover:shadow-xl hover:shadow-slate-100/50 dark:hover:shadow-black/30';
+  'cursor-pointer rounded-xl border border-slate-200/70 dark:border-slate-800/80 bg-white dark:bg-slate-900/90 shadow-sm transition-all duration-300 hover:-translate-y-1.5 hover:shadow-xl hover:shadow-slate-100/50 dark:hover:shadow-black/30';
 
 export const quickActionCardClassName = `${cardShellClassName} grid gap-4 overflow-hidden p-4`;
 

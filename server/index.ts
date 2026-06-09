@@ -8,7 +8,7 @@ import { serveStatic } from 'hono/bun';
 import { cors } from 'hono/cors';
 import { db } from './db/client';
 import { agents, articles, assets, boards, projects } from './db/schema';
-import { createBillingService, isMockCheckoutPlan, serializeBillingStatus } from './billing';
+import { createBillingService, hasPremiumPlan, serializeBillingStatus } from './billing';
 import { createOpenRouterTextStream } from './openRouterStream';
 import { buildPublicArticlePath, createPublicShareId } from './publicArticles';
 import { filterSearchCandidates, normalizeSearchQuery, type SearchCandidate } from './search';
@@ -73,6 +73,7 @@ type AuthScope = {
   workspaceId: string;
   orgId?: string;
   orgSlug?: string;
+  claims: Record<string, unknown>;
 };
 
 type AuthResult =
@@ -805,6 +806,7 @@ async function getAuthScope(authorization?: string, requestedWorkspaceId?: strin
           workspaceId,
           orgId,
           orgSlug,
+          claims,
         },
       };
     }
@@ -820,6 +822,7 @@ async function getAuthScope(authorization?: string, requestedWorkspaceId?: strin
         actorUserId,
         dataOwnerId: actorUserId,
         workspaceId: 'default',
+        claims,
       },
     };
   } catch {
@@ -832,8 +835,17 @@ async function getUserId(authorization?: string) {
   return auth.ok ? auth.scope.dataOwnerId : undefined;
 }
 
+async function getUserAuth(authorization?: string): Promise<{ userId: string; claims: Record<string, unknown> } | undefined> {
+  const auth = await getAuthScope(authorization);
+  if (!auth.ok) return undefined;
+  return { userId: auth.scope.dataOwnerId, claims: auth.scope.claims };
+}
+
 async function enforceAiUsageLimit(context: Context, userId: string) {
-  const usage = await billingService.checkAndIncrementAiUsage(userId);
+  const auth = await getAuthScope(context.req.header('authorization'));
+  const claims = auth.ok ? auth.scope.claims : {};
+  const isPremium = hasPremiumPlan(claims);
+  const usage = await billingService.checkAndIncrementAiUsage(userId, isPremium);
   if (usage.allowed) return undefined;
 
   return context.json({ error: 'usage_limit_exceeded' }, 403);
@@ -853,10 +865,11 @@ app.get('/health', (context) => context.json({ ok: true }));
 
 app.get('/billing/status', async (context) => {
   try {
-    const userId = await getUserId(context.req.header('authorization'));
-    if (!userId) return context.json({ error: 'Unauthorized' }, 401);
+    const userAuth = await getUserAuth(context.req.header('authorization'));
+    if (!userAuth) return context.json({ error: 'Unauthorized' }, 401);
 
-    const status = await billingService.getOrCreateStatus(userId);
+    const isPremium = hasPremiumPlan(userAuth.claims);
+    const status = await billingService.getOrCreateStatus(userAuth.userId, isPremium);
     return context.json({ status: serializeBillingStatus(status) });
   } catch (error) {
     console.error(error);
@@ -864,24 +877,6 @@ app.get('/billing/status', async (context) => {
   }
 });
 
-app.post('/billing/checkout-mock', async (context) => {
-  try {
-    const userId = await getUserId(context.req.header('authorization'));
-    if (!userId) return context.json({ error: 'Unauthorized' }, 401);
-
-    const body = (await context.req.json()) as { plan?: unknown; product?: unknown; type?: unknown };
-    const plan = body.plan ?? body.product ?? body.type;
-    if (!isMockCheckoutPlan(plan)) {
-      return context.json({ error: 'Invalid checkout plan' }, 400);
-    }
-
-    const status = await billingService.applyCheckout(userId, plan);
-    return context.json({ ok: true, status: serializeBillingStatus(status) });
-  } catch (error) {
-    console.error(error);
-    return context.json({ error: 'Failed to complete mock checkout' }, 500);
-  }
-});
 
 app.get('/workspaces', async (context) => {
   try {

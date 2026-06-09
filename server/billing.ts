@@ -3,7 +3,6 @@ import { userBilling } from './db/schema';
 import type { db as appDb } from './db/client';
 
 export const FREE_AI_GENERATION_LIMIT = 10;
-export const EXTRA_AI_CREDITS_PACK = 20;
 
 export type BillingStatus = {
   userId: string;
@@ -14,9 +13,36 @@ export type BillingStatus = {
   updatedAt: Date;
 };
 
-export type MockCheckoutPlan = 'premium' | 'credits';
-
 type BillingDb = typeof appDb;
+
+/**
+ * Check if the user has an active premium plan from Clerk Billing session claims.
+ * The `pla` claim format is `scope:planslug` (e.g. `u:premium`, `o:premium`).
+ */
+export function hasPremiumPlan(claims: Record<string, unknown>): boolean {
+  const pla = claims.pla;
+  if (typeof pla === 'string') {
+    // pla format: "u:planslug" or "o:planslug"
+    const slug = pla.includes(':') ? pla.split(':')[1] : pla;
+    return slug === 'premium' || slug === 'pro' || slug === 'unlimited';
+  }
+  return false;
+}
+
+/**
+ * Check if the user has a specific feature from Clerk Billing session claims.
+ * The `fea` claim is a comma-separated list of "scope:feature" entries.
+ */
+export function hasFeature(claims: Record<string, unknown>, feature: string): boolean {
+  const fea = claims.fea;
+  if (typeof fea === 'string') {
+    return fea.split(',').some((entry) => {
+      const slug = entry.includes(':') ? entry.split(':')[1] : entry;
+      return slug === feature;
+    });
+  }
+  return false;
+}
 
 export function normalizeBillingStatus(status: Partial<BillingStatus> & { userId: string }): BillingStatus {
   return {
@@ -29,26 +55,8 @@ export function normalizeBillingStatus(status: Partial<BillingStatus> & { userId
   };
 }
 
-export function canUseAi(status: BillingStatus) {
+export function canUseAi(status: BillingStatus): boolean {
   return status.isPremium || status.aiCount < status.aiLimit + status.extraCredits;
-}
-
-export function applyMockCheckout(status: BillingStatus, plan: MockCheckoutPlan): BillingStatus {
-  const updatedAt = new Date();
-
-  if (plan === 'premium') {
-    return {
-      ...status,
-      isPremium: true,
-      updatedAt,
-    };
-  }
-
-  return {
-    ...status,
-    extraCredits: status.extraCredits + EXTRA_AI_CREDITS_PACK,
-    updatedAt,
-  };
 }
 
 export function serializeBillingStatus(status: BillingStatus) {
@@ -58,29 +66,43 @@ export function serializeBillingStatus(status: BillingStatus) {
   };
 }
 
-export function isMockCheckoutPlan(value: unknown): value is MockCheckoutPlan {
-  return value === 'premium' || value === 'credits';
-}
-
 export function createBillingService(database: BillingDb) {
-  const getOrCreateStatus = async (userId: string): Promise<BillingStatus> => {
+  const getOrCreateStatus = async (userId: string, isPremium = false): Promise<BillingStatus> => {
     const now = new Date();
 
     await database
       .insert(userBilling)
       .values({
         userId,
+        isPremium,
         updatedAt: now,
       })
       .onConflictDoNothing();
 
+    // Update premium status from Clerk claims
+    if (isPremium) {
+      await database
+        .update(userBilling)
+        .set({ isPremium: true, updatedAt: now })
+        .where(eq(userBilling.userId, userId));
+    }
+
     const [status] = await database.select().from(userBilling).where(eq(userBilling.userId, userId)).limit(1);
 
-    return normalizeBillingStatus(status ?? { userId, updatedAt: now });
+    return normalizeBillingStatus({ ...(status ?? { userId, updatedAt: now }), isPremium });
   };
 
-  const checkAndIncrementAiUsage = async (userId: string): Promise<{ allowed: boolean; status: BillingStatus }> => {
-    const currentStatus = await getOrCreateStatus(userId);
+  const checkAndIncrementAiUsage = async (
+    userId: string,
+    isPremium: boolean,
+  ): Promise<{ allowed: boolean; status: BillingStatus }> => {
+    const currentStatus = await getOrCreateStatus(userId, isPremium);
+
+    // Premium users (from Clerk Billing) have unlimited access
+    if (isPremium) {
+      return { allowed: true, status: { ...currentStatus, isPremium: true } };
+    }
+
     const now = new Date();
     const [updatedStatus] = await database
       .update(userBilling)
@@ -91,7 +113,7 @@ export function createBillingService(database: BillingDb) {
       .where(
         and(
           eq(userBilling.userId, userId),
-          or(eq(userBilling.isPremium, true), lt(userBilling.aiCount, sql`${userBilling.aiLimit} + ${userBilling.extraCredits}`)),
+          lt(userBilling.aiCount, sql`${userBilling.aiLimit} + ${userBilling.extraCredits}`),
         ),
       )
       .returning();
@@ -109,31 +131,8 @@ export function createBillingService(database: BillingDb) {
     };
   };
 
-  const applyCheckout = async (userId: string, plan: MockCheckoutPlan): Promise<BillingStatus> => {
-    await getOrCreateStatus(userId);
-    const now = new Date();
-    const [updatedStatus] = await database
-      .update(userBilling)
-      .set(
-        plan === 'premium'
-          ? {
-              isPremium: true,
-              updatedAt: now,
-            }
-          : {
-              extraCredits: sql`${userBilling.extraCredits} + ${EXTRA_AI_CREDITS_PACK}`,
-              updatedAt: now,
-            },
-      )
-      .where(eq(userBilling.userId, userId))
-      .returning();
-
-    return normalizeBillingStatus(updatedStatus ?? { userId, updatedAt: now });
-  };
-
   return {
     getOrCreateStatus,
     checkAndIncrementAiUsage,
-    applyCheckout,
   };
 }

@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom';
+import { Link } from '@tanstack/react-router';
 import { ArrowRight, BookOpenText, Boxes, CreditCard, Sparkles, UsersRound } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { LanguageToggle } from '@/components/LanguageToggle';
@@ -22,9 +22,10 @@ const featureItems = [
 ] as const;
 
 export function LandingPage({ authEnabled, isSignedIn, language, t, onLanguageChange }: LandingPageProps) {
-  const primaryHref = authEnabled && !isSignedIn ? '/sign-up' : '/app';
+  const primaryTo = authEnabled && !isSignedIn ? '/sign-up' : '/app';
   const primaryLabel = isSignedIn ? t.landingOpenApp : t.landingPrimaryCta;
-  const secondaryHref = authEnabled && !isSignedIn ? '/sign-in' : '/app?section=boards';
+  const secondaryTo = authEnabled && !isSignedIn ? '/sign-in' : '/app';
+  const secondarySearch = authEnabled && !isSignedIn ? undefined : { section: 'boards' as const };
   const secondaryLabel = authEnabled && !isSignedIn ? t.signIn : t.landingSecondaryCta;
 
   return (
@@ -64,13 +65,13 @@ export function LandingPage({ authEnabled, isSignedIn, language, t, onLanguageCh
             </p>
             <div className="mt-8 flex flex-wrap items-center gap-3">
               <Button asChild size="lg" className="h-11 px-4 text-sm font-black">
-                <Link to={primaryHref}>
+                <Link to={primaryTo}>
                   {primaryLabel}
                   <ArrowRight size={16} />
                 </Link>
               </Button>
               <Button asChild variant="outline" size="lg" className="h-11 px-4 text-sm font-black">
-                <Link to={secondaryHref}>{secondaryLabel}</Link>
+                <Link to={secondaryTo} search={secondarySearch}>{secondaryLabel}</Link>
               </Button>
             </div>
           </div>

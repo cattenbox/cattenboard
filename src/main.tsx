@@ -1,24 +1,74 @@
 import { StrictMode, useEffect, useState } from 'react';
-import { ClerkProvider } from '@clerk/clerk-react';
+import { ClerkProvider, useAuth } from '@clerk/clerk-react';
 import { enUS, zhCN } from '@clerk/localizations';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { RouterProvider } from '@tanstack/react-router';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter } from 'react-router-dom';
-import { App } from './App';
+import { router } from './routeTree';
 import { applyThemeColor, getInitialThemeColor } from './components/ThemeToggle';
 import { getInitialLanguage } from './i18n';
+import { messages } from './i18n';
 import './tailwind.css';
 import type { Language } from './types';
 
 const clerkPublishableKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY as string | undefined;
+const authEnabled = Boolean(clerkPublishableKey);
+
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 1000 * 30, // 30 seconds
-      gcTime: 1000 * 60 * 5, // 5 minutes
+      staleTime: 1000 * 30,
+      gcTime: 1000 * 60 * 5,
     },
   },
 });
+
+function AuthenticatedRouter({ language, onLanguageChange }: {
+  language: Language;
+  onLanguageChange: (lang: Language) => void;
+}) {
+  const { isSignedIn } = useAuth();
+  const configuredApiEndpoint = import.meta.env.VITE_API_ENDPOINT as string | undefined;
+  const apiEndpoint = configuredApiEndpoint?.trim() || window.location.origin;
+  const t = messages[language];
+
+  return (
+    <RouterProvider
+      router={router}
+      context={{
+        authEnabled,
+        apiEndpoint,
+        language,
+        t,
+        isSignedIn,
+        onLanguageChange,
+      }}
+    />
+  );
+}
+
+function UnauthenticatedRouter({ language, onLanguageChange }: {
+  language: Language;
+  onLanguageChange: (lang: Language) => void;
+}) {
+  const configuredApiEndpoint = import.meta.env.VITE_API_ENDPOINT as string | undefined;
+  const apiEndpoint = configuredApiEndpoint?.trim() || window.location.origin;
+  const t = messages[language];
+
+  return (
+    <RouterProvider
+      router={router}
+      context={{
+        authEnabled: false,
+        apiEndpoint,
+        language,
+        t,
+        isSignedIn: undefined,
+        onLanguageChange,
+      }}
+    />
+  );
+}
 
 function Root() {
   const [language, setLanguage] = useState<Language>(() => getInitialLanguage());
@@ -33,13 +83,9 @@ function Root() {
     localStorage.setItem('whiteboard-language', language);
   }, [language]);
 
-  const app = (
-    <BrowserRouter>
-      <App authEnabled={Boolean(clerkPublishableKey)} language={language} onLanguageChange={setLanguage} />
-    </BrowserRouter>
-  );
-
-  if (!clerkPublishableKey) return app;
+  if (!clerkPublishableKey) {
+    return <UnauthenticatedRouter language={language} onLanguageChange={setLanguage} />;
+  }
 
   return (
     <ClerkProvider
@@ -50,7 +96,7 @@ function Root() {
       signInFallbackRedirectUrl="/app"
       signUpFallbackRedirectUrl="/app"
     >
-      {app}
+      <AuthenticatedRouter language={language} onLanguageChange={setLanguage} />
     </ClerkProvider>
   );
 }

@@ -219,14 +219,6 @@ export type AgentDocument = AgentSummary & {
   prompt: string;
 };
 
-export type BillingStatus = {
-  userId: string;
-  isPremium: boolean;
-  aiCount: number;
-  aiLimit: number;
-  extraCredits: number;
-  updatedAt: string;
-};
 
 export type WorkspaceSearchResultKind = 'board' | 'article' | 'image' | 'agent';
 

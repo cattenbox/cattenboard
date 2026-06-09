@@ -8,7 +8,7 @@ import {
 } from '@clerk/clerk-react';
 import { Bot, CreditCard, FileText, Images, PanelsTopLeft, Sparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearch } from '@tanstack/react-router';
 import {
   Sidebar,
   SidebarContent,
@@ -79,8 +79,9 @@ export function BoardHome({
   onUsageLimitExceeded,
 }: BoardHomeProps) {
   const { user } = useUser();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const sectionParam = searchParams.get('section');
+  const navigate = useNavigate();
+  const search = useSearch({ strict: false }) as { section?: string };
+  const sectionParam = search.section ?? null;
   const [boardViewMode, setBoardViewMode] = useState<HomeViewMode>('cards');
   const [articleViewMode, setArticleViewMode] = useState<HomeViewMode>('cards');
   const [agentViewMode, setAgentViewMode] = useState<HomeViewMode>('cards');
@@ -95,7 +96,7 @@ export function BoardHome({
     : t.homeGreeting;
   const selectSection = (section: HomeSection) => {
     setActiveSection(section);
-    setSearchParams(section === 'generate' ? {} : { section }, { replace: true });
+    void navigate({ to: '/app', search: section === 'generate' ? {} : { section }, replace: true });
   };
 
   useEffect(() => {

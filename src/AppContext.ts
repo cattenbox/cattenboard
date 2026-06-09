@@ -1,0 +1,65 @@
+import { createContext, useContext } from 'react';
+import type { AgentSummary, BoardShape, BoardSnapshot, BoardStyle, Language, Point, Tool } from './types';
+import type { Messages } from './i18n';
+import type { ToastKind } from '@/lib/notifications';
+
+export type AppContextValue = {
+  // Auth & config
+  authEnabled: boolean;
+  apiEndpoint?: string;
+  language: Language;
+  t: Messages;
+
+  // Board state
+  activeTool: Tool;
+  boardName: string;
+  boardSaving: boolean;
+  canRedo: boolean;
+  canUndo: boolean;
+  position: Point;
+  saveStatus: string;
+  scale: number;
+  selectedShape?: BoardShape;
+  shapes: BoardShape[];
+  snapshot: BoardSnapshot;
+  style: BoardStyle;
+
+  // Board actions
+  onBoardIdChange: (boardId: string) => void;
+  onBoardNameChange: (name: string) => void;
+  onBoardSave: () => void | Promise<void>;
+  onExport: () => void;
+  onArticleInsert: () => void;
+  onArticleOpen: (articleId: string) => void;
+  onImageInsert: () => void;
+  onImport: () => void;
+  onAIGenerateBoard: () => void;
+  onOpenAssets: () => void;
+  onOpenBilling: () => void;
+  onOpenArticles: () => void;
+  onLanguageChange: (language: Language) => void;
+  onNewBoard: (scope?: { workspaceId: string; projectId: string }) => string;
+  onRedo: () => void;
+  onSelect: (id?: string) => void;
+  onShapesChange: (shapes: BoardShape[]) => void;
+  onStyleChange: (style: BoardStyle) => void;
+  onTextChange: (text: string) => void;
+  onToolChange: (tool: Tool) => void;
+  onUndo: () => void;
+  onViewportChange: (viewport: { scale?: number; position?: Point }) => void;
+  resetView: () => void;
+  clearBoard: () => void;
+
+  // Navigation helpers
+  onOpenBoard: (boardId: string, snapshot: BoardSnapshot) => void;
+  onUsageLimitExceeded: () => void;
+  notify: (message: string, kind?: ToastKind) => void;
+};
+
+export const AppContext = createContext<AppContextValue | null>(null);
+
+export function useAppContext(): AppContextValue {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('useAppContext must be used within AppContext.Provider');
+  return ctx;
+}

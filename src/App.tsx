@@ -1,40 +1,16 @@
 import { useAuth } from '@clerk/clerk-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
-import {
-  Navigate,
-  Route,
-  Routes,
-  useNavigate,
-  useParams,
-  useSearchParams,
-} from 'react-router-dom';
-import { AgentLibrary } from '@/features/agents/components/AgentLibrary';
+import { Outlet, useNavigate, useRouteContext } from '@tanstack/react-router';
 import { AgentSelect } from '@/features/agents/components/AgentSelect';
 import { ArticleInsertModal } from './components/ArticleInsertModal';
-import { ArticleLibrary } from '@/features/articles/components/ArticleLibrary';
-import { PublicArticleView } from '@/features/articles/components/PublicArticleView';
-import { AssetLibrary } from '@/features/assets/components/AssetLibrary';
-import { AuthPanel } from './components/AuthPanel';
 import { BillingModal } from './components/BillingModal';
-import { BoardHome } from '@/features/home/components/BoardHome';
-import { LandingPage } from './components/LandingPage';
-import { authRoutePageClassName } from '@/features/home/components/homeStyles';
-import { homeSectionPath } from '@/features/home/homeRoutes';
-import { CanvasBoard } from '@/features/board/components/CanvasBoard';
 import { updateShapeTextAndAutoHeight } from '@/features/board/textSizing';
-import {
-  ClerkSaveControls,
-  ClerkUserMenu,
-} from './components/ClerkSaveControls';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Toaster } from '@/components/ui/sonner';
 import { Textarea } from '@/components/ui/textarea';
 import { ImageInsertModal } from '@/features/assets/components/ImageInsertModal';
-import { Inspector } from './components/Inspector';
-import { Toolbar } from './components/Toolbar';
-import { Topbar } from './components/Topbar';
 import {
   ARTICLE_REFERENCE_MIN_HEIGHT,
   ARTICLE_REFERENCE_WIDTH,
@@ -46,14 +22,15 @@ import {
   buildGeneratedDiagramShapes,
   hasGeneratedDiagramContent,
 } from './diagramGeneration';
-import type { GeneratedDiagram } from './diagramGeneration';
 import { messages } from './i18n';
 import type { Messages } from './i18n';
-import { readAiErrorMessage } from '@/lib/apiErrors';
 import { showToast, type ToastKind } from '@/lib/notifications';
+import { AppContext } from './AppContext';
+import { useAgentsQuery } from '@/hooks/useAgentsQuery';
+import { useSaveBoardMutation } from '@/hooks/useSaveBoardMutation';
+import { useGenerateBoardMutation } from '@/hooks/useGenerateBoardMutation';
 import type {
   AgentLayout,
-  AgentSummary,
   ArticleSummary,
   BoardShape,
   BoardSnapshot,
@@ -78,334 +55,20 @@ const initialStyle: BoardStyle = {
   verticalAlign: 'top',
 };
 
-type AppProps = {
-  authEnabled: boolean;
-  language: Language;
-  onLanguageChange: (language: Language) => void;
-};
-
-type GeneratedBoardResponse = {
-  board?: {
-    name?: string;
-    agent?: string;
-    agentId?: string;
-    agentLayout?: AgentLayout;
-    diagram?: GeneratedDiagram;
-    articles?: Array<Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>>;
-  };
-};
-
 const AUTOSAVE_DELAY_MS = 1400;
 
-type AuthRouteProps = {
-  mode: 'sign-in' | 'sign-up';
-  t: Messages;
-};
-
-function AuthRoute({ mode, t }: AuthRouteProps) {
-  return (
-    <main className={authRoutePageClassName}>
-      <AuthPanel mode={mode} routed t={t} />
-    </main>
-  );
-}
-
-type HomeRouteProps = {
-  authEnabled: boolean;
-  apiEndpoint?: string;
-  language: Language;
-  t: Messages;
-  onLanguageChange: (language: Language) => void;
-  onNewBoard: (scope?: { workspaceId: string; projectId: string }) => string;
-  onImport: () => void;
-  onOpenAssets: () => void;
-  onOpenBilling: () => void;
-  onOpenAgent: (
-    agentId: string,
-    scope: { workspaceId: string; projectId: string },
-  ) => void;
-  onOpenArticle: (articleId: string) => void;
-  onOpenBoard: (boardId: string, snapshot: BoardSnapshot) => void;
-  onUsageLimitExceeded: () => void;
-};
-
-type EditorRouteProps = {
-  activeTool: Tool;
-  authEnabled: boolean;
-  boardName: string;
-  boardSaving: boolean;
-  canRedo: boolean;
-  canUndo: boolean;
-  apiEndpoint?: string;
-  language: Language;
-  position: Point;
-  saveStatus: string;
-  scale: number;
-  selectedShape?: BoardShape;
-  shapes: BoardShape[];
-  snapshot: BoardSnapshot;
-  style: BoardStyle;
-  t: Messages;
-  onBoardIdChange: (boardId: string) => void;
-  onBoardNameChange: (name: string) => void;
-  onBoardSave: () => void | Promise<void>;
-  onExport: () => void;
-  onArticleInsert: () => void;
-  onArticleOpen: (articleId: string) => void;
-  onImageInsert: () => void;
-  onImport: () => void;
-  onAIGenerateBoard: () => void;
-  onOpenAssets: () => void;
-  onOpenBilling: () => void;
-  onOpenArticles: () => void;
-  onLanguageChange: (language: Language) => void;
-  onNewBoard: () => string;
-  onRedo: () => void;
-  onSelect: (id?: string) => void;
-  onShapesChange: (shapes: BoardShape[]) => void;
-  onStyleChange: (style: BoardStyle) => void;
-  onTextChange: (text: string) => void;
-  onToolChange: (tool: Tool) => void;
-  onUndo: () => void;
-  onViewportChange: (viewport: { scale?: number; position?: Point }) => void;
-  resetView: () => void;
-  clearBoard: () => void;
-};
-
-function HomeRoute({ onNewBoard, onOpenBoard, ...props }: HomeRouteProps) {
-  const navigate = useNavigate();
-
-  return (
-    <BoardHome
-      {...props}
-      onNewBoard={(scope) =>
-        navigate(`/boards/${encodeURIComponent(onNewBoard(scope))}`)
-      }
-      onOpenBoard={(boardId, snapshot) => {
-        onOpenBoard(boardId, snapshot);
-        navigate(`/boards/${encodeURIComponent(boardId)}`);
-      }}
-    />
-  );
-}
-
-function EditorRoute({
-  activeTool,
-  authEnabled,
-  boardName,
-  boardSaving,
-  canRedo,
-  canUndo,
-  apiEndpoint,
-  language,
-  position,
-  saveStatus,
-  scale,
-  selectedShape,
-  shapes,
-  snapshot,
-  style,
-  t,
-  onBoardIdChange,
-  onBoardNameChange,
-  onBoardSave,
-  onExport,
-  onArticleInsert,
-  onArticleOpen,
-  onAIGenerateBoard,
-  onImageInsert,
-  onImport,
-  onOpenAssets,
-  onOpenBilling,
-  onOpenArticles,
-  onLanguageChange,
-  onNewBoard,
-  onRedo,
-  onSelect,
-  onShapesChange,
-  onStyleChange,
-  onTextChange,
-  onToolChange,
-  onUndo,
-  onViewportChange,
-  resetView,
-  clearBoard,
-}: EditorRouteProps) {
-  const navigate = useNavigate();
-  const params = useParams();
-  const routeBoardId = params.boardId;
-
-  if (!routeBoardId) {
-    return <Navigate to="/" replace />;
-  }
-
-  useEffect(() => {
-    if (snapshot.boardId !== routeBoardId) {
-      onBoardIdChange(routeBoardId);
-    }
-  }, [onBoardIdChange, routeBoardId, snapshot.boardId]);
-
-  return (
-    <>
-      <Topbar
-        zoom={scale}
-        language={language}
-        boardName={boardName}
-        t={t}
-        onZoomIn={() => onViewportChange({ scale: Math.min(3, scale * 1.15) })}
-        onZoomOut={() =>
-          onViewportChange({ scale: Math.max(0.2, scale / 1.15) })
-        }
-        onResetView={resetView}
-        onUndo={onUndo}
-        onRedo={onRedo}
-        onNewBoard={() =>
-          navigate(`/boards/${encodeURIComponent(onNewBoard())}`)
-        }
-        onOpenHome={() => navigate(homeSectionPath('boards'))}
-        onBoardNameChange={onBoardNameChange}
-        onLanguageChange={onLanguageChange}
-        onExport={onExport}
-        onImport={onImport}
-        onAIGenerateBoard={onAIGenerateBoard}
-        onOpenBilling={onOpenBilling}
-        onOpenAssets={onOpenAssets}
-        onOpenArticles={onOpenArticles}
-        canUndo={canUndo}
-        canRedo={canRedo}
-        saveStatus={
-          authEnabled && apiEndpoint
-            ? saveStatus
-            : saveStatus || t.authSetupRequired
-        }
-        authControls={
-          authEnabled ? (
-            <ClerkSaveControls t={t} busy={boardSaving} onSave={onBoardSave} />
-          ) : null
-        }
-        userControls={authEnabled ? <ClerkUserMenu /> : null}
-      />
-      <Toolbar
-        activeTool={activeTool}
-        t={t}
-        onToolChange={onToolChange}
-        onImageInsert={onImageInsert}
-        onArticleInsert={onArticleInsert}
-      />
-      <CanvasBoard
-        activeTool={activeTool}
-        shapes={shapes}
-        selectedId={selectedShape?.id}
-        style={style}
-        t={t}
-        onShapesChange={onShapesChange}
-        onSelect={onSelect}
-        scale={scale}
-        position={position}
-        onViewportChange={onViewportChange}
-        onArticleOpen={onArticleOpen}
-        onToolChange={onToolChange}
-      />
-      <Inspector
-        selectedShape={selectedShape}
-        style={style}
-        t={t}
-        shapeCount={shapes.length}
-        onStyleChange={onStyleChange}
-        onTextChange={onTextChange}
-        onClear={clearBoard}
-      />
-      <div className="fixed bottom-4 left-5 z-40 flex items-center gap-3 rounded-lg border border-[color:var(--line)] bg-white/95 px-4 py-2 text-sm font-semibold text-slate-500 shadow-sm backdrop-blur-md">
-        <span className="text-cyan-700">{t.tools[activeTool]}</span>
-        <span>{Math.round(scale * 100)}%</span>
-        <span>
-          {shapes.length}
-          {language === 'zh' ? t.objects : ` ${t.objects}`}
-        </span>
-      </div>
-    </>
-  );
-}
-
-type ArticleRouteProps = {
-  authEnabled: boolean;
-  apiEndpoint?: string;
-  language: Language;
-  t: Messages;
-  onNotify: (message: string, kind?: ToastKind) => void;
-  onLanguageChange: (language: Language) => void;
-  onUsageLimitExceeded: () => void;
-};
-
-function ArticleRoute(props: ArticleRouteProps) {
-  const navigate = useNavigate();
-  const params = useParams();
-
-  return (
-    <ArticleLibrary
-      {...props}
-      articleId={params.articleId}
-      onBack={() => navigate(homeSectionPath('articles'))}
-      onOpenArticle={(articleId) =>
-        navigate(`/articles/${encodeURIComponent(articleId)}`)
-      }
-      onOpenBoard={(nextBoardId) =>
-        navigate(`/boards/${encodeURIComponent(nextBoardId)}`)
-      }
-    />
-  );
-}
-
-function PublicArticleRoute({
-  apiEndpoint,
-  t,
-}: Pick<ArticleRouteProps, 'apiEndpoint' | 't'>) {
-  const params = useParams();
-
-  return (
-    <PublicArticleView
-      apiEndpoint={apiEndpoint}
-      shareId={params.shareId}
-      t={t}
-    />
-  );
-}
-
-type AgentRouteProps = {
-  authEnabled: boolean;
-  apiEndpoint?: string;
-  language: Language;
-  t: Messages;
-  onNotify: (message: string, kind?: ToastKind) => void;
-  onLanguageChange: (language: Language) => void;
-  onUsageLimitExceeded: () => void;
-};
-
-function AgentRoute(props: AgentRouteProps) {
-  const navigate = useNavigate();
-  const params = useParams();
-  const [searchParams] = useSearchParams();
-
-  return (
-    <AgentLibrary
-      {...props}
-      agentId={params.agentId}
-      initialWorkspaceId={searchParams.get('workspaceId') || 'default'}
-      initialProjectId={searchParams.get('projectId') || 'default'}
-      onBack={() => navigate(homeSectionPath('agents'))}
-    />
-  );
-}
-
-export function App({ authEnabled, language, onLanguageChange }: AppProps) {
+export function App() {
+  const ctx = useRouteContext({ strict: false }) as {
+    authEnabled: boolean;
+    apiEndpoint: string;
+    language: Language;
+    t: Messages;
+    onLanguageChange: (language: Language) => void;
+  };
+  const { authEnabled, apiEndpoint, language, t, onLanguageChange } = ctx;
   const navigate = useNavigate();
   const { getToken, isSignedIn, orgId } = useAuth();
   const importInputRef = useRef<HTMLInputElement>(null);
-  const configuredApiEndpoint = import.meta.env.VITE_API_ENDPOINT as
-    | string
-    | undefined;
-  const apiEndpoint = configuredApiEndpoint?.trim() || window.location.origin;
-  const t = messages[language];
   const initialShapes = useMemo(() => createSeedShapes(t), []);
   const [boardId, setBoardId] = useState(() => createBoardId());
   const [workspaceId, setWorkspaceId] = useState('default');
@@ -418,7 +81,6 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   const [selectedId, setSelectedId] = useState<string>();
   const [style, setStyle] = useState<BoardStyle>(initialStyle);
   const [saveStatus, setSaveStatus] = useState('');
-  const [boardSaving, setBoardSaving] = useState(false);
   const [boardChangeVersion, setBoardChangeVersion] = useState(0);
   const [imageInsertOpen, setImageInsertOpen] = useState(false);
   const [articleInsertOpen, setArticleInsertOpen] = useState(false);
@@ -426,8 +88,6 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   const [aiBoardOpen, setAiBoardOpen] = useState(false);
   const [aiBoardPrompt, setAiBoardPrompt] = useState('');
   const [aiBoardAgentId, setAiBoardAgentId] = useState('');
-  const [aiBoardAgents, setAiBoardAgents] = useState<AgentSummary[]>([]);
-  const [aiBoardGenerating, setAiBoardGenerating] = useState(false);
   const [scale, setScale] = useState(1);
   const [position, setPosition] = useState<Point>({
     x: window.innerWidth / 2 - 60,
@@ -455,6 +115,30 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   const handleUsageLimitExceeded = useCallback(() => {
     setBillingModalOpen(true);
   }, []);
+
+  // TanStack Query hooks
+  const agentsQuery = useAgentsQuery({
+    apiEndpoint,
+    workspaceId,
+    projectId,
+    getToken: getActiveWorkspaceToken,
+    enabled: aiBoardOpen && !!isSignedIn,
+  });
+  const aiBoardAgents = agentsQuery.data ?? [];
+
+  const saveBoardMutation = useSaveBoardMutation({
+    apiEndpoint,
+    getToken: getActiveWorkspaceToken,
+  });
+  const boardSaving = saveBoardMutation.isPending;
+
+  const generateBoardMutation = useGenerateBoardMutation({
+    apiEndpoint,
+    getToken: getActiveWorkspaceToken,
+    t,
+    onUsageLimitExceeded: handleUsageLimitExceeded,
+  });
+  const aiBoardGenerating = generateBoardMutation.isPending;
 
   const markBoardDirty = useCallback(() => {
     boardChangeVersionRef.current += 1;
@@ -504,46 +188,6 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     ],
   );
 
-  useEffect(() => {
-    if (!aiBoardOpen || !apiEndpoint || !isSignedIn) return undefined;
-
-    const controller = new AbortController();
-    const loadAgents = async () => {
-      try {
-        const token = await getActiveWorkspaceToken();
-        const query = `workspaceId=${encodeURIComponent(workspaceId)}&projectId=${encodeURIComponent(projectId)}`;
-        const response = await fetch(
-          `${apiEndpoint.replace(/\/$/, '')}/agents?${query}`,
-          {
-            headers: {
-              Authorization: `Bearer ${token}`,
-            },
-            signal: controller.signal,
-          },
-        );
-        if (!response.ok) throw new Error('Failed to load agents');
-        const data = (await response.json()) as { agents?: AgentSummary[] };
-        setAiBoardAgents(data.agents ?? []);
-      } catch (error) {
-        if (error instanceof DOMException && error.name === 'AbortError')
-          return;
-        setAiBoardAgents([]);
-        notify(t.agentsLoadFailed, 'error');
-      }
-    };
-
-    void loadAgents();
-    return () => controller.abort();
-  }, [
-    aiBoardOpen,
-    apiEndpoint,
-    getActiveWorkspaceToken,
-    isSignedIn,
-    notify,
-    projectId,
-    t.agentsLoadFailed,
-    workspaceId,
-  ]);
 
   useEffect(() => {
     if (!availableAiBoardAgents.length) {
@@ -557,7 +201,7 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
   }, [aiBoardAgentId, availableAiBoardAgents]);
 
   const saveBoard = useCallback(
-    async (mode: 'manual' | 'auto' = 'manual') => {
+    (mode: 'manual' | 'auto' = 'manual') => {
       if (!authEnabled || !apiEndpoint || !isSignedIn) {
         setSaveStatus(authEnabled ? t.authSetupRequired : t.noDatabase);
         if (mode === 'manual')
@@ -566,47 +210,31 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
       }
 
       const saveVersion = boardChangeVersionRef.current;
-      setBoardSaving(true);
       setSaveStatus(mode === 'auto' ? t.autosaving : t.saving);
 
-      try {
-        const token = await getActiveWorkspaceToken();
-        const response = await fetch(
-          `${apiEndpoint.replace(/\/$/, '')}/boards/${encodeURIComponent(snapshot.boardId)}`,
-          {
-            method: 'PUT',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({
-              snapshot,
-              workspaceId: snapshot.workspaceId,
-              projectId: snapshot.projectId,
-            }),
+      saveBoardMutation.mutate(
+        { snapshot, mode },
+        {
+          onSuccess: () => {
+            lastSavedBoardVersionRef.current = saveVersion;
+            if (boardChangeVersionRef.current === saveVersion) {
+              setSaveStatus(mode === 'auto' ? t.autosaved : t.saved);
+            }
+            if (mode === 'manual') notify(t.saved, 'success');
           },
-        );
-
-        if (!response.ok) throw new Error('Save failed');
-
-        lastSavedBoardVersionRef.current = saveVersion;
-        if (boardChangeVersionRef.current === saveVersion) {
-          setSaveStatus(mode === 'auto' ? t.autosaved : t.saved);
-        }
-        if (mode === 'manual') notify(t.saved, 'success');
-      } catch {
-        setSaveStatus(t.saveFailed);
-        notify(t.saveFailed, 'error');
-      } finally {
-        setBoardSaving(false);
-      }
+          onError: () => {
+            setSaveStatus(t.saveFailed);
+            notify(t.saveFailed, 'error');
+          },
+        },
+      );
     },
     [
       apiEndpoint,
       authEnabled,
-      getActiveWorkspaceToken,
       isSignedIn,
       notify,
+      saveBoardMutation,
       snapshot,
       t.authSetupRequired,
       t.autosaved,
@@ -983,11 +611,10 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     ];
   };
 
-  const generateBoardWithAI = async () => {
-    const endpoint = apiEndpoint?.replace(/\/$/, '');
+  const generateBoardWithAI = () => {
     const prompt = aiBoardPrompt.trim();
 
-    if (!endpoint) {
+    if (!apiEndpoint) {
       notify(t.noDatabase, 'error');
       return;
     }
@@ -996,79 +623,62 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
       return;
     }
 
-
-    setAiBoardGenerating(true);
     notify(t.generatingBoard, 'loading');
-    try {
-      const token = await getActiveWorkspaceToken();
-      const response = await fetch(`${endpoint}/boards/generate-content`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+    generateBoardMutation.mutate(
+      { prompt, language, agentId: aiBoardAgentId, workspaceId, projectId },
+      {
+        onSuccess: (data) => {
+          const generatedDiagram = data.board?.diagram;
+          const generatedArticles = data.board?.articles ?? [];
+          if (
+            !hasGeneratedDiagramContent(generatedDiagram) &&
+            !generatedArticles.length
+          ) {
+            notify(t.boardGenerateFailed, 'error');
+            return;
+          }
+
+          const generatedName = data.board?.name?.trim() || t.appTitle;
+          const generatedLayout =
+            data.board?.agentLayout ||
+            getAgentLayout(
+              data.board?.agentId || data.board?.agent || aiBoardAgentId,
+            );
+          const nextBoardId = createBoardId();
+          const nextShapes = hasGeneratedDiagramContent(generatedDiagram)
+            ? buildGeneratedDiagramShapes(
+                generatedDiagram,
+                generatedName,
+                generatedLayout,
+              )
+            : buildGeneratedBoardShapes(
+                generatedArticles,
+                generatedName,
+                generatedLayout,
+              );
+          setBoardId(nextBoardId);
+          setWorkspaceId(workspaceId);
+          setProjectId(projectId);
+          setBoardName(generatedName);
+          setShapes(nextShapes);
+          setHistory([nextShapes]);
+          setHistoryIndex(0);
+          setSelectedId(undefined);
+          setActiveTool('select');
+          setScale(1);
+          setPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 + 20 });
+          setSaveStatus('');
+          markBoardDirty();
+          setAiBoardPrompt('');
+          setAiBoardOpen(false);
+          notify(t.boardGenerated, 'success');
+          void navigate({ to: '/boards/$boardId', params: { boardId: nextBoardId } });
         },
-        body: JSON.stringify({
-          prompt,
-          language,
-          agentId: aiBoardAgentId,
-          workspaceId,
-          projectId,
-        }),
-      });
-      if (!response.ok) {
-        const errMsg = await readAiErrorMessage(response, 'Failed to generate board', t, handleUsageLimitExceeded);
-        throw new Error(errMsg);
-      }
-
-      const data = (await response.json()) as GeneratedBoardResponse;
-      const generatedDiagram = data.board?.diagram;
-      const generatedArticles = data.board?.articles ?? [];
-      if (
-        !hasGeneratedDiagramContent(generatedDiagram) &&
-        !generatedArticles.length
-      )
-        throw new Error('Missing generated board');
-
-      const generatedName = data.board?.name?.trim() || t.appTitle;
-      const generatedLayout =
-        data.board?.agentLayout ||
-        getAgentLayout(
-          data.board?.agentId || data.board?.agent || aiBoardAgentId,
-        );
-      const nextBoardId = createBoardId();
-      const nextShapes = hasGeneratedDiagramContent(generatedDiagram)
-        ? buildGeneratedDiagramShapes(
-            generatedDiagram,
-            generatedName,
-            generatedLayout,
-          )
-        : buildGeneratedBoardShapes(
-            generatedArticles,
-            generatedName,
-            generatedLayout,
-          );
-      setBoardId(nextBoardId);
-      setWorkspaceId(workspaceId);
-      setProjectId(projectId);
-      setBoardName(generatedName);
-      setShapes(nextShapes);
-      setHistory([nextShapes]);
-      setHistoryIndex(0);
-      setSelectedId(undefined);
-      setActiveTool('select');
-      setScale(1);
-      setPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 + 20 });
-      setSaveStatus('');
-      markBoardDirty();
-      setAiBoardPrompt('');
-      setAiBoardOpen(false);
-      notify(t.boardGenerated, 'success');
-      navigate(`/boards/${encodeURIComponent(nextBoardId)}`);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : t.boardGenerateFailed, 'error');
-    } finally {
-      setAiBoardGenerating(false);
-    }
+        onError: (err) => {
+          notify(err instanceof Error ? err.message : t.boardGenerateFailed, 'error');
+        },
+      },
+    );
   };
 
   const handleStyleChange = (nextStyle: BoardStyle) => {
@@ -1211,163 +821,75 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
     );
   };
 
+  const appContextValue = useMemo(
+    () => ({
+      authEnabled,
+      apiEndpoint,
+      language,
+      t,
+      activeTool,
+      boardName,
+      boardSaving,
+      canRedo: historyIndex < history.length - 1,
+      canUndo: historyIndex > 0,
+      position,
+      saveStatus,
+      scale,
+      selectedShape,
+      shapes,
+      snapshot,
+      style,
+      onBoardIdChange: setBoardId,
+      onBoardNameChange: handleBoardNameChange,
+      onBoardSave: () => saveBoard('manual'),
+      onExport: exportBoard,
+      onArticleInsert: () => setArticleInsertOpen(true),
+      onArticleOpen: (articleId: string) =>
+        void navigate({ to: '/articles/$articleId', params: { articleId } }),
+      onImageInsert: () => setImageInsertOpen(true),
+      onImport: () => importInputRef.current?.click(),
+      onAIGenerateBoard: () => setAiBoardOpen(true),
+      onOpenAssets: () => void navigate({ to: '/assets' }),
+      onOpenBilling: () => setBillingModalOpen(true),
+      onOpenArticles: () => void navigate({ to: '/app', search: { section: 'articles' } }),
+      onLanguageChange: handleLanguageChange,
+      onNewBoard: createNewBoard,
+      onRedo: handleRedo,
+      onSelect: setSelectedId,
+      onShapesChange: commitShapes,
+      onStyleChange: handleStyleChange,
+      onTextChange: handleTextChange,
+      onToolChange: setActiveTool,
+      onUndo: handleUndo,
+      onViewportChange: updateViewport,
+      resetView,
+      clearBoard,
+      onOpenBoard: (nextBoardId: string, nextSnapshot: BoardSnapshot) =>
+        restoreSnapshot(nextSnapshot, nextBoardId),
+      onUsageLimitExceeded: handleUsageLimitExceeded,
+      notify,
+    }),
+    [
+      activeTool, apiEndpoint, authEnabled, boardName, boardSaving, clearBoard,
+      commitShapes, createNewBoard, exportBoard, handleBoardNameChange,
+      handleLanguageChange, handleRedo, handleStyleChange, handleTextChange,
+      handleUndo, handleUsageLimitExceeded, history.length, historyIndex,
+      language, navigate, notify, position, resetView, saveBoard, saveStatus,
+      scale, selectedShape, shapes, snapshot, style, t, updateViewport,
+    ],
+  );
+
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-transparent">
-      <Input
-        ref={importInputRef}
-        className="hidden"
-        type="file"
-        accept=".json,.whiteboard.json,application/json"
-        onChange={handleImportInputChange}
-      />
-      <Routes>
-        <Route path="/sign-in/*" element={<AuthRoute mode="sign-in" t={t} />} />
-        <Route path="/sign-up/*" element={<AuthRoute mode="sign-up" t={t} />} />
-        <Route
-          path="/"
-          element={
-            <LandingPage
-              authEnabled={authEnabled}
-              isSignedIn={isSignedIn}
-              language={language}
-              t={t}
-              onLanguageChange={handleLanguageChange}
-            />
-          }
+    <AppContext.Provider value={appContextValue}>
+      <div className="relative h-screen w-screen overflow-hidden bg-transparent">
+        <Input
+          ref={importInputRef}
+          className="hidden"
+          type="file"
+          accept=".json,.whiteboard.json,application/json"
+          onChange={handleImportInputChange}
         />
-        <Route
-          path="/app"
-          element={
-            <HomeRoute
-              authEnabled={authEnabled}
-              apiEndpoint={apiEndpoint}
-              language={language}
-              t={t}
-              onLanguageChange={handleLanguageChange}
-              onNewBoard={createNewBoard}
-              onImport={() => importInputRef.current?.click()}
-              onOpenAssets={() => navigate('/assets')}
-              onOpenBilling={() => setBillingModalOpen(true)}
-              onOpenAgent={(agentId, scope) =>
-                navigate(
-                  `/agents/${encodeURIComponent(agentId)}?workspaceId=${encodeURIComponent(scope.workspaceId)}&projectId=${encodeURIComponent(scope.projectId)}`,
-                )
-              }
-              onOpenArticle={(articleId) =>
-                navigate(`/articles/${encodeURIComponent(articleId)}`)
-              }
-              onOpenBoard={(nextBoardId, nextSnapshot) =>
-                restoreSnapshot(nextSnapshot, nextBoardId)
-              }
-              onUsageLimitExceeded={handleUsageLimitExceeded}
-            />
-          }
-        />
-        <Route
-          path="/public/articles/:shareId"
-          element={<PublicArticleRoute apiEndpoint={apiEndpoint} t={t} />}
-        />
-        <Route
-          path="/assets"
-          element={
-            <AssetLibrary
-              authEnabled={authEnabled}
-              apiEndpoint={apiEndpoint}
-              language={language}
-              t={t}
-              onBack={() => navigate('/app')}
-              onLanguageChange={handleLanguageChange}
-              onUsageLimitExceeded={handleUsageLimitExceeded}
-            />
-          }
-        />
-        <Route
-          path="/articles"
-          element={<Navigate to={homeSectionPath('articles')} replace />}
-        />
-        <Route
-          path="/articles/:articleId"
-          element={
-            <ArticleRoute
-              authEnabled={authEnabled}
-              apiEndpoint={apiEndpoint}
-              language={language}
-              onNotify={notify}
-              t={t}
-              onLanguageChange={handleLanguageChange}
-              onUsageLimitExceeded={handleUsageLimitExceeded}
-            />
-          }
-        />
-        <Route
-          path="/agents"
-          element={<Navigate to={homeSectionPath('agents')} replace />}
-        />
-        <Route
-          path="/agents/:agentId"
-          element={
-            <AgentRoute
-              authEnabled={authEnabled}
-              apiEndpoint={apiEndpoint}
-              language={language}
-              onNotify={notify}
-              t={t}
-              onLanguageChange={handleLanguageChange}
-              onUsageLimitExceeded={handleUsageLimitExceeded}
-            />
-          }
-        />
-        <Route
-          path="/boards/:boardId"
-          element={
-            <EditorRoute
-              activeTool={activeTool}
-              authEnabled={authEnabled}
-              boardName={boardName}
-              boardSaving={boardSaving}
-              canRedo={historyIndex < history.length - 1}
-              canUndo={historyIndex > 0}
-              apiEndpoint={apiEndpoint}
-              language={language}
-              position={position}
-              saveStatus={saveStatus}
-              scale={scale}
-              selectedShape={selectedShape}
-              shapes={shapes}
-              snapshot={snapshot}
-              style={style}
-              t={t}
-              onBoardIdChange={setBoardId}
-              onBoardNameChange={handleBoardNameChange}
-              onBoardSave={() => saveBoard('manual')}
-              onExport={exportBoard}
-              onArticleInsert={() => setArticleInsertOpen(true)}
-              onArticleOpen={(articleId) =>
-                navigate(`/articles/${encodeURIComponent(articleId)}`)
-              }
-              onImageInsert={() => setImageInsertOpen(true)}
-              onImport={() => importInputRef.current?.click()}
-              onAIGenerateBoard={() => setAiBoardOpen(true)}
-              onOpenBilling={() => setBillingModalOpen(true)}
-              onOpenAssets={() => navigate('/assets')}
-              onOpenArticles={() => navigate(homeSectionPath('articles'))}
-              onLanguageChange={handleLanguageChange}
-              onNewBoard={createNewBoard}
-              onRedo={handleRedo}
-              onSelect={setSelectedId}
-              onShapesChange={commitShapes}
-              onStyleChange={handleStyleChange}
-              onTextChange={handleTextChange}
-              onToolChange={setActiveTool}
-              onUndo={handleUndo}
-              onViewportChange={updateViewport}
-              resetView={resetView}
-              clearBoard={clearBoard}
-            />
-          }
-        />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+        <Outlet />
       {imageInsertOpen ? (
         <ImageInsertModal
           authEnabled={authEnabled}
@@ -1389,7 +911,6 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
         />
       ) : null}
       <BillingModal
-        apiEndpoint={apiEndpoint}
         open={billingModalOpen}
         t={t}
         onClose={() => setBillingModalOpen(false)}
@@ -1475,8 +996,9 @@ export function App({ authEnabled, language, onLanguageChange }: AppProps) {
           </section>
         </div>
       ) : null}
-      <Toaster richColors position="bottom-right" />
-    </div>
+        <Toaster richColors position="bottom-right" />
+      </div>
+    </AppContext.Provider>
   );
 }
 
