@@ -23,6 +23,8 @@ import { createOpenRouterTextStream } from './openRouterStream';
 import { buildPublicArticlePath, createPublicShareId } from './publicArticles';
 import { filterSearchCandidates, normalizeSearchQuery, type SearchCandidate } from './search';
 import { isSafeAiInput } from './aiSafety';
+import { renderPublicArticleHtml } from './seo';
+import { readFileSync } from 'node:fs';
 import { isStorageEnabled, storageKeyForAsset, publicUrl, uploadAsset, deleteAsset } from './storage';
 import { logger } from './logger';
 import { rateLimit } from './rateLimit';
@@ -2352,9 +2354,32 @@ app.post('/assets/generate-image', async (context) => {
   }
 });
 
+// Keep static serving
 app.use('/assets/*', serveStatic({ root: './dist' }));
 app.use('/favicon.ico', serveStatic({ root: './dist' }));
-app.get('*', serveStatic({ path: './dist/index.html' }));
+
+// Read index.html once for dynamic OG injection
+const indexHtml = readFileSync('./dist/index.html', 'utf-8');
+
+// Dynamic OG tags for public articles (for social media crawlers)
+app.get('/public/articles/:shareId', async (context) => {
+  try {
+    const shareId = context.req.param('shareId');
+    const article = await db.query.articles.findFirst({
+      where: eq(articles.publicShareId, decodeURIComponent(shareId)),
+      columns: { title: true, excerpt: true, publicShareId: true },
+    });
+    if (article) {
+      return context.html(renderPublicArticleHtml(indexHtml, article));
+    }
+  } catch {
+    // Fall through to default SPA
+  }
+  return context.html(indexHtml);
+});
+
+// SPA catch-all
+app.get('*', (context) => context.html(indexHtml));
 
 Bun.serve({
   fetch: app.fetch,
