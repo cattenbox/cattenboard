@@ -878,7 +878,7 @@ app.use(
   cors({
     origin: allowedOrigins,
     credentials: true,
-    allowHeaders: ['Content-Type', 'Authorization'],
+    allowHeaders: ['Content-Type', 'Authorization', 'baggage', 'sentry-trace'],
     allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   }),
 );
