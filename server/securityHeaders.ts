@@ -9,6 +9,6 @@ export const securityHeaders: MiddlewareHandler = async (c, next) => {
   c.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   c.header(
     'Content-Security-Policy',
-    "default-src 'self'; script-src 'self' https://clerk.com https://*.clerk.accounts.dev; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://clerk.com https://*.clerk.accounts.dev https://api.clerk.com; font-src 'self'; frame-ancestors 'none'",
+    "default-src 'self'; script-src 'self' https://clerk.com https://*.clerk.accounts.dev https://*.cattenbox.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://clerk.com https://*.clerk.accounts.dev https://api.clerk.com https://*.cattenbox.com https://*.ingest.us.sentry.io; font-src 'self'; frame-ancestors 'none'",
   );
 };
