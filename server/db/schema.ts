@@ -57,6 +57,7 @@ export const assets = pgTable(
     name: text('name').notNull(),
     mimeType: text('mime_type').notNull(),
     dataUrl: text('data_url').notNull(),
+    storageKey: text('storage_key'),
     prompt: text('prompt'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),

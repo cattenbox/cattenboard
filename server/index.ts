@@ -23,6 +23,7 @@ import { createOpenRouterTextStream } from './openRouterStream';
 import { buildPublicArticlePath, createPublicShareId } from './publicArticles';
 import { filterSearchCandidates, normalizeSearchQuery, type SearchCandidate } from './search';
 import { isSafeAiInput } from './aiSafety';
+import { isStorageEnabled, storageKeyForAsset, publicUrl, uploadAsset, deleteAsset } from './storage';
 import { logger } from './logger';
 import { rateLimit } from './rateLimit';
 import { securityHeaders } from './securityHeaders';
@@ -2045,6 +2046,7 @@ app.get('/assets', async (context) => {
         name: assets.name,
         mimeType: assets.mimeType,
         dataUrl: assets.dataUrl,
+        storageKey: assets.storageKey,
         prompt: assets.prompt,
         createdAt: assets.createdAt,
         updatedAt: assets.updatedAt,
@@ -2053,7 +2055,12 @@ app.get('/assets', async (context) => {
       .where(eq(assets.userId, userId))
       .orderBy(desc(assets.updatedAt));
 
-    return context.json({ assets: savedAssets });
+    return context.json({
+      assets: savedAssets.map((asset) => ({
+        ...asset,
+        url: asset.storageKey ? publicUrl(asset.storageKey) : asset.dataUrl,
+      })),
+    });
   } catch (error) {
     logger.error(error);
     Sentry.captureException(error);
@@ -2076,6 +2083,17 @@ app.post('/assets', async (context) => {
     const now = new Date();
     const assetId = normalizeAssetId(body.asset.assetId || `asset-${randomUUID()}`);
 
+    let storageKey: string | null = null;
+    let dataUrlToStore = body.asset.dataUrl;
+
+    if (isStorageEnabled()) {
+      storageKey = storageKeyForAsset(userId, assetId, body.asset.mimeType);
+      const base64Data = body.asset.dataUrl.replace(/^data:[^;]+;base64,/, '');
+      const buffer = Buffer.from(base64Data, 'base64');
+      await uploadAsset(storageKey, buffer, body.asset.mimeType);
+      dataUrlToStore = '';
+    }
+
     await db
       .insert(assets)
       .values({
@@ -2084,7 +2102,8 @@ app.post('/assets', async (context) => {
         kind: body.asset.kind,
         name: body.asset.name.trim(),
         mimeType: body.asset.mimeType,
-        dataUrl: body.asset.dataUrl,
+        dataUrl: dataUrlToStore,
+        storageKey,
         prompt: body.asset.prompt?.trim() || null,
         updatedAt: now,
       })
@@ -2094,7 +2113,8 @@ app.post('/assets', async (context) => {
           kind: body.asset.kind,
           name: body.asset.name.trim(),
           mimeType: body.asset.mimeType,
-          dataUrl: body.asset.dataUrl,
+          dataUrl: dataUrlToStore,
+          storageKey,
           prompt: body.asset.prompt?.trim() || null,
           updatedAt: now,
         },
@@ -2116,7 +2136,18 @@ app.delete('/assets/:assetId', async (context) => {
     }
 
     const assetId = normalizeAssetId(context.req.param('assetId'));
+
+    const [existing] = await db
+      .select({ storageKey: assets.storageKey })
+      .from(assets)
+      .where(and(eq(assets.userId, userId), eq(assets.assetId, assetId)))
+      .limit(1);
+
     await db.delete(assets).where(and(eq(assets.userId, userId), eq(assets.assetId, assetId)));
+
+    if (isStorageEnabled() && existing?.storageKey) {
+      await deleteAsset(existing.storageKey).catch((e) => logger.error(e));
+    }
 
     return context.json({ ok: true });
   } catch (error) {
@@ -2278,13 +2309,25 @@ app.post('/assets/generate-image', async (context) => {
     const name = prompt.slice(0, 60) || 'Generated image';
     const mimeType = dataUrl.slice(5, dataUrl.indexOf(';')) || 'image/png';
 
+    let storageKey: string | null = null;
+    let dataUrlToStore = dataUrl;
+
+    if (isStorageEnabled()) {
+      storageKey = storageKeyForAsset(userId, assetId, mimeType);
+      const base64Data = dataUrl.replace(/^data:[^;]+;base64,/, '');
+      const buffer = Buffer.from(base64Data, 'base64');
+      await uploadAsset(storageKey, buffer, mimeType);
+      dataUrlToStore = '';
+    }
+
     await db.insert(assets).values({
       userId,
       assetId,
       kind: 'image',
       name,
       mimeType,
-      dataUrl,
+      dataUrl: dataUrlToStore,
+      storageKey,
       prompt,
       updatedAt: now,
     });
@@ -2295,7 +2338,8 @@ app.post('/assets/generate-image', async (context) => {
         kind: 'image',
         name,
         mimeType,
-        dataUrl,
+        dataUrl: storageKey ? '' : dataUrl,
+        url: storageKey ? publicUrl(storageKey) : dataUrl,
         prompt,
         createdAt: now.toISOString(),
         updatedAt: now.toISOString(),
