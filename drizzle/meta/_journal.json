@@ -50,6 +50,13 @@
       "when": 1780574400000,
       "tag": "0006_user_billing",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1781103897970,
+      "tag": "0007_purple_valkyrie",
+      "breakpoints": true
     }
   ]
 }

@@ -1,4 +1,4 @@
-import { boolean, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
+import { boolean, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 
 export const workspaces = pgTable(
   'workspaces',
@@ -26,6 +26,7 @@ export const projects = pgTable(
   },
   (table) => ({
     pk: primaryKey({ columns: [table.userId, table.projectId] }),
+    workspaceIdx: index('projects_workspace_idx').on(table.userId, table.workspaceId),
   }),
 );
 
@@ -43,6 +44,7 @@ export const boards = pgTable(
   },
   (table) => ({
     pk: primaryKey({ columns: [table.userId, table.boardId] }),
+    projectIdx: index('boards_project_idx').on(table.userId, table.projectId),
   }),
 );
 
@@ -61,6 +63,7 @@ export const assets = pgTable(
   },
   (table) => ({
     pk: primaryKey({ columns: [table.userId, table.assetId] }),
+    userIdx: index('assets_user_idx').on(table.userId),
   }),
 );
 
@@ -84,6 +87,8 @@ export const articles = pgTable(
   (table) => ({
     pk: primaryKey({ columns: [table.userId, table.articleId] }),
     publicShareIdIdx: uniqueIndex('articles_public_share_id_unique').on(table.publicShareId),
+    projectIdx: index('articles_project_idx').on(table.userId, table.projectId),
+    publishedIdx: index('articles_published_idx').on(table.publishedAt),
   }),
 );
 
@@ -102,6 +107,7 @@ export const agents = pgTable(
   },
   (table) => ({
     pk: primaryKey({ columns: [table.userId, table.agentId] }),
+    projectIdx: index('agents_project_idx').on(table.userId, table.projectId),
   }),
 );
 
