@@ -13,6 +13,7 @@ import { createOpenRouterTextStream } from './openRouterStream';
 import { buildPublicArticlePath, createPublicShareId } from './publicArticles';
 import { filterSearchCandidates, normalizeSearchQuery, type SearchCandidate } from './search';
 import { isSafeAiInput } from './aiSafety';
+import { securityHeaders } from './securityHeaders';
 
 const app = new Hono();
 const port = Number(process.env.SERVER_PORT ?? 8787);
@@ -850,6 +851,8 @@ async function enforceAiUsageLimit(context: Context, userId: string) {
 
   return context.json({ error: 'usage_limit_exceeded' }, 403);
 }
+
+app.use('*', securityHeaders);
 
 const allowedOrigins = process.env.CORS_ORIGINS
   ? process.env.CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean)
