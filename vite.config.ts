@@ -18,8 +18,19 @@ export function manualChunks(id: string) {
   return 'vendor';
 }
 
+function analyticsPlugin() {
+  return {
+    name: 'analytics',
+    transformIndexHtml(html: string) {
+      const script = process.env.VITE_ANALYTICS_SCRIPT;
+      if (!script) return html;
+      return html.replace('</head>', `${script}\n</head>`);
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), analyticsPlugin()],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
