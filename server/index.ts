@@ -13,6 +13,7 @@ import { createOpenRouterTextStream } from './openRouterStream';
 import { buildPublicArticlePath, createPublicShareId } from './publicArticles';
 import { filterSearchCandidates, normalizeSearchQuery, type SearchCandidate } from './search';
 import { isSafeAiInput } from './aiSafety';
+import { logger } from './logger';
 import { rateLimit } from './rateLimit';
 import { securityHeaders } from './securityHeaders';
 
@@ -881,6 +882,18 @@ app.use('/agents/optimize-prompt', rateLimit({ windowMs: 60_000, max: 20 }));
 app.use('/articles/optimize-selection', rateLimit({ windowMs: 60_000, max: 20 }));
 app.use('/assets/optimize-prompt', rateLimit({ windowMs: 60_000, max: 20 }));
 
+app.use('*', async (c, next) => {
+  const start = Date.now();
+  await next();
+  const duration = Date.now() - start;
+  logger.info({
+    method: c.req.method,
+    path: c.req.path,
+    status: c.res.status,
+    duration,
+  }, `${c.req.method} ${c.req.path} ${c.res.status} ${duration}ms`);
+});
+
 app.get('/health', (context) => context.json({ ok: true }));
 
 app.get('/billing/status', async (context) => {
@@ -892,7 +905,7 @@ app.get('/billing/status', async (context) => {
     const status = await billingService.getOrCreateStatus(userAuth.userId, isPremium);
     return context.json({ status: serializeBillingStatus(status) });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to load billing status' }, 500);
   }
 });
@@ -915,7 +928,7 @@ app.get('/workspaces', async (context) => {
       ],
     });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to list workspaces' }, 500);
   }
 });
@@ -939,7 +952,7 @@ app.get('/projects', async (context) => {
       .orderBy(desc(projects.updatedAt));
     return context.json({ projects: savedProjects });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to list projects' }, 500);
   }
 });
@@ -959,7 +972,7 @@ app.post('/projects', async (context) => {
     await db.insert(projects).values({ userId, workspaceId, projectId, name, updatedAt: now });
     return context.json({ project: { userId, workspaceId, projectId, name, createdAt: now, updatedAt: now } });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to create project' }, 500);
   }
 });
@@ -1083,7 +1096,7 @@ app.get('/search', async (context) => {
 
     return context.json({ results: filterSearchCandidates(candidates, query, 12) });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to search workspace' }, 500);
   }
 });
@@ -1119,7 +1132,7 @@ app.get('/agents', async (context) => {
       })),
     });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to list agents' }, 500);
   }
 });
@@ -1179,7 +1192,7 @@ app.post('/agents/optimize-prompt', async (context) => {
 
     if (!response.ok) {
       const message = await response.text();
-      console.error(message);
+      logger.error(message);
       return context.json({ error: 'Agent prompt optimization failed' }, 502);
     }
 
@@ -1213,7 +1226,7 @@ app.post('/agents/optimize-prompt', async (context) => {
       },
     });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to optimize agent prompt' }, 500);
   }
 });
@@ -1234,7 +1247,7 @@ app.get('/agents/:agentId', async (context) => {
 
     return context.json({ agent: { ...agent, layout: 'generic', builtin: false } });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to load agent' }, 500);
   }
 });
@@ -1284,7 +1297,7 @@ app.put('/agents/:agentId', async (context) => {
 
     return context.json({ ok: true, agentId });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to save agent' }, 500);
   }
 });
@@ -1299,7 +1312,7 @@ app.delete('/agents/:agentId', async (context) => {
 
     return context.json({ ok: true });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to delete agent' }, 500);
   }
 });
@@ -1338,7 +1351,7 @@ app.get('/boards', async (context) => {
       })),
     });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to list boards' }, 500);
   }
 });
@@ -1363,7 +1376,7 @@ app.get('/boards/:boardId', async (context) => {
 
     return context.json({ snapshot: { ...(board.snapshot as object), workspaceId: board.workspaceId, projectId: board.projectId } });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to load board' }, 500);
   }
 });
@@ -1409,7 +1422,7 @@ app.put('/boards/:boardId', async (context) => {
 
     return context.json({ ok: true });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to save board' }, 500);
   }
 });
@@ -1426,7 +1439,7 @@ app.delete('/boards/:boardId', async (context) => {
 
     return context.json({ ok: true });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to delete board' }, 500);
   }
 });
@@ -1487,7 +1500,7 @@ app.post('/boards/generate-content', async (context) => {
 
     if (!response.ok) {
       const message = await response.text();
-      console.error(message);
+      logger.error(message);
       return context.json({ error: 'Board generation failed' }, 502);
     }
 
@@ -1516,7 +1529,7 @@ app.post('/boards/generate-content', async (context) => {
       },
     });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to generate board content' }, 500);
   }
 });
@@ -1564,7 +1577,7 @@ app.get('/articles', async (context) => {
       })),
     });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to list articles' }, 500);
   }
 });
@@ -1598,7 +1611,7 @@ app.get('/public-articles/:shareId', async (context) => {
 
     return context.json({ article });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to load public article' }, 500);
   }
 });
@@ -1623,7 +1636,7 @@ app.get('/articles/:articleId', async (context) => {
 
     return context.json({ article });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to load article' }, 500);
   }
 });
@@ -1677,7 +1690,7 @@ app.put('/articles/:articleId', async (context) => {
 
     return context.json({ ok: true, articleId });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to save article' }, 500);
   }
 });
@@ -1722,7 +1735,7 @@ app.post('/articles/:articleId/share', async (context) => {
       publicPath: buildPublicArticlePath(publicShareId),
     });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to share article' }, 500);
   }
 });
@@ -1739,7 +1752,7 @@ app.delete('/articles/:articleId', async (context) => {
 
     return context.json({ ok: true });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to delete article' }, 500);
   }
 });
@@ -1796,7 +1809,7 @@ app.post('/articles/optimize-selection', async (context) => {
 
     if (!response.ok) {
       const message = await response.text();
-      console.error(message);
+      logger.error(message);
       return context.json({ error: 'Text optimization failed' }, 502);
     }
 
@@ -1809,7 +1822,7 @@ app.post('/articles/optimize-selection', async (context) => {
 
     return context.json({ text: optimizedText });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to optimize selected text' }, 500);
   }
 });
@@ -1870,7 +1883,7 @@ app.post('/articles/generate-document', async (context) => {
 
     if (!response.ok) {
       const message = await response.text();
-      console.error(message);
+      logger.error(message);
       return context.json({ error: 'Article generation failed' }, 502);
     }
 
@@ -1905,7 +1918,7 @@ app.post('/articles/generate-document', async (context) => {
       },
     });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to generate article' }, 500);
   }
 });
@@ -1963,7 +1976,7 @@ app.post('/articles/generate-content', async (context) => {
 
     if (!response.ok) {
       const message = await response.text();
-      console.error(message);
+      logger.error(message);
       return context.json({ error: 'Content generation failed' }, 502);
     }
 
@@ -1979,7 +1992,7 @@ app.post('/articles/generate-content', async (context) => {
       },
     });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to generate article content' }, 500);
   }
 });
@@ -2008,7 +2021,7 @@ app.get('/assets', async (context) => {
 
     return context.json({ assets: savedAssets });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to list assets' }, 500);
   }
 });
@@ -2054,7 +2067,7 @@ app.post('/assets', async (context) => {
 
     return context.json({ ok: true, assetId });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to save asset' }, 500);
   }
 });
@@ -2071,7 +2084,7 @@ app.delete('/assets/:assetId', async (context) => {
 
     return context.json({ ok: true });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to delete asset' }, 500);
   }
 });
@@ -2128,7 +2141,7 @@ app.post('/assets/optimize-prompt', async (context) => {
 
     if (!response.ok) {
       const message = await response.text();
-      console.error(message);
+      logger.error(message);
       return context.json({ error: 'Prompt optimization failed' }, 502);
     }
 
@@ -2141,7 +2154,7 @@ app.post('/assets/optimize-prompt', async (context) => {
 
     return context.json({ prompt: optimizedPrompt });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to optimize prompt' }, 500);
   }
 });
@@ -2198,7 +2211,7 @@ app.post('/assets/generate-image', async (context) => {
 
     if (!response.ok) {
       const message = await response.text();
-      console.error(message);
+      logger.error(message);
       return context.json({ error: 'Image generation failed' }, 502);
     }
 
@@ -2251,7 +2264,7 @@ app.post('/assets/generate-image', async (context) => {
       },
     });
   } catch (error) {
-    console.error(error);
+    logger.error(error);
     return context.json({ error: 'Failed to generate image' }, 500);
   }
 });
@@ -2266,4 +2279,4 @@ Bun.serve({
   port,
 });
 
-console.log(`Whiteboard API listening on http://localhost:${port}`);
+logger.info(`Whiteboard API listening on http://localhost:${port}`);
