@@ -17,6 +17,7 @@ services:
       OPENROUTER_IMAGE_MODALITIES: ${OPENROUTER_IMAGE_MODALITIES:-image}
       OPENROUTER_SITE_URL: ${OPENROUTER_SITE_URL}
       OPENROUTER_APP_NAME: ${OPENROUTER_APP_NAME:-Infinite Whiteboard}
+      CORS_ORIGINS: ${CORS_ORIGINS}
     healthcheck:
       test: ["CMD", "bun", "-e", "fetch('http://localhost:8787/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
