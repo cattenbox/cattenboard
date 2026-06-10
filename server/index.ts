@@ -13,6 +13,7 @@ import { createOpenRouterTextStream } from './openRouterStream';
 import { buildPublicArticlePath, createPublicShareId } from './publicArticles';
 import { filterSearchCandidates, normalizeSearchQuery, type SearchCandidate } from './search';
 import { isSafeAiInput } from './aiSafety';
+import { rateLimit } from './rateLimit';
 import { securityHeaders } from './securityHeaders';
 
 const app = new Hono();
@@ -867,6 +868,18 @@ app.use(
     allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   }),
 );
+
+// General rate limit: 200 requests per minute
+app.use('*', rateLimit({ windowMs: 60_000, max: 200 }));
+
+// Stricter limit on AI generation endpoints: 20 per minute
+app.use('/boards/generate-content', rateLimit({ windowMs: 60_000, max: 20 }));
+app.use('/articles/generate-document', rateLimit({ windowMs: 60_000, max: 20 }));
+app.use('/articles/generate-content', rateLimit({ windowMs: 60_000, max: 20 }));
+app.use('/assets/generate-image', rateLimit({ windowMs: 60_000, max: 20 }));
+app.use('/agents/optimize-prompt', rateLimit({ windowMs: 60_000, max: 20 }));
+app.use('/articles/optimize-selection', rateLimit({ windowMs: 60_000, max: 20 }));
+app.use('/assets/optimize-prompt', rateLimit({ windowMs: 60_000, max: 20 }));
 
 app.get('/health', (context) => context.json({ ok: true }));
 
