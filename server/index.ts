@@ -1,4 +1,14 @@
 import 'dotenv/config';
+import * as Sentry from '@sentry/bun';
+
+if (process.env.SENTRY_DSN) {
+  Sentry.init({
+    dsn: process.env.SENTRY_DSN,
+    environment: process.env.NODE_ENV || 'development',
+    tracesSampleRate: 0.1,
+  });
+}
+
 import { randomUUID } from 'node:crypto';
 import { verifyToken } from '@clerk/backend';
 import { and, desc, eq } from 'drizzle-orm';
@@ -906,6 +916,7 @@ app.get('/billing/status', async (context) => {
     return context.json({ status: serializeBillingStatus(status) });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to load billing status' }, 500);
   }
 });
@@ -929,6 +940,7 @@ app.get('/workspaces', async (context) => {
     });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to list workspaces' }, 500);
   }
 });
@@ -953,6 +965,7 @@ app.get('/projects', async (context) => {
     return context.json({ projects: savedProjects });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to list projects' }, 500);
   }
 });
@@ -973,6 +986,7 @@ app.post('/projects', async (context) => {
     return context.json({ project: { userId, workspaceId, projectId, name, createdAt: now, updatedAt: now } });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to create project' }, 500);
   }
 });
@@ -1097,6 +1111,7 @@ app.get('/search', async (context) => {
     return context.json({ results: filterSearchCandidates(candidates, query, 12) });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to search workspace' }, 500);
   }
 });
@@ -1133,6 +1148,7 @@ app.get('/agents', async (context) => {
     });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to list agents' }, 500);
   }
 });
@@ -1227,6 +1243,7 @@ app.post('/agents/optimize-prompt', async (context) => {
     });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to optimize agent prompt' }, 500);
   }
 });
@@ -1248,6 +1265,7 @@ app.get('/agents/:agentId', async (context) => {
     return context.json({ agent: { ...agent, layout: 'generic', builtin: false } });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to load agent' }, 500);
   }
 });
@@ -1298,6 +1316,7 @@ app.put('/agents/:agentId', async (context) => {
     return context.json({ ok: true, agentId });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to save agent' }, 500);
   }
 });
@@ -1313,6 +1332,7 @@ app.delete('/agents/:agentId', async (context) => {
     return context.json({ ok: true });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to delete agent' }, 500);
   }
 });
@@ -1352,6 +1372,7 @@ app.get('/boards', async (context) => {
     });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to list boards' }, 500);
   }
 });
@@ -1377,6 +1398,7 @@ app.get('/boards/:boardId', async (context) => {
     return context.json({ snapshot: { ...(board.snapshot as object), workspaceId: board.workspaceId, projectId: board.projectId } });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to load board' }, 500);
   }
 });
@@ -1423,6 +1445,7 @@ app.put('/boards/:boardId', async (context) => {
     return context.json({ ok: true });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to save board' }, 500);
   }
 });
@@ -1440,6 +1463,7 @@ app.delete('/boards/:boardId', async (context) => {
     return context.json({ ok: true });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to delete board' }, 500);
   }
 });
@@ -1530,6 +1554,7 @@ app.post('/boards/generate-content', async (context) => {
     });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to generate board content' }, 500);
   }
 });
@@ -1578,6 +1603,7 @@ app.get('/articles', async (context) => {
     });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to list articles' }, 500);
   }
 });
@@ -1612,6 +1638,7 @@ app.get('/public-articles/:shareId', async (context) => {
     return context.json({ article });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to load public article' }, 500);
   }
 });
@@ -1637,6 +1664,7 @@ app.get('/articles/:articleId', async (context) => {
     return context.json({ article });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to load article' }, 500);
   }
 });
@@ -1691,6 +1719,7 @@ app.put('/articles/:articleId', async (context) => {
     return context.json({ ok: true, articleId });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to save article' }, 500);
   }
 });
@@ -1736,6 +1765,7 @@ app.post('/articles/:articleId/share', async (context) => {
     });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to share article' }, 500);
   }
 });
@@ -1753,6 +1783,7 @@ app.delete('/articles/:articleId', async (context) => {
     return context.json({ ok: true });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to delete article' }, 500);
   }
 });
@@ -1823,6 +1854,7 @@ app.post('/articles/optimize-selection', async (context) => {
     return context.json({ text: optimizedText });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to optimize selected text' }, 500);
   }
 });
@@ -1919,6 +1951,7 @@ app.post('/articles/generate-document', async (context) => {
     });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to generate article' }, 500);
   }
 });
@@ -1993,6 +2026,7 @@ app.post('/articles/generate-content', async (context) => {
     });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to generate article content' }, 500);
   }
 });
@@ -2022,6 +2056,7 @@ app.get('/assets', async (context) => {
     return context.json({ assets: savedAssets });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to list assets' }, 500);
   }
 });
@@ -2068,6 +2103,7 @@ app.post('/assets', async (context) => {
     return context.json({ ok: true, assetId });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to save asset' }, 500);
   }
 });
@@ -2085,6 +2121,7 @@ app.delete('/assets/:assetId', async (context) => {
     return context.json({ ok: true });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to delete asset' }, 500);
   }
 });
@@ -2155,6 +2192,7 @@ app.post('/assets/optimize-prompt', async (context) => {
     return context.json({ prompt: optimizedPrompt });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to optimize prompt' }, 500);
   }
 });
@@ -2265,6 +2303,7 @@ app.post('/assets/generate-image', async (context) => {
     });
   } catch (error) {
     logger.error(error);
+    Sentry.captureException(error);
     return context.json({ error: 'Failed to generate image' }, 500);
   }
 });
