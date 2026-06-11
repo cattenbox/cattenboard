@@ -42,6 +42,7 @@ export type AppContextValue = {
   onRedo: () => void;
   onSelect: (id?: string) => void;
   onShapesChange: (shapes: BoardShape[]) => void;
+  onShapesPreview: (shapes: BoardShape[]) => void;
   onStyleChange: (style: BoardStyle) => void;
   onTextChange: (text: string) => void;
   onToolChange: (tool: Tool) => void;

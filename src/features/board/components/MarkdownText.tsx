@@ -1,8 +1,9 @@
+import { memo, useMemo } from 'react';
 import { Group, Rect, Text } from 'react-konva';
 import type { TextHorizontalAlign, TextVerticalAlign } from '@/types';
 import { estimateBlockHeight, parseMarkdown } from '../textSizing';
 
-export function MarkdownText({
+export const MarkdownText = memo(function MarkdownText({
   text,
   x,
   y,
@@ -25,8 +26,8 @@ export function MarkdownText({
   verticalAlign?: TextVerticalAlign;
   height?: number;
 }) {
-  const blocks = parseMarkdown(text, baseFontSize, fill);
-  const blockHeights = blocks.map((block) => estimateBlockHeight(block, width));
+  const blocks = useMemo(() => parseMarkdown(text, baseFontSize, fill), [text, baseFontSize, fill]);
+  const blockHeights = useMemo(() => blocks.map((block) => estimateBlockHeight(block, width)), [blocks, width]);
   const totalHeight = blockHeights.reduce((sum, value) => sum + value, 0);
   let cursorY = height && verticalAlign === 'middle' ? Math.max(0, (height - totalHeight) / 2) : height && verticalAlign === 'bottom' ? Math.max(0, height - totalHeight) : 0;
 
@@ -59,4 +60,4 @@ export function MarkdownText({
       })}
     </Group>
   );
-}
+});
