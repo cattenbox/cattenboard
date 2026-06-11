@@ -22,6 +22,9 @@ type ShapeNodeProps = {
   shape: BoardShape;
   draggable: boolean;
   showText: boolean;
+  isSelected?: boolean;
+  /** Inverse zoom compensation (≤1) so connector hit areas keep a usable on-screen width when zoomed out. */
+  hitScale?: number;
   image?: HTMLImageElement;
   connectorPoints?: number[];
   emptyArticleText: string;
@@ -29,7 +32,12 @@ type ShapeNodeProps = {
   callbacks: ShapeNodeCallbacks;
 };
 
-export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, image, connectorPoints, emptyArticleText, openArticleText, callbacks }: ShapeNodeProps) {
+function setStageCursor(event: Konva.KonvaEventObject<MouseEvent>, cursor: string) {
+  const container = event.target.getStage()?.container();
+  if (container) container.style.cursor = cursor;
+}
+
+export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, isSelected, hitScale, image, connectorPoints, emptyArticleText, openArticleText, callbacks }: ShapeNodeProps) {
   const common = {
     id: shape.id,
     ref: (node: Konva.Node | null) => {
@@ -76,17 +84,32 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
 
     return (
       <Group {...connectorDragHandlers}>
+        {isSelected ? (
+          <Line
+            points={points}
+            stroke="#0891b2"
+            strokeWidth={shape.strokeWidth + 6}
+            opacity={0.22}
+            lineCap="round"
+            lineJoin="round"
+            bezier={isCurve}
+            perfectDrawEnabled={false}
+            listening={false}
+          />
+        ) : null}
         <Line
           id={`${shape.id}-hit`}
           points={points}
           stroke="rgba(0,0,0,0.01)"
-          strokeWidth={Math.max(18, shape.strokeWidth + 14)}
+          strokeWidth={Math.max(18, shape.strokeWidth + 14) / (hitScale ?? 1)}
           lineCap="round"
           lineJoin="round"
           bezier={isCurve}
           perfectDrawEnabled={false}
           onClick={() => callbacks.onSelectShape(shape.id)}
           onTap={() => callbacks.onSelectShape(shape.id)}
+          onMouseEnter={(event) => setStageCursor(event, 'pointer')}
+          onMouseLeave={(event) => setStageCursor(event, '')}
         />
         {shape.arrowHead === 'none' ? (
           <Line {...visualProps} />

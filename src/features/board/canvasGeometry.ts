@@ -163,24 +163,21 @@ export function getConnectorPointsForShapes(connector: ConnectorShape, shapes: B
   const startTarget = findBoundShape(connector.startBindingId);
   const endTarget = findBoundShape(connector.endBindingId);
 
+  // Bound endpoints always anchor dynamically toward the opposite end, so
+  // connectors re-route as shapes move. Legacy stored binding sides
+  // (start/endBindingPoint) are intentionally ignored — they froze the
+  // connector to whichever side the pointer happened to snap on, leaving the
+  // line crossing the shape once it moved.
   let start = rawStart;
   if (startTarget) {
-    if (connector.startBindingPoint) {
-      start = getCardinalPointForSide(startTarget, connector.startBindingPoint);
-    } else {
-      const startToward = endTarget ? getShapeCenter(endTarget) : rawEnd;
-      start = getCardinalAnchorPoint(startTarget, startToward);
-    }
+    const startToward = endTarget ? getShapeCenter(endTarget) : rawEnd;
+    start = getCardinalAnchorPoint(startTarget, startToward);
   }
 
   let end = rawEnd;
   if (endTarget) {
-    if (connector.endBindingPoint) {
-      end = getCardinalPointForSide(endTarget, connector.endBindingPoint);
-    } else {
-      const endToward = startTarget ? getShapeCenter(startTarget) : rawStart;
-      end = getCardinalAnchorPoint(endTarget, endToward);
-    }
+    const endToward = startTarget ? getShapeCenter(startTarget) : rawStart;
+    end = getCardinalAnchorPoint(endTarget, endToward);
   }
 
   // For curves with user-customized control point (stored as 3 points = 6 numbers: start, Q, end)

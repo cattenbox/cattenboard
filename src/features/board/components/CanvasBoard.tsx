@@ -4,7 +4,7 @@ import { Circle, Group, Layer, Line, Rect, Stage, Transformer } from 'react-konv
 import type Konva from 'konva';
 import { Textarea } from '@/components/ui/textarea';
 import type { BoardShape, Point, Tool } from '@/types';
-import { GRID_SIZE, MAX_SCALE, MIN_SCALE, createId, getConnectorEndpointsForShapes, getPointer, getRenderedBounds, getShapeBounds, hasPosition, hasBounds, movePositionedShapeInShapes, translateConnectorPoints, getCardinalSide, getCardinalPointForSide, getConnectorPointsForShapes } from '../canvasGeometry';
+import { GRID_SIZE, MAX_SCALE, MIN_SCALE, createId, getCardinalAnchorPoint, getConnectorEndpointsForShapes, getPointer, getRenderedBounds, getShapeBounds, hasPosition, hasBounds, movePositionedShapeInShapes, translateConnectorPoints, getConnectorPointsForShapes } from '../canvasGeometry';
 import type { ConnectorShape } from '../canvasGeometry';
 import type { CanvasBoardProps, EditableShape, SnapPreview, TextEditorState } from '../types';
 import { updateShapeTextAndAutoHeight, estimateMarkdownTextHeight } from '../textSizing';
@@ -80,6 +80,7 @@ export function CanvasBoard({
   // on React render timing.
   const draftIdRef = useRef<string | null>(null);
   const penDraftPointsRef = useRef<number[] | null>(null);
+  const draggingHandleRef = useRef<'start' | 'end' | null>(null);
   const shapesRef = useRef(shapes);
   shapesRef.current = shapes;
   const previewShapesRef = useRef<BoardShape[] | null>(null);
@@ -292,8 +293,6 @@ export function CanvasBoard({
     if (tool === 'connector') {
       const id = createId('connector');
       const snapTarget = findSnapTarget(point);
-      const startBindingId = snapTarget?.id;
-      const startBindingPoint = snapTarget && hasBounds(snapTarget) ? getCardinalSide(snapTarget, point) : undefined;
       const shape: BoardShape = {
         id,
         type: 'connector',
@@ -303,8 +302,8 @@ export function CanvasBoard({
         routing: style.connectorRouting,
         lineStyle: style.lineStyle,
         arrowHead: style.connectorArrowHead,
-        startBindingId,
-        startBindingPoint,
+        // No fixed binding side: bound endpoints re-anchor dynamically as shapes move.
+        startBindingId: snapTarget?.id,
       };
       if (mode === 'draw') {
         draftIdRef.current = id;
@@ -357,9 +356,13 @@ export function CanvasBoard({
 
     const rawStart = { x: connector.points[0] ?? 0, y: connector.points[1] ?? 0 };
     const rawEnd = { x: connector.points[connector.points.length - 2] ?? rawStart.x, y: connector.points[connector.points.length - 1] ?? rawStart.y };
-    const snapTarget = commit ? findSnapTarget(point, handle === 'start' ? connector.endBindingId : connector.startBindingId) : undefined;
-    const side = snapTarget && hasBounds(snapTarget) ? getCardinalSide(snapTarget, point) : undefined;
-    const nextPoint = snapTarget && hasBounds(snapTarget) && side ? getCardinalPointForSide(snapTarget, side) : point;
+    const snapTarget = findSnapTarget(point, handle === 'start' ? connector.endBindingId : connector.startBindingId);
+    const bounded = snapTarget && hasBounds(snapTarget) ? snapTarget : undefined;
+    // While dragging, keep the raw point under the pointer (the bound endpoint
+    // renders at its anchor); on commit, store the resolved anchor so the line
+    // keeps its position if the binding target is later deleted.
+    const opposite = handle === 'start' ? rawEnd : rawStart;
+    const nextPoint = commit && bounded ? getCardinalAnchorPoint(bounded, opposite) : point;
 
     // Preserve interior control points (if any)
     const storedInterior = connector.points.length > 4 ? connector.points.slice(2, -2) : [];
@@ -370,8 +373,8 @@ export function CanvasBoard({
         ? [nextPoint.x, nextPoint.y, ...storedInterior, rawEnd.x, rawEnd.y]
         : [rawStart.x, rawStart.y, ...storedInterior, nextPoint.x, nextPoint.y],
       ...(handle === 'start'
-        ? { startBindingId: snapTarget?.id, startBindingPoint: side }
-        : { endBindingId: snapTarget?.id, endBindingPoint: side }),
+        ? { startBindingId: bounded?.id, startBindingPoint: undefined }
+        : { endBindingId: bounded?.id, endBindingPoint: undefined }),
     } as Partial<BoardShape>);
   };
 
@@ -385,10 +388,12 @@ export function CanvasBoard({
       return;
     }
 
-    const side = getCardinalSide(snapTarget, point);
+    const opposite = handle === 'start'
+      ? { x: connector.points[connector.points.length - 2] ?? 0, y: connector.points[connector.points.length - 1] ?? 0 }
+      : { x: connector.points[0] ?? 0, y: connector.points[1] ?? 0 };
     setSnapPreview({
       targetId: snapTarget.id,
-      point: getCardinalPointForSide(snapTarget, side),
+      point: getCardinalAnchorPoint(snapTarget, opposite),
     });
   };
 
@@ -438,14 +443,14 @@ export function CanvasBoard({
     if (draft.type === 'connector') {
       const snapTarget = findSnapTarget(point, draft.startBindingId);
       const bounded = snapTarget && hasBounds(snapTarget) ? snapTarget : undefined;
-      const side = bounded ? getCardinalSide(bounded, point) : undefined;
-      const endPoint = bounded && side ? getCardinalPointForSide(bounded, side) : point;
+      const startPoint = { x: draft.points[0] ?? 0, y: draft.points[1] ?? 0 };
+      const endPoint = bounded ? getCardinalAnchorPoint(bounded, startPoint) : point;
       schedulePreview(() => {
         setSnapPreview(bounded ? { targetId: bounded.id, point: endPoint } : null);
         previewShapes(
           latestShapes().map((shape) =>
             shape.id === draftId && shape.type === 'connector'
-              ? { ...shape, points: [shape.points[0], shape.points[1], endPoint.x, endPoint.y], endBindingId: bounded?.id, endBindingPoint: side }
+              ? { ...shape, points: [shape.points[0], shape.points[1], endPoint.x, endPoint.y], endBindingId: bounded?.id, endBindingPoint: undefined }
               : shape,
           ),
         );
@@ -466,12 +471,28 @@ export function CanvasBoard({
     }
   };
 
+  const isDegenerateConnectorDraft = (draft: BoardShape | undefined) => {
+    if (draft?.type !== 'connector' || draft.endBindingId) return false;
+    const dx = (draft.points[draft.points.length - 2] ?? 0) - (draft.points[0] ?? 0);
+    const dy = (draft.points[draft.points.length - 1] ?? 0) - (draft.points[1] ?? 0);
+    return Math.hypot(dx, dy) < 4;
+  };
+
   const handlePointerUp = () => {
     stageRef.current?.draggable(activeTool === 'hand' || spacePressed);
-    if (draftIdRef.current) {
+    const draftId = draftIdRef.current;
+    if (draftId) {
       flushScheduledPreview();
-      if (previewShapesRef.current) {
-        commitShapes(previewShapesRef.current);
+      const next = previewShapesRef.current;
+      if (next) {
+        if (isDegenerateConnectorDraft(next.find((shape) => shape.id === draftId))) {
+          // A click without a drag leaves an invisible 1px connector — drop it
+          // without recording history.
+          previewShapes(next.filter((shape) => shape.id !== draftId));
+          previewShapesRef.current = null;
+        } else {
+          commitShapes(next);
+        }
       }
       if (activeTool !== 'pen') {
         onToolChange?.('select');
@@ -724,44 +745,61 @@ export function CanvasBoard({
     if (!connector) return null;
 
     const { start, end } = getConnectorEndpointsForShapes(connector, shapes);
+    const rawStart = { x: connector.points[0] ?? 0, y: connector.points[1] ?? 0 };
+    const rawEnd = { x: connector.points[connector.points.length - 2] ?? 0, y: connector.points[connector.points.length - 1] ?? 0 };
 
     const handleRadius = 7 / scale;
     const handleStroke = 2 / scale;
     const hitRadius = Math.max(20 / scale, handleRadius + 10 / scale);
 
-    const renderHandle = (point: Point, handle: 'start' | 'end') => (
-      <Group key={`${connector.id}-${handle}`} x={point.x} y={point.y} draggable
-        onDragStart={(event) => { event.cancelBubble = true; }}
-        onDragMove={(event) => {
-          event.cancelBubble = true;
-          const dragPoint = { x: event.target.x(), y: event.target.y() };
-          schedulePreview(() => {
-            updateSnapPreview(connector.id, handle, dragPoint);
-            updateConnectorEndpoint(connector.id, handle, dragPoint);
-          });
-        }}
-        onDragEnd={(event) => {
-          event.cancelBubble = true;
-          setSnapPreview(null);
-          updateConnectorEndpoint(connector.id, handle, { x: event.target.x(), y: event.target.y() }, true);
-        }}
-        onMouseEnter={(event) => {
-          const container = event.target.getStage()?.container();
-          if (container) container.style.cursor = 'grab';
-        }}
-        onMouseLeave={(event) => {
-          const container = event.target.getStage()?.container();
-          if (container) container.style.cursor = '';
-        }}
-      >
-        {/* Invisible hit area for easier grabbing */}
-        <Circle radius={hitRadius} fill="transparent"
-          onClick={(event) => { event.cancelBubble = true; onSelect(connector.id); }}
-          onTap={(event) => { event.cancelBubble = true; onSelect(connector.id); }}
-        />
-        <Circle radius={handleRadius} fill="#ffffff" stroke="#0891b2" strokeWidth={handleStroke} listening={false} />
-      </Group>
-    );
+    const renderHandle = (resolved: Point, raw: Point, handle: 'start' | 'end') => {
+      // While this handle is being dragged it must follow the pointer (the raw
+      // point), not the snapped anchor, or React would fight Konva's drag.
+      const point = draggingHandleRef.current === handle ? raw : resolved;
+      return (
+        <Group
+          key={`${connector.id}-${handle}`}
+          x={point.x}
+          y={point.y}
+          draggable
+          onDragStart={(event) => {
+            event.cancelBubble = true;
+            draggingHandleRef.current = handle;
+          }}
+          onDragMove={(event) => {
+            event.cancelBubble = true;
+            const dragPoint = { x: event.target.x(), y: event.target.y() };
+            schedulePreview(() => {
+              updateSnapPreview(connector.id, handle, dragPoint);
+              updateConnectorEndpoint(connector.id, handle, dragPoint);
+            });
+          }}
+          onDragEnd={(event) => {
+            event.cancelBubble = true;
+            draggingHandleRef.current = null;
+            setSnapPreview(null);
+            updateConnectorEndpoint(connector.id, handle, { x: event.target.x(), y: event.target.y() }, true);
+          }}
+          onMouseEnter={(event) => {
+            const container = event.target.getStage()?.container();
+            if (container) container.style.cursor = 'grab';
+          }}
+          onMouseLeave={(event) => {
+            const container = event.target.getStage()?.container();
+            if (container) container.style.cursor = '';
+          }}
+        >
+          {/* Invisible hit area for easier grabbing */}
+          <Circle
+            radius={hitRadius}
+            fill="transparent"
+            onClick={(event) => { event.cancelBubble = true; onSelect(connector.id); }}
+            onTap={(event) => { event.cancelBubble = true; onSelect(connector.id); }}
+          />
+          <Circle radius={handleRadius} fill="#ffffff" stroke="#0891b2" strokeWidth={handleStroke} listening={false} />
+        </Group>
+      );
+    };
 
     // Curve/Straight: single control point handle
     const renderConnectorControlPoint = () => {
@@ -861,8 +899,8 @@ export function CanvasBoard({
     return (
       <>
         {renderConnectorControlPoint()}
-        {renderHandle(start, 'start')}
-        {renderHandle(end, 'end')}
+        {renderHandle(start, rawStart, 'start')}
+        {renderHandle(end, rawEnd, 'end')}
       </>
     );
   };
@@ -880,9 +918,9 @@ export function CanvasBoard({
 
     return (
       <Group listening={false}>
-        <Rect x={x} y={y} width={width} height={height} stroke="#0891b2" strokeWidth={2} dash={[8, 6]} cornerRadius={12} fill="rgba(8, 145, 178, 0.07)" />
-        <Circle x={snapPreview.point.x} y={snapPreview.point.y} radius={10} fill="#ffffff" stroke="#0891b2" strokeWidth={3} />
-        <Circle x={snapPreview.point.x} y={snapPreview.point.y} radius={4} fill="#0891b2" />
+        <Rect x={x} y={y} width={width} height={height} stroke="#0891b2" strokeWidth={2 / scale} dash={[8 / scale, 6 / scale]} cornerRadius={12} fill="rgba(8, 145, 178, 0.07)" />
+        <Circle x={snapPreview.point.x} y={snapPreview.point.y} radius={10 / scale} fill="#ffffff" stroke="#0891b2" strokeWidth={3 / scale} />
+        <Circle x={snapPreview.point.x} y={snapPreview.point.y} radius={4 / scale} fill="#0891b2" />
       </Group>
     );
   };
@@ -934,6 +972,8 @@ export function CanvasBoard({
               shape={shape}
               draggable={activeTool === 'select'}
               showText={shouldRenderEditableShapeText(shape.id, textEditor)}
+              isSelected={shape.id === selectedId}
+              hitScale={shape.type === 'connector' ? Math.min(1, scale) : undefined}
               image={shape.type === 'image' ? loadedImages[shape.id] : undefined}
               connectorPoints={shape.type === 'connector' ? connectorPointsById.get(shape.id) : undefined}
               emptyArticleText={t.emptyArticle}
