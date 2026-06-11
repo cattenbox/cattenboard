@@ -725,20 +725,13 @@ export function CanvasBoard({
 
     const { start, end } = getConnectorEndpointsForShapes(connector, shapes);
 
+    const handleRadius = 7 / scale;
+    const handleStroke = 2 / scale;
+    const hitRadius = Math.max(20 / scale, handleRadius + 10 / scale);
+
     const renderHandle = (point: Point, handle: 'start' | 'end') => (
-      <Circle
-        key={`${connector.id}-${handle}`}
-        x={point.x}
-        y={point.y}
-        radius={7}
-        fill="#ffffff"
-        stroke="#0891b2"
-        strokeWidth={2}
-        draggable
-        onClick={(event) => {
-          event.cancelBubble = true;
-          onSelect(connector.id);
-        }}
+      <Group key={`${connector.id}-${handle}`} x={point.x} y={point.y} draggable
+        onDragStart={(event) => { event.cancelBubble = true; }}
         onDragMove={(event) => {
           event.cancelBubble = true;
           const dragPoint = { x: event.target.x(), y: event.target.y() };
@@ -752,15 +745,35 @@ export function CanvasBoard({
           setSnapPreview(null);
           updateConnectorEndpoint(connector.id, handle, { x: event.target.x(), y: event.target.y() }, true);
         }}
-      />
+        onMouseEnter={(event) => {
+          const container = event.target.getStage()?.container();
+          if (container) container.style.cursor = 'grab';
+        }}
+        onMouseLeave={(event) => {
+          const container = event.target.getStage()?.container();
+          if (container) container.style.cursor = '';
+        }}
+      >
+        {/* Invisible hit area for easier grabbing */}
+        <Circle radius={hitRadius} fill="transparent"
+          onClick={(event) => { event.cancelBubble = true; onSelect(connector.id); }}
+          onTap={(event) => { event.cancelBubble = true; onSelect(connector.id); }}
+        />
+        <Circle radius={handleRadius} fill="#ffffff" stroke="#0891b2" strokeWidth={handleStroke} listening={false} />
+      </Group>
     );
 
     // Curve/Straight: single control point handle
     const renderConnectorControlPoint = () => {
+      const isCurve = connector.routing === 'curve';
       // Get Q position: from stored points (6 numbers) or compute midpoint
       const q = connector.points.length >= 6
         ? { x: connector.points[2], y: connector.points[3] }
         : { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+
+      const cpRadius = (isCurve ? 6 : 5) / scale;
+      const cpStroke = 2 / scale;
+      const cpHitRadius = Math.max(22 / scale, cpRadius + 12 / scale);
 
       const updateControlPoint = (newPos: Point, commit = false) => {
         const current = findConnector(connector.id);
@@ -787,41 +800,18 @@ export function CanvasBoard({
 
       return (
         <Group key={`${connector.id}-cp`}>
-          {connector.routing === 'curve' && (
-            <Line
-              points={[start.x, start.y, q.x, q.y, end.x, end.y]}
-              stroke="#0891b2"
-              strokeWidth={1 / scale}
-              dash={[6 / scale, 4 / scale]}
-              opacity={0.4}
-              listening={false}
-            />
-          )}
-          <Circle
-            x={q.x}
-            y={q.y}
-            radius={6}
-            fill="#0891b2"
-            stroke="#ffffff"
-            strokeWidth={2}
-            draggable
-            onMouseEnter={(event) => {
-              const container = event.target.getStage()?.container();
-              if (container) container.style.cursor = 'move';
-            }}
-            onMouseLeave={(event) => {
-              const container = event.target.getStage()?.container();
-              if (container) container.style.cursor = '';
-            }}
-            onClick={(event) => { event.cancelBubble = true; }}
-            onDblClick={(event) => {
-              event.cancelBubble = true;
-              resetToStraight();
-            }}
-            onDblTap={(event) => {
-              event.cancelBubble = true;
-              resetToStraight();
-            }}
+          {/* Guide lines from endpoints to control point */}
+          <Line
+            points={[start.x, start.y, q.x, q.y, end.x, end.y]}
+            stroke="#0891b2"
+            strokeWidth={1 / scale}
+            dash={[6 / scale, 4 / scale]}
+            opacity={isCurve ? 0.4 : 0.2}
+            listening={false}
+          />
+          {/* Invisible hit area for easier grabbing */}
+          <Group x={q.x} y={q.y} draggable
+            onDragStart={(event) => { event.cancelBubble = true; }}
             onDragMove={(event) => {
               event.cancelBubble = true;
               const dragPoint = { x: event.target.x(), y: event.target.y() };
@@ -831,7 +821,39 @@ export function CanvasBoard({
               event.cancelBubble = true;
               updateControlPoint({ x: event.target.x(), y: event.target.y() }, true);
             }}
-          />
+            onMouseEnter={(event) => {
+              const container = event.target.getStage()?.container();
+              if (container) container.style.cursor = 'move';
+            }}
+            onMouseLeave={(event) => {
+              const container = event.target.getStage()?.container();
+              if (container) container.style.cursor = '';
+            }}
+          >
+            <Circle
+              radius={cpHitRadius}
+              fill="transparent"
+              onClick={(event) => { event.cancelBubble = true; }}
+              onTap={(event) => { event.cancelBubble = true; }}
+              onDblClick={(event) => {
+                event.cancelBubble = true;
+                resetToStraight();
+              }}
+              onDblTap={(event) => {
+                event.cancelBubble = true;
+                resetToStraight();
+              }}
+            />
+            {/* Visual handle - different style for straight midpoint vs curve control point */}
+            <Circle
+              radius={cpRadius}
+              fill={isCurve ? '#0891b2' : '#ffffff'}
+              stroke={isCurve ? '#ffffff' : '#0891b2'}
+              strokeWidth={cpStroke}
+              dash={isCurve ? undefined : [3 / scale, 2 / scale]}
+              listening={false}
+            />
+          </Group>
         </Group>
       );
     };
