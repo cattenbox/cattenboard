@@ -23,7 +23,7 @@ export const appShellClassName =
   `flex min-h-screen w-full overflow-x-hidden [min-height:100dvh] ${pageGridBackgroundClassName} max-[1050px]:flex-col`;
 
 export const sidebarClassName =
-  'relative sticky top-0 z-50 flex w-[var(--sidebar-width,64px)] min-w-[var(--sidebar-width,64px)] max-w-[var(--sidebar-width,64px)] shrink-0 basis-[var(--sidebar-width,64px)] self-stretch overflow-hidden flex-col items-center gap-2 rounded-none border-0 border-r border-[color:var(--line)] bg-white/95 px-2.5 py-3 text-sidebar-foreground shadow-none backdrop-blur [min-height:100dvh] max-[1050px]:h-auto max-[1050px]:min-h-0 max-[1050px]:w-full max-[1050px]:min-w-0 max-[1050px]:max-w-none max-[1050px]:basis-auto max-[1050px]:overflow-visible max-[1050px]:flex-row max-[1050px]:border-r-0 max-[1050px]:border-b max-[1050px]:px-3 max-[1050px]:py-2';
+  'sticky top-0 z-50 flex h-screen w-[var(--sidebar-width,64px)] min-w-[var(--sidebar-width,64px)] max-w-[var(--sidebar-width,64px)] shrink-0 basis-[var(--sidebar-width,64px)] overflow-y-auto overflow-x-hidden flex-col items-center gap-2 rounded-none border-0 border-r border-[color:var(--line)] bg-white/95 px-2.5 py-3 text-sidebar-foreground shadow-none backdrop-blur max-[1050px]:sticky max-[1050px]:top-0 max-[1050px]:h-auto max-[1050px]:min-h-0 max-[1050px]:w-full max-[1050px]:min-w-0 max-[1050px]:max-w-none max-[1050px]:basis-auto max-[1050px]:overflow-visible max-[1050px]:flex-row max-[1050px]:border-r-0 max-[1050px]:border-b max-[1050px]:px-3 max-[1050px]:py-2';
 
 export const sidebarContentClassName = 'w-full items-center p-0';
 

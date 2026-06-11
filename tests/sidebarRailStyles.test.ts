@@ -26,7 +26,7 @@ describe('sidebar rail icon styles', () => {
   test('prevents collapsed rail content from re-expanding the sidebar', () => {
     expect(sidebarClassName).toContain('min-w-[var(--sidebar-width,64px)]');
     expect(sidebarClassName).toContain('max-w-[var(--sidebar-width,64px)]');
-    expect(sidebarClassName).toContain('overflow-hidden');
+    expect(sidebarClassName).toContain('overflow-x-hidden');
   });
 
   test('uses the previous rail spacing for collapsed and expanded states', () => {
