@@ -55,6 +55,13 @@ export function normalizeBillingStatus(status: Partial<BillingStatus> & { userId
   };
 }
 
+export function applyMockCheckout(status: BillingStatus, plan: 'premium' | 'credits'): BillingStatus {
+  if (plan === 'premium') {
+    return { ...status, isPremium: true };
+  }
+  return { ...status, extraCredits: status.extraCredits + 20 };
+}
+
 export function canUseAi(status: BillingStatus): boolean {
   return status.isPremium || status.aiCount < status.aiLimit + status.extraCredits;
 }
