@@ -1,0 +1,49 @@
+name: Database Backup
+
+on:
+  schedule:
+    - cron: '0 3 * * *' # Daily at 3:00 UTC
+  workflow_dispatch: # Manual trigger
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+
+      - name: Dump database
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+          FILENAME="whiteboard_backup_${TIMESTAMP}.sql.gz"
+          pg_dump "$DATABASE_URL" --no-owner --no-acl | gzip > "$FILENAME"
+          echo "FILENAME=$FILENAME" >> "$GITHUB_ENV"
+          echo "Backup size: $(du -h "$FILENAME" | cut -f1)"
+
+      - name: Upload to R2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          AWS_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+        run: |
+          aws s3 cp "$FILENAME" "s3://${S3_BUCKET}/backups/${FILENAME}" --endpoint-url "$AWS_ENDPOINT_URL"
+          echo "Uploaded $FILENAME to R2"
+
+      - name: Clean up old backups (keep last 30)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          AWS_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+        run: |
+          aws s3 ls "s3://${S3_BUCKET}/backups/" --endpoint-url "$AWS_ENDPOINT_URL" \
+            | sort -r \
+            | tail -n +31 \
+            | awk '{print $4}' \
+            | while read -r file; do
+                aws s3 rm "s3://${S3_BUCKET}/backups/${file}" --endpoint-url "$AWS_ENDPOINT_URL"
+                echo "Deleted old backup: $file"
+              done
