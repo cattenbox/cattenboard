@@ -3,20 +3,12 @@ FROM oven/bun:1.2.4-alpine
 WORKDIR /app
 
 COPY package.json bun.lock ./
-RUN bun install --frozen-lockfile
+RUN bun install --frozen-lockfile --production
 
-COPY . .
-
-ARG VITE_CLERK_PUBLISHABLE_KEY
-ENV VITE_CLERK_PUBLISHABLE_KEY=$VITE_CLERK_PUBLISHABLE_KEY
-
-ARG VITE_SENTRY_DSN
-ENV VITE_SENTRY_DSN=$VITE_SENTRY_DSN
-
-ARG VITE_ANALYTICS_SCRIPT
-ENV VITE_ANALYTICS_SCRIPT=$VITE_ANALYTICS_SCRIPT
-
-RUN bun run build
+COPY server/ server/
+COPY scripts/ scripts/
+COPY drizzle/ drizzle/
+COPY drizzle.config.ts ./
 
 ENV NODE_ENV=production
 ENV SERVER_PORT=8787
