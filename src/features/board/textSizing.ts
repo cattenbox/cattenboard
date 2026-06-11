@@ -96,10 +96,19 @@ export function parseMarkdown(text: string, baseFontSize: number, fill: string):
   });
 }
 
+// CJK characters render close to a full em wide, unlike latin glyphs.
+const CJK_CHAR_PATTERN = new RegExp(
+  '[\\u1100-\\u11ff\\u2e80-\\u303f\\u3040-\\u30ff\\u3130-\\u318f\\u31c0-\\u9fff\\ua960-\\ua97f\\uac00-\\ud7ff\\uf900-\\ufaff\\ufe30-\\ufe4f\\uff00-\\uff60\\uffe0-\\uffe6]',
+  'g',
+);
+
 export function estimateBlockHeight(block: MarkdownBlock, width: number) {
-  const averageCharWidth = block.fontSize * (block.code ? 0.62 : 0.54);
+  const cjkCount = (block.text.match(CJK_CHAR_PATTERN) ?? []).length;
+  const otherCount = block.text.length - cjkCount;
+  const otherCharWidth = block.fontSize * (block.code ? 0.62 : 0.54);
+  const estimatedTextWidth = cjkCount * block.fontSize + otherCount * otherCharWidth;
   const availableWidth = Math.max(40, width - block.indent);
-  const estimatedLines = Math.max(1, Math.ceil((block.text.length * averageCharWidth) / availableWidth));
+  const estimatedLines = Math.max(1, Math.ceil(estimatedTextWidth / availableWidth));
   return estimatedLines * block.fontSize * block.lineHeight + 4;
 }
 

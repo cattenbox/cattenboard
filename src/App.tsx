@@ -316,6 +316,13 @@ export function App() {
     onLanguageChange(nextLanguage);
   };
 
+  // Live gesture updates (drag/draw/typing). Keeps the canvas responsive
+  // without flooding undo history or the autosave timer; the gesture's final
+  // state arrives through commitShapes.
+  const previewShapes = useCallback((nextShapes: BoardShape[]) => {
+    setShapes(nextShapes);
+  }, []);
+
   const commitShapes = useCallback(
     (nextShapes: BoardShape[]) => {
       setShapes(nextShapes);
@@ -857,6 +864,7 @@ export function App() {
       onRedo: handleRedo,
       onSelect: setSelectedId,
       onShapesChange: commitShapes,
+      onShapesPreview: previewShapes,
       onStyleChange: handleStyleChange,
       onTextChange: handleTextChange,
       onToolChange: setActiveTool,
@@ -874,8 +882,9 @@ export function App() {
       commitShapes, createNewBoard, exportBoard, handleBoardNameChange,
       handleLanguageChange, handleRedo, handleStyleChange, handleTextChange,
       handleUndo, handleUsageLimitExceeded, history.length, historyIndex,
-      language, navigate, notify, position, resetView, saveBoard, saveStatus,
-      scale, selectedShape, shapes, snapshot, style, t, updateViewport,
+      language, navigate, notify, position, previewShapes, resetView,
+      saveBoard, saveStatus, scale, selectedShape, shapes, snapshot, style, t,
+      updateViewport,
     ],
   );
 

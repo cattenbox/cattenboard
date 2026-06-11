@@ -213,6 +213,7 @@ const boardRoute = createRoute({
           style={ctx.style}
           t={ctx.t}
           onShapesChange={ctx.onShapesChange}
+          onShapesPreview={ctx.onShapesPreview}
           onSelect={ctx.onSelect}
           scale={ctx.scale}
           position={ctx.position}

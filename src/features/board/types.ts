@@ -8,6 +8,8 @@ export type CanvasBoardProps = {
   style: BoardStyle;
   t: Messages;
   onShapesChange: (shapes: BoardShape[]) => void;
+  /** Live gesture updates (drag/draw/typing) that should not create undo history. Falls back to onShapesChange when omitted. */
+  onShapesPreview?: (shapes: BoardShape[]) => void;
   onSelect: (id?: string) => void;
   scale: number;
   position: Point;
