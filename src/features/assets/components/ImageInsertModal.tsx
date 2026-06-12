@@ -203,7 +203,7 @@ function AuthenticatedImageTabs({
       const data = (await response.json()) as { asset?: AssetItem };
       if (!data.asset) throw new Error('Missing generated asset');
 
-      onInsert(data.asset.dataUrl, data.asset.name);
+      onInsert(data.asset.url || data.asset.dataUrl, data.asset.name);
       setPrompt('');
       setStatus(t.generated, 'success');
       onClose();
@@ -234,10 +234,10 @@ function AuthenticatedImageTabs({
           {assets.length === 0 && !loading ? <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">{t.noImageAssets}</div> : null}
           {assets.map((asset) => (
             <Button key={asset.assetId} type="button" variant="ghost" className={`${cardShellClassName} grid h-auto gap-2 p-2 text-left whitespace-normal`} onClick={() => {
-              onInsert(asset.dataUrl, asset.name);
+              onInsert(asset.url || asset.dataUrl, asset.name);
               onClose();
             }}>
-              <img className="aspect-video w-full rounded-lg object-cover" src={asset.dataUrl} alt={asset.name} />
+              <img className="aspect-video w-full rounded-lg object-cover" src={asset.url || asset.dataUrl} alt={asset.name} />
               <span>{asset.name}</span>
             </Button>
           ))}

@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Circle, Group, Layer, Line, Rect, Stage, Transformer } from 'react-konva';
 import type Konva from 'konva';
+import { MousePointer2 } from 'lucide-react';
 import { Textarea } from '@/components/ui/textarea';
+import { showToast } from '@/lib/notifications';
 import type { BoardShape, Point, Tool } from '@/types';
 import { GRID_SIZE, MAX_SCALE, MIN_SCALE, createId, getConnectorEndpointsForShapes, getPointer, getRenderedBounds, getShapeBounds, hasPosition, hasBounds, movePositionedShapeInShapes, translateConnectorPoints, getCardinalSide, getCardinalPointForSide, getConnectorPointsForShapes } from '../canvasGeometry';
 import type { ConnectorShape } from '../canvasGeometry';
@@ -10,6 +12,11 @@ import type { CanvasBoardProps, EditableShape, SnapPreview, TextEditorState } fr
 import { updateShapeTextAndAutoHeight, estimateMarkdownTextHeight } from '../textSizing';
 import { ShapeNode } from './ShapeNode';
 import type { ShapeNodeCallbacks } from './ShapeNode';
+
+/** Fixed accent for canvas selection handles — intentionally distinct from user
+ *  content and the theme accent so handles never blend into drawn shapes. */
+const CANVAS_HANDLE_ACCENT = '#0891b2';
+const CANVAS_HANDLE_FILL = '#ffffff';
 
 export const textEditorTextareaClassName =
   'fixed z-30 resize-none rounded-none border-0 bg-transparent p-0 text-slate-700 shadow-none outline-none focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent';
@@ -69,6 +76,7 @@ export function CanvasBoard({
   const [loadedImages, setLoadedImages] = useState<Record<string, HTMLImageElement>>({});
   const [textEditor, setTextEditor] = useState<TextEditorState | null>(null);
   const [spacePressed, setSpacePressed] = useState(false);
+  const [multiSelectedIds, setMultiSelectedIds] = useState<string[]>([]);
   const [snapPreview, setSnapPreview] = useState<SnapPreview | null>(null);
   const [stageSize, setStageSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
   const textEditorElementRef = useRef<HTMLTextAreaElement | null>(null);
@@ -90,6 +98,19 @@ export function CanvasBoard({
 
   const propsRef = useRef({ onShapesChange, onShapesPreview, onSelect, onToolChange, onArticleOpen, onViewportChange });
   propsRef.current = { onShapesChange, onShapesPreview, onSelect, onToolChange, onArticleOpen, onViewportChange };
+
+  // Multi-select: effective IDs are either the explicit multi-selection (Cmd+A)
+  // or the single parent-managed selection.
+  const effectiveSelectedIds = useMemo(
+    () => multiSelectedIds.length > 0 ? multiSelectedIds : (selectedId ? [selectedId] : []),
+    [multiSelectedIds, selectedId],
+  );
+
+  // Clear multi-select on any single-click selection.
+  const selectSingle = useCallback((id?: string) => {
+    setMultiSelectedIds([]);
+    onSelect(id);
+  }, [onSelect]);
 
   // During a gesture the props.shapes can lag one frame behind the last
   // preview, so event handlers always read through here.
@@ -187,18 +208,24 @@ export function CanvasBoard({
   }, [textEditor?.shapeId]);
 
   useEffect(() => {
-    const selectedShape = selectedId ? shapes.find((shape) => shape.id === selectedId) : undefined;
-    const node =
-      selectedId && shouldShowTransformerForShape(selectedId, selectedShape?.type, textEditor)
-        ? shapeRefs.current[selectedId]
-        : undefined;
-    if (node && transformerRef.current) {
-      transformerRef.current.nodes([node]);
+    if (!transformerRef.current) return;
+
+    // Multi-select: show transformer around all selected nodes
+    const nodes = effectiveSelectedIds
+      .map((id) => {
+        const shape = shapes.find((s) => s.id === id);
+        if (!shape || !shouldShowTransformerForShape(id, shape.type, textEditor)) return null;
+        return shapeRefs.current[id];
+      })
+      .filter((n): n is Konva.Node => n != null);
+
+    if (nodes.length > 0) {
+      transformerRef.current.nodes(nodes);
       transformerRef.current.getLayer()?.batchDraw();
     } else {
-      transformerRef.current?.nodes([]);
+      transformerRef.current.nodes([]);
     }
-  }, [selectedId, shapes, textEditor]);
+  }, [effectiveSelectedIds, shapes, textEditor]);
 
   useEffect(() => {
     shapes.forEach((shape) => {
@@ -232,11 +259,59 @@ export function CanvasBoard({
         return;
       }
 
-      if (isEditingText || !selectedId || (event.key !== 'Delete' && event.key !== 'Backspace')) return;
+      if (isEditingText) return;
 
-      event.preventDefault();
-      onShapesChange(shapes.filter((shape) => shape.id !== selectedId));
-      onSelect(undefined);
+      // Cmd/Ctrl+A: select all shapes
+      if ((event.metaKey || event.ctrlKey) && event.key === 'a') {
+        event.preventDefault();
+        const allIds = shapes.filter((s) => s.type !== 'connector').map((s) => s.id);
+        if (allIds.length === 0) return;
+        setMultiSelectedIds(allIds);
+        onSelect(allIds[0]);
+        return;
+      }
+
+      // Tab / Shift+Tab: cycle selection through shapes
+      if (event.key === 'Tab' && shapes.length > 0) {
+        event.preventDefault();
+        const selectableShapes = shapes.filter((s) => s.type !== 'connector');
+        if (selectableShapes.length === 0) return;
+        const currentIndex = selectedId ? selectableShapes.findIndex((s) => s.id === selectedId) : -1;
+        const nextIndex = event.shiftKey
+          ? (currentIndex <= 0 ? selectableShapes.length - 1 : currentIndex - 1)
+          : (currentIndex + 1) % selectableShapes.length;
+        selectSingle(selectableShapes[nextIndex].id);
+        return;
+      }
+
+      const ids = effectiveSelectedIds;
+      const idSet = new Set(ids);
+
+      // Arrow keys: nudge all selected shapes (1px, or 10px with Shift)
+      if (ids.length > 0 && (event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        event.preventDefault();
+        const step = event.shiftKey ? 10 : 1;
+        const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0;
+        const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
+        onShapesChange(
+          shapes.map((s) => {
+            if (!idSet.has(s.id)) return s;
+            if (hasPosition(s)) return { ...s, x: s.x + dx, y: s.y + dy } as BoardShape;
+            if ('points' in s) return { ...s, points: translateConnectorPoints(s.points, dx, dy) } as BoardShape;
+            return s;
+          }),
+        );
+        return;
+      }
+
+      // Delete / Backspace: remove all selected shapes with undo hint
+      if (ids.length > 0 && (event.key === 'Delete' || event.key === 'Backspace')) {
+        event.preventDefault();
+        onShapesChange(shapes.filter((shape) => !idSet.has(shape.id)));
+        selectSingle(undefined);
+        showToast(t.shapeDeleted, 'info');
+        return;
+      }
     };
 
     const handleKeyUp = (event: KeyboardEvent) => {
@@ -251,7 +326,7 @@ export function CanvasBoard({
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [onSelect, onShapesChange, selectedId, shapes]);
+  }, [effectiveSelectedIds, onSelect, onShapesChange, selectSingle, selectedId, shapes, t.shapeDeleted]);
 
   const findConnector = (connectorId: string) =>
     latestShapes().find((shape): shape is ConnectorShape => shape.id === connectorId && shape.type === 'connector');
@@ -395,6 +470,9 @@ export function CanvasBoard({
   const handlePointerDown = (event: Konva.KonvaEventObject<PointerEvent>) => {
     const stage = stageRef.current;
     if (!stage) return;
+
+    // Any pointer interaction clears multi-select (Cmd+A)
+    if (multiSelectedIds.length > 0) setMultiSelectedIds([]);
 
     const clickedCanvas = event.target === stage;
     if (activeTool === 'select' && !spacePressed && clickedCanvas) {
@@ -696,11 +774,13 @@ export function CanvasBoard({
   }, [commitShapes, latestShapes]);
 
   // Stable callbacks so memoized ShapeNodes skip re-rendering untouched shapes.
+  const selectSingleRef = useRef(selectSingle);
+  selectSingleRef.current = selectSingle;
   const shapeCallbacks = useMemo<ShapeNodeCallbacks>(() => ({
     registerNode: (id, node) => {
       shapeRefs.current[id] = node;
     },
-    onSelectShape: (id) => propsRef.current.onSelect(id),
+    onSelectShape: (id) => selectSingleRef.current(id),
     onShapeDragMove: handleShapeDragMove,
     onShapeDragEnd: handleShapeDragEnd,
     onShapeTransformEnd: handleShapeTransformEnd,
@@ -759,7 +839,7 @@ export function CanvasBoard({
           onClick={(event) => { event.cancelBubble = true; onSelect(connector.id); }}
           onTap={(event) => { event.cancelBubble = true; onSelect(connector.id); }}
         />
-        <Circle radius={handleRadius} fill="#ffffff" stroke="#0891b2" strokeWidth={handleStroke} listening={false} />
+        <Circle radius={handleRadius} fill={CANVAS_HANDLE_FILL} stroke={CANVAS_HANDLE_ACCENT} strokeWidth={handleStroke} listening={false} />
       </Group>
     );
 
@@ -803,7 +883,7 @@ export function CanvasBoard({
           {/* Guide lines from endpoints to control point */}
           <Line
             points={[start.x, start.y, q.x, q.y, end.x, end.y]}
-            stroke="#0891b2"
+            stroke={CANVAS_HANDLE_ACCENT}
             strokeWidth={1 / scale}
             dash={[6 / scale, 4 / scale]}
             opacity={isCurve ? 0.4 : 0.2}
@@ -847,8 +927,8 @@ export function CanvasBoard({
             {/* Visual handle - different style for straight midpoint vs curve control point */}
             <Circle
               radius={cpRadius}
-              fill={isCurve ? '#0891b2' : '#ffffff'}
-              stroke={isCurve ? '#ffffff' : '#0891b2'}
+              fill={isCurve ? CANVAS_HANDLE_ACCENT : CANVAS_HANDLE_FILL}
+              stroke={isCurve ? CANVAS_HANDLE_FILL : CANVAS_HANDLE_ACCENT}
               strokeWidth={cpStroke}
               dash={isCurve ? undefined : [3 / scale, 2 / scale]}
               listening={false}
@@ -880,9 +960,9 @@ export function CanvasBoard({
 
     return (
       <Group listening={false}>
-        <Rect x={x} y={y} width={width} height={height} stroke="#0891b2" strokeWidth={2} dash={[8, 6]} cornerRadius={12} fill="rgba(8, 145, 178, 0.07)" />
-        <Circle x={snapPreview.point.x} y={snapPreview.point.y} radius={10} fill="#ffffff" stroke="#0891b2" strokeWidth={3} />
-        <Circle x={snapPreview.point.x} y={snapPreview.point.y} radius={4} fill="#0891b2" />
+        <Rect x={x} y={y} width={width} height={height} stroke={CANVAS_HANDLE_ACCENT} strokeWidth={2} dash={[8, 6]} cornerRadius={12} fill="rgba(8, 145, 178, 0.07)" />
+        <Circle x={snapPreview.point.x} y={snapPreview.point.y} radius={10} fill={CANVAS_HANDLE_FILL} stroke={CANVAS_HANDLE_ACCENT} strokeWidth={3} />
+        <Circle x={snapPreview.point.x} y={snapPreview.point.y} radius={4} fill={CANVAS_HANDLE_ACCENT} />
       </Group>
     );
   };
@@ -892,9 +972,9 @@ export function CanvasBoard({
   const baseGridCell = GRID_SIZE * scale;
   const gridCell = baseGridCell < 14 ? baseGridCell * 4 : baseGridCell;
   const gridStyle: CSSProperties = {
-    backgroundColor: '#f7f8fa',
+    backgroundColor: 'var(--surface-subtle, #f7f8fa)',
     backgroundImage:
-      'linear-gradient(90deg, rgba(31,35,40,0.055) 1px, transparent 1px), linear-gradient(rgba(31,35,40,0.055) 1px, transparent 1px)',
+      'linear-gradient(90deg, rgba(31,41,55,0.055) 1px, transparent 1px), linear-gradient(rgba(31,41,55,0.055) 1px, transparent 1px)',
     backgroundSize: `${gridCell}px ${gridCell}px`,
     backgroundPosition: `${position.x}px ${position.y}px`,
   };
@@ -943,9 +1023,18 @@ export function CanvasBoard({
           ))}
           {renderSnapPreview()}
           {renderConnectorHandles()}
-          <Transformer ref={transformerRef} rotateEnabled={false} borderStroke="#0891b2" anchorFill="#ffffff" anchorStroke="#0891b2" anchorSize={9} />
+          <Transformer ref={transformerRef} rotateEnabled={false} borderStroke={CANVAS_HANDLE_ACCENT} anchorFill={CANVAS_HANDLE_FILL} anchorStroke={CANVAS_HANDLE_ACCENT} anchorSize={9} />
         </Layer>
       </Stage>
+      {/* Empty canvas hint — shown when no shapes exist and no tool is active */}
+      {shapes.length === 0 && activeTool === 'select' && !textEditor ? (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+          <div className="pointer-events-auto flex items-center gap-2.5 rounded-xl border border-slate-200/60 bg-white/90 px-5 py-3 shadow-sm backdrop-blur-sm">
+            <MousePointer2 size={16} className="shrink-0 text-slate-400" />
+            <span className="text-sm font-semibold text-slate-500">{t.canvasEmptyHint}</span>
+          </div>
+        </div>
+      ) : null}
       {textEditor ? (() => {
         const editingShape = shapes.find((s) => s.id === textEditor.shapeId);
         let dynamicHeight = textEditor.height;

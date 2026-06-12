@@ -2,6 +2,8 @@ import { useAuth } from '@clerk/clerk-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Outlet, useNavigate, useRouteContext } from '@tanstack/react-router';
+import { Dialog } from 'radix-ui';
+import { X } from 'lucide-react';
 import { AgentSelect } from '@/features/agents/components/AgentSelect';
 import { ArticleInsertModal } from './components/ArticleInsertModal';
 import { BillingModal } from './components/BillingModal';
@@ -682,6 +684,7 @@ export function App() {
           void navigate({ to: '/boards/$boardId', params: { boardId: nextBoardId } });
         },
         onError: (err) => {
+          // Keep modal open and prompt intact so the user can retry
           notify(err instanceof Error ? err.message : t.boardGenerateFailed, 'error');
         },
       },
@@ -924,44 +927,31 @@ export function App() {
         t={t}
         onClose={() => setBillingModalOpen(false)}
       />
-      {aiBoardOpen ? (
-        <div
-          className="fixed inset-0 z-[110] grid place-items-center bg-slate-950/35 p-5 backdrop-blur-sm"
-          role="presentation"
-          onMouseDown={() =>
-            aiBoardGenerating ? undefined : setAiBoardOpen(false)
-          }
-        >
-          <section
-            className="grid max-h-[min(840px,calc(100vh-40px))] w-[min(720px,calc(100vw-40px))] gap-4 overflow-auto rounded-lg border border-[color:var(--line)] bg-white/95 p-5 shadow-sm backdrop-blur-md"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="ai-board-title"
-            onMouseDown={(event) => event.stopPropagation()}
-          >
+      <Dialog.Root open={aiBoardOpen} onOpenChange={(open) => { if (!aiBoardGenerating) setAiBoardOpen(open); }}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-[110] bg-slate-950/35 backdrop-blur-sm data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0" />
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-[110] grid max-h-[min(840px,calc(100vh-40px))] w-[min(720px,calc(100vw-40px))] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-auto rounded-lg border border-[color:var(--line)] bg-white/95 p-5 shadow-sm backdrop-blur-md data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95">
             <div className="flex items-start justify-between gap-4 max-[680px]:flex-col">
               <div>
-                <h2
-                  className="m-0 text-xl font-black text-slate-950"
-                  id="ai-board-title"
-                >
+                <Dialog.Title className="m-0 text-xl font-black text-slate-950">
                   {t.aiGenerateBoardTitle}
-                </h2>
-                <p className="m-0 text-sm text-slate-500">
+                </Dialog.Title>
+                <Dialog.Description className="m-0 text-sm text-slate-500">
                   {t.aiGenerateBoardSubtitle}
-                </p>
+                </Dialog.Description>
               </div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                title={t.close}
-                aria-label={t.close}
-                disabled={aiBoardGenerating}
-                onClick={() => setAiBoardOpen(false)}
-              >
-                X
-              </Button>
+              <Dialog.Close asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  title={t.close}
+                  aria-label={t.close}
+                  disabled={aiBoardGenerating}
+                >
+                  <X size={16} />
+                </Button>
+              </Dialog.Close>
             </div>
             <Textarea
               value={aiBoardPrompt}
@@ -986,14 +976,15 @@ export function App() {
               onChange={setAiBoardAgentId}
             />
             <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                disabled={aiBoardGenerating}
-                onClick={() => setAiBoardOpen(false)}
-              >
-                {t.close}
-              </Button>
+              <Dialog.Close asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={aiBoardGenerating}
+                >
+                  {t.close}
+                </Button>
+              </Dialog.Close>
               <Button
                 type="button"
                 disabled={aiBoardGenerating || !aiBoardPrompt.trim()}
@@ -1002,9 +993,9 @@ export function App() {
                 {aiBoardGenerating ? t.generatingBoard : t.generate}
               </Button>
             </div>
-          </section>
-        </div>
-      ) : null}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
         <Toaster richColors position="bottom-right" />
       </div>
     </AppContext.Provider>

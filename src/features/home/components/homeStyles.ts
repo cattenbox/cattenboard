@@ -145,7 +145,7 @@ export const agentPreviewClassName = `${boardPreviewClassName} place-items-cente
 
 export const assetGridClassName = 'grid flex-1 grid-cols-[repeat(auto-fill,minmax(240px,280px))] items-start justify-start gap-4';
 
-export const assetCardClassName = `${cardShellClassName} relative grid min-w-0 overflow-hidden`;
+export const assetCardClassName = `${cardShellClassName} group relative grid min-w-0 overflow-hidden`;
 
 export const assetPreviewClassName = 'grid min-h-[164px] w-full place-items-center overflow-hidden bg-slate-100';
 
