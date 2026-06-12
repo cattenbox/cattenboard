@@ -1,0 +1,280 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-06-12T00:00:00Z",
+  "title": "Design System: Cattenbox",
+  "extensions": {
+    "colorMeta": {
+      "theme-blue": {
+        "role": "primary",
+        "displayName": "Studio Blue",
+        "canonical": "oklch(0.546 0.218 262)",
+        "tonalRamp": [
+          "oklch(0.15 0.06 262)",
+          "oklch(0.25 0.10 262)",
+          "oklch(0.35 0.14 262)",
+          "oklch(0.45 0.18 262)",
+          "oklch(0.546 0.218 262)",
+          "oklch(0.65 0.18 262)",
+          "oklch(0.78 0.12 262)",
+          "oklch(0.92 0.04 262)"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "oklch(0.145 0 0)",
+        "tonalRamp": [
+          "oklch(0.145 0 0)",
+          "oklch(0.25 0 0)",
+          "oklch(0.37 0 0)",
+          "oklch(0.50 0 0)",
+          "oklch(0.62 0 0)",
+          "oklch(0.75 0 0)",
+          "oklch(0.87 0 0)",
+          "oklch(0.97 0 0)"
+        ]
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "Surface",
+        "canonical": "oklch(1 0 0)",
+        "tonalRamp": [
+          "oklch(0.145 0 0)",
+          "oklch(0.269 0 0)",
+          "oklch(0.439 0 0)",
+          "oklch(0.556 0 0)",
+          "oklch(0.708 0 0)",
+          "oklch(0.87 0 0)",
+          "oklch(0.97 0 0)",
+          "oklch(1 0 0)"
+        ]
+      },
+      "surface-subtle": {
+        "role": "neutral",
+        "displayName": "Surface Subtle",
+        "canonical": "oklch(0.975 0 0)"
+      },
+      "muted-soft": {
+        "role": "neutral",
+        "displayName": "Muted Soft",
+        "canonical": "oklch(0.556 0 0)"
+      },
+      "destructive-light": {
+        "role": "semantic",
+        "displayName": "Error Rose",
+        "canonical": "oklch(0.577 0.245 27.325)",
+        "tonalRamp": [
+          "oklch(0.20 0.06 25)",
+          "oklch(0.30 0.10 25)",
+          "oklch(0.40 0.15 26)",
+          "oklch(0.50 0.20 27)",
+          "oklch(0.577 0.245 27)",
+          "oklch(0.70 0.19 22)",
+          "oklch(0.82 0.10 20)",
+          "oklch(0.94 0.03 20)"
+        ]
+      },
+      "success": {
+        "role": "semantic",
+        "displayName": "Success Teal",
+        "canonical": "oklch(0.55 0.12 180)",
+        "tonalRamp": [
+          "oklch(0.18 0.04 175)",
+          "oklch(0.28 0.06 177)",
+          "oklch(0.38 0.08 178)",
+          "oklch(0.48 0.10 179)",
+          "oklch(0.55 0.12 180)",
+          "oklch(0.68 0.10 178)",
+          "oklch(0.80 0.06 176)",
+          "oklch(0.93 0.02 175)"
+        ]
+      },
+      "warning": {
+        "role": "semantic",
+        "displayName": "Warning Amber",
+        "canonical": "oklch(0.62 0.17 70)",
+        "tonalRamp": [
+          "oklch(0.20 0.04 65)",
+          "oklch(0.30 0.07 67)",
+          "oklch(0.40 0.10 68)",
+          "oklch(0.52 0.14 69)",
+          "oklch(0.62 0.17 70)",
+          "oklch(0.73 0.14 72)",
+          "oklch(0.84 0.08 75)",
+          "oklch(0.94 0.03 78)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Landing page hero headline only. Never used inside the app shell."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Page titles: boards list, articles list, home sections."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Card titles, panel headers, modal titles. The workhorse heading level."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Standard readable text. Descriptions, previews, help text."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Inspector field labels, metadata, timestamps. Tracked for legibility."
+      }
+    },
+    "shadows": [
+      {
+        "name": "hairline",
+        "value": "0 1px 2px rgba(15, 23, 42, 0.08)",
+        "purpose": "Minimum elevation. Cards at rest, input fields."
+      },
+      {
+        "name": "soft",
+        "value": "0 8px 26px rgba(31, 41, 55, 0.08)",
+        "purpose": "Medium elevation. Glass panels, floating toolbars."
+      },
+      {
+        "name": "glass",
+        "value": "0 8px 32px rgba(15, 23, 42, 0.06)",
+        "purpose": "Glass-panel shadow. Paired with backdrop-blur-md."
+      },
+      {
+        "name": "popup",
+        "value": "0 8px 24px rgba(15, 23, 42, 0.12)",
+        "purpose": "Dropdown menus, popovers, context menus."
+      },
+      {
+        "name": "theme-glow",
+        "value": "0 10px 22px rgba(var(--theme-rgb), 0.20)",
+        "purpose": "Primary buttons only. Colored shadow using active theme."
+      },
+      {
+        "name": "status-glow",
+        "value": "0 0 8px rgba(16, 185, 129, 0.4)",
+        "purpose": "Saved-status indicator dot. Small, bright."
+      }
+    ],
+    "motion": [
+      {
+        "name": "spring-interactive",
+        "value": "{ type: 'spring', stiffness: 450, damping: 30 }",
+        "purpose": "Default spring for interactive elements. Toolbar buttons, card hovers."
+      },
+      {
+        "name": "ease-standard",
+        "value": "200ms ease-out",
+        "purpose": "Standard CSS transitions. Focus rings, color shifts, border changes."
+      },
+      {
+        "name": "ease-entrance",
+        "value": "150ms ease-out",
+        "purpose": "Dropdown/popover entrance animations. Fade + zoom-in."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "mobile",
+        "value": "1050px",
+        "purpose": "Primary breakpoint. Sidebar collapses, toolbar repositions, inspector hides."
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Main action button. Theme-colored with glow shadow and spring interaction.",
+      "html": "<button class=\"ds-btn-primary\">Get Started</button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 10px; background: #2563eb; color: #fff; font-family: 'Geist Variable', ui-sans-serif, system-ui, sans-serif; font-size: 14px; font-weight: 500; white-space: nowrap; border: 1px solid #2563eb; border-radius: 10px; box-shadow: 0 10px 22px rgba(37, 99, 235, 0.20); cursor: pointer; transition: background 0.2s ease-out, box-shadow 0.2s ease-out, transform 0.15s ease-out; } .ds-btn-primary:hover { background: #1d4ed8; border-color: #1d4ed8; transform: scale(1.02); } .ds-btn-primary:active { transform: scale(0.94); } .ds-btn-primary:focus-visible { outline: none; box-shadow: 0 10px 22px rgba(37, 99, 235, 0.20), 0 0 0 3px rgba(37, 99, 235, 0.24); }"
+    },
+    {
+      "name": "Ghost Button",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Transparent button for secondary actions. Fills with theme wash on hover.",
+      "html": "<button class=\"ds-btn-ghost\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 5v14M5 12h14\"/></svg> Add</button>",
+      "css": ".ds-btn-ghost { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 10px; background: transparent; color: #475569; font-family: 'Geist Variable', ui-sans-serif, system-ui, sans-serif; font-size: 14px; font-weight: 500; white-space: nowrap; border: none; border-radius: 10px; cursor: pointer; transition: background 0.2s ease-out, color 0.2s ease-out, transform 0.15s ease-out; } .ds-btn-ghost:hover { background: rgba(37, 99, 235, 0.08); color: #334155; } .ds-btn-ghost:active { transform: scale(0.94); } .ds-btn-ghost:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.24); }"
+    },
+    {
+      "name": "Input Field",
+      "kind": "input",
+      "refersTo": "input-default",
+      "description": "Standard text input. Clean border, theme-colored focus ring.",
+      "html": "<input class=\"ds-input\" type=\"text\" placeholder=\"Search boards...\" />",
+      "css": ".ds-input { display: block; width: 100%; height: 32px; padding: 4px 10px; background: #ffffff; color: #171717; font-family: 'Geist Variable', ui-sans-serif, system-ui, sans-serif; font-size: 14px; border: 1px solid oklch(0.922 0 0); border-radius: 10px; transition: border-color 0.2s ease-out, box-shadow 0.2s ease-out; } .ds-input::placeholder { color: #6b7280; } .ds-input:focus { outline: none; border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12); } .ds-input:disabled { opacity: 0.5; pointer-events: none; }"
+    },
+    {
+      "name": "Glass Panel",
+      "kind": "card",
+      "refersTo": "card-panel",
+      "description": "Floating glass panel for toolbar, topbar, and inspector. The signature Cattenbox element.",
+      "html": "<div class=\"ds-glass-panel\"><span style=\"font-size:12px;font-weight:700;color:#6b7280\">Panel Content</span></div>",
+      "css": ".ds-glass-panel { padding: 16px; background: rgba(255, 255, 255, 0.96); border: 1px solid rgba(255, 255, 255, 0.20); border-radius: 14px; box-shadow: 0 8px 32px rgba(15, 23, 42, 0.06); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }"
+    },
+    {
+      "name": "Toolbar Button (Active)",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Active tool state in the canvas toolbar. Theme wash background with theme border.",
+      "html": "<button class=\"ds-toolbar-btn ds-toolbar-btn--active\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 3l7.07 16.97 2.51-7.39 7.39-2.51L3 3z\"/></svg></button>",
+      "css": ".ds-toolbar-btn { display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; background: transparent; border: none; border-radius: 10px; color: #475569; cursor: pointer; transition: background 0.15s ease-out, transform 0.15s ease-out; } .ds-toolbar-btn:hover { background: rgba(37, 99, 235, 0.08); transform: scale(1.08); } .ds-toolbar-btn:active { transform: scale(0.94); } .ds-toolbar-btn--active { background: rgba(37, 99, 235, 0.10); border: 1px solid rgba(37, 99, 235, 0.20); color: #2563eb; }"
+    },
+    {
+      "name": "Toast (Success)",
+      "kind": "custom",
+      "refersTo": "button-primary",
+      "description": "Success notification toast. Semi-transparent teal background with backdrop blur.",
+      "html": "<div class=\"ds-toast ds-toast--success\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"m9 12 2 2 4-4\"/></svg><div><div class=\"ds-toast-title\">Saved</div><div class=\"ds-toast-desc\">Board saved successfully</div></div></div>",
+      "css": ".ds-toast { display: flex; align-items: flex-start; gap: 10px; padding: 14px; background: rgba(255, 255, 255, 0.88); border: 1px solid rgba(226, 232, 240, 0.8); border-radius: 12px; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); color: #0f172a; font-family: 'Geist Variable', ui-sans-serif, system-ui, sans-serif; } .ds-toast--success { background: rgba(240, 253, 250, 0.92); border-color: rgba(45, 212, 191, 0.35); color: #0d9488; } .ds-toast-title { font-size: 14px; font-weight: 700; } .ds-toast-desc { font-size: 12px; opacity: 0.8; margin-top: 2px; }"
+    },
+    {
+      "name": "Empty State Pill",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Suggestion pill in empty states. Rounded-full with subtle border and hover lift.",
+      "html": "<button class=\"ds-pill\">Create a board</button>",
+      "css": ".ds-pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; background: transparent; color: #475569; font-family: 'Geist Variable', ui-sans-serif, system-ui, sans-serif; font-size: 11px; font-weight: 700; border: 1px solid oklch(0.922 0 0); border-radius: 9999px; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); cursor: pointer; transition: transform 0.2s ease-out, box-shadow 0.2s ease-out, background 0.2s ease-out; } .ds-pill:hover { transform: translateY(-2px); box-shadow: 0 4px 12px rgba(15, 23, 42, 0.10); background: rgba(37, 99, 235, 0.04); } .ds-pill:active { transform: translateY(0); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Bright Studio",
+    "overview": "Cattenbox's visual system is a creative studio with good light and clean surfaces — professional but never sterile, with personality tucked into the corners. The interface serves knowledge workers who arrive with intent: brainstorm, draft, generate, organize. Every visual decision prioritizes their work over the tool's presence.\n\nThe system runs on a single typeface (Geist Variable) across all weights, a dynamic theme color that users choose from seven options, and glass-layered floating panels that hover above the infinite canvas without obscuring it. Color strategy is Restrained: tinted neutrals dominate, with the theme accent reserved for primary actions, active selection, and state indicators — never decoration.\n\nThis system explicitly rejects enterprise density (no Confluence/Jira chrome, no toolbar walls) and cold brutalism (no stripped-down austerity). Cattenbox has warmth — the cat branding is a wink, not a costume — but that warmth lives in motion, copy, and micro-interactions, not in loud visual treatment.",
+    "keyCharacteristics": [
+      "Glass-layered panels with backdrop blur over the canvas",
+      "Tactile spring animations on every interactive element",
+      "Seven user-selectable theme colors, all structurally identical",
+      "Single typeface (Geist Variable) spanning display to label",
+      "Progressive disclosure: power reveals itself with use"
+    ],
+    "rules": [
+      { "name": "The One Accent Rule", "body": "The theme color is used on primary buttons, active indicators, focus rings, and the 8% soft wash — nothing else. Its restraint is what makes it meaningful. If a second accent color appears, the system has broken.", "section": "colors" },
+      { "name": "The Transparent Border Rule", "body": "Borders use rgba-based transparency (rgba(31, 41, 55, 0.12)), not fixed hex grays. This lets them adapt naturally to any surface, including glass panels and dark mode, without maintaining separate border tokens per context.", "section": "colors" },
+      { "name": "The Weight Hierarchy Rule", "body": "Geist's weight range is the primary hierarchy tool: 900 → 800 → 700 → 400. Size changes are secondary. A 14px bold label and a 14px normal body paragraph are visually distinct through weight alone.", "section": "typography" },
+      { "name": "The Ambient Shadow Rule", "body": "All shadows use blur ≥ 24px and opacity ≤ 12%. No crisp, dark drop shadows. If a shadow looks like it was cast by a directional light source, it's too strong. The only exceptions are the theme glow on primary buttons (deliberate, branded) and status glow indicators (small, functional).", "section": "elevation" }
+    ],
+    "dos": [
+      "Do use the glass-panel class for any floating UI that overlaps the canvas.",
+      "Do use spring animations (type: 'spring', stiffness: 450, damping: 30) for interactive feedback.",
+      "Do keep the theme color at ≤10% surface coverage.",
+      "Do use transparent borders (rgba(31, 41, 55, 0.12)) instead of fixed hex grays.",
+      "Do test all components at both the default blue theme and at least one warm theme (amber or rose).",
+      "Do respect prefers-reduced-motion: replace spring animations with instant state changes."
+    ],
+    "donts": [
+      "Don't add a second accent color. The system is mono-accent by design.",
+      "Don't use heavy or dark drop shadows. All shadows stay ambient (blur ≥ 24px, opacity ≤ 12%).",
+      "Don't build dense toolbar rows or stacked chrome.",
+      "Don't strip warmth from empty states, loading states, or error messages.",
+      "Don't use glassmorphism decoratively. Reserved for functional floating UI only.",
+      "Don't use fixed gray hex codes for borders when a transparent alternative exists.",
+      "Don't animate layout properties when transform + opacity can achieve the same effect.",
+      "Don't use z-index values outside the established scale (50 → 60 → 110 → 120 → 130 → 140 → 150)."
+    ]
+  }
+}
