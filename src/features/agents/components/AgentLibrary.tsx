@@ -196,7 +196,6 @@ function AgentEditor({
       setName(data.agent.name || t.untitledAgent);
       setPrompt(data.agent.prompt || '');
       markClean();
-      onNotify?.(t.loaded, 'success');
     } catch {
       setCurrentAgentId(nextAgentId);
       setWorkspaceId(initialWorkspaceId);
@@ -209,7 +208,7 @@ function AgentEditor({
       loadingRef.current = false;
       setLoading(false);
     }
-  }, [endpoint, getAgentToken, initialProjectId, initialWorkspaceId, markClean, onNotify, t.agentLoadFailed, t.loaded, t.untitledAgent]);
+  }, [endpoint, getAgentToken, initialProjectId, initialWorkspaceId, markClean, onNotify, t.agentLoadFailed, t.untitledAgent]);
 
   const saveAgent = useCallback(async (mode: 'manual' | 'auto' = 'manual') => {
     if (!endpoint) {

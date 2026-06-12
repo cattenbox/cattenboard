@@ -2,7 +2,7 @@ export const pageGridBackgroundClassName =
   'page-grid-background';
 
 export const gridPageClassName =
-  `h-screen overflow-auto p-0 ${pageGridBackgroundClassName}`;
+  `h-screen overflow-hidden p-0 ${pageGridBackgroundClassName}`;
 
 export const authActionsClassName = 'fixed right-6 top-6 z-50 flex items-center gap-2';
 
@@ -23,7 +23,7 @@ export const appShellClassName =
   `flex min-h-screen w-full overflow-x-hidden [min-height:100dvh] ${pageGridBackgroundClassName} max-[1050px]:flex-col`;
 
 export const sidebarClassName =
-  'sticky top-0 z-50 flex h-screen w-[var(--sidebar-width,64px)] min-w-[var(--sidebar-width,64px)] max-w-[var(--sidebar-width,64px)] shrink-0 basis-[var(--sidebar-width,64px)] overflow-y-auto overflow-x-hidden flex-col items-center gap-2 rounded-none border-0 border-r border-[color:var(--line)] bg-white/95 px-2.5 py-3 text-sidebar-foreground shadow-none backdrop-blur max-[1050px]:sticky max-[1050px]:top-0 max-[1050px]:h-auto max-[1050px]:min-h-0 max-[1050px]:w-full max-[1050px]:min-w-0 max-[1050px]:max-w-none max-[1050px]:basis-auto max-[1050px]:overflow-visible max-[1050px]:flex-row max-[1050px]:border-r-0 max-[1050px]:border-b max-[1050px]:px-3 max-[1050px]:py-2';
+  'z-50 flex h-screen w-[var(--sidebar-width,64px)] min-w-[var(--sidebar-width,64px)] max-w-[var(--sidebar-width,64px)] shrink-0 basis-[var(--sidebar-width,64px)] overflow-y-auto overflow-x-hidden flex-col items-center gap-2 rounded-none border-0 border-r border-[color:var(--line)] bg-white/95 px-2.5 py-3 text-sidebar-foreground shadow-none backdrop-blur max-[1050px]:h-auto max-[1050px]:min-h-0 max-[1050px]:w-full max-[1050px]:min-w-0 max-[1050px]:max-w-none max-[1050px]:basis-auto max-[1050px]:overflow-visible max-[1050px]:flex-row max-[1050px]:border-r-0 max-[1050px]:border-b max-[1050px]:px-3 max-[1050px]:py-2';
 
 export const sidebarContentClassName = 'w-full items-center p-0';
 
@@ -54,7 +54,7 @@ export const brandMarkClassName =
   'h-[30px] w-[30px] overflow-hidden rounded-lg border border-[color:var(--line)] bg-white bg-[url(/assets/cattenbox-icon.png)] bg-cover bg-center shadow-sm';
 
 export const mainClassName =
-  'min-w-0 flex-1 px-[clamp(24px,5vw,72px)] pb-14 pt-10 max-[1050px]:px-4 max-[1050px]:py-6';
+  'min-w-0 flex-1 overflow-y-auto px-[clamp(24px,5vw,72px)] pb-14 pt-10 max-[1050px]:px-4 max-[1050px]:py-6';
 
 export const contentClassName = 'mx-auto grid w-full max-w-[1480px] gap-6';
 

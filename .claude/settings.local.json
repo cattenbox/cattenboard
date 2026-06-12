@@ -3,7 +3,23 @@
     "allow": [
       "WebSearch",
       "WebFetch(domain:clerk.com)",
-      "Bash(npx tsc:*)"
+      "Bash(npx tsc:*)",
+      "Bash(git checkout:*)",
+      "Bash(bunx tsc:*)",
+      "Bash(bun test:*)",
+      "Bash(node:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(git push:*)",
+      "Bash(gh pr:*)",
+      "Bash(curl:*)",
+      "mcp__plugin_supabase_supabase__get_project_url",
+      "mcp__plugin_supabase_supabase__execute_sql",
+      "Bash(cat:*)",
+      "mcp__plugin_supabase_supabase__apply_migration",
+      "Bash(IMPECCABLE_CRITIQUE_META='{\"target\":\"src/components/LandingPage.tsx\",\"total_score\":23,\"p0_count\":0,\"p1_count\":2}' node:*)",
+      "Bash(bunx tsx -e ':*)",
+      "Bash(bunx tsx:*)"
     ]
   }
 }
