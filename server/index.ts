@@ -2122,7 +2122,21 @@ app.post('/assets', async (context) => {
         },
       });
 
-    return context.json({ ok: true, assetId });
+    return context.json({
+      ok: true,
+      assetId,
+      asset: {
+        assetId,
+        kind: body.asset.kind,
+        name: body.asset.name.trim(),
+        mimeType: body.asset.mimeType,
+        dataUrl: dataUrlToStore,
+        url: storageKey ? publicUrl(storageKey) : body.asset.dataUrl,
+        prompt: body.asset.prompt?.trim() || null,
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+      },
+    });
   } catch (error) {
     logger.error(error);
     Sentry.captureException(error);

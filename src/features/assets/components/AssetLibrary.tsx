@@ -1,6 +1,7 @@
 import { SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
 import { ArrowLeft, ImagePlus, Plus, RefreshCw, Sparkles, Trash2, Upload, WandSparkles, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { Dialog } from 'radix-ui';
 import { validateFile } from '@/lib/fileValidation';
 import { AuthPanel } from '@/components/AuthPanel';
 import { EmptyListState } from '@/components/EmptyListState';
@@ -51,9 +52,7 @@ import {
   gridPageClassName,
   headerActionsClassName,
   mainClassName,
-  modalBackdropClassName,
   modalHeaderClassName,
-  modalPanelClassName,
   modalSubtitleClassName,
   modalTitleClassName,
   pageTitleClassName,
@@ -81,6 +80,10 @@ type AssetLibraryProps = {
   onLanguageChange: (language: Language) => void;
   onUsageLimitExceeded: () => void;
 };
+
+const dialogOverlayClassName = 'fixed inset-0 z-[110] bg-slate-950/35 backdrop-blur-sm data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0';
+const dialogContentClassName = 'fixed left-1/2 top-1/2 z-[110] grid max-h-[min(840px,calc(100vh-40px))] w-[min(720px,calc(100vw-40px))] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-auto rounded-lg border border-[color:var(--line)] bg-white/95 p-5 shadow-sm backdrop-blur-md data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95';
+const dialogContentWideClassName = 'fixed left-1/2 top-1/2 z-[110] grid max-h-[min(840px,calc(100vh-40px))] w-[min(920px,calc(100vw-40px))] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-auto rounded-lg border border-[color:var(--line)] bg-white/95 p-5 shadow-sm backdrop-blur-md data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95';
 
 function createAssetId() {
   if ('randomUUID' in crypto) {
@@ -186,8 +189,13 @@ function AssetLibraryContent({ apiEndpoint, t, onUsageLimitExceeded }: Pick<Asse
       });
       if (!response.ok) throw new Error('Failed to save asset');
 
+      const data = (await response.json()) as { asset?: AssetItem };
+      if (data.asset) {
+        setAssets((current) => [data.asset!, ...current]);
+      } else {
+        await loadAssets();
+      }
       setRequestStatus(t.saved, 'success');
-      await loadAssets();
     } catch {
       setRequestStatus(t.assetSaveFailed, 'error');
     } finally {
@@ -199,7 +207,8 @@ function AssetLibraryContent({ apiEndpoint, t, onUsageLimitExceeded }: Pick<Asse
     const nextFiles = Array.from(files ?? []);
     if (nextFiles.length === 0) return;
 
-    for (const file of nextFiles) {
+    for (let i = 0; i < nextFiles.length; i++) {
+      const file = nextFiles[i];
       const validation = validateFile(file, ['image', 'video']);
       if (!validation.isValid) {
         const errorKey = validation.errorKey;
@@ -211,6 +220,9 @@ function AssetLibraryContent({ apiEndpoint, t, onUsageLimitExceeded }: Pick<Asse
       const kind = file.type.toLowerCase().startsWith('video/') ? 'video' : 'image';
 
       try {
+        if (nextFiles.length > 1) {
+          setStatus(`${t.saving} (${i + 1}/${nextFiles.length})`);
+        }
         const dataUrl = await readFileAsDataUrl(file);
         await saveAsset({
           assetId: createAssetId(),
@@ -343,24 +355,6 @@ function AssetLibraryContent({ apiEndpoint, t, onUsageLimitExceeded }: Pick<Asse
     void loadAssets();
   }, []);
 
-  useEffect(() => {
-    if (!isAddOpen && !previewAsset) return;
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-
-      if (previewAsset) {
-        setPreviewAsset(null);
-        return;
-      }
-
-      setIsAddOpen(false);
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isAddOpen, previewAsset]);
-
   const showAssetSkeletons = assetsLoading && assets.length === 0;
   const showEmptyState = assets.length === 0 && !loading && !showAssetSkeletons;
 
@@ -385,7 +379,7 @@ function AssetLibraryContent({ apiEndpoint, t, onUsageLimitExceeded }: Pick<Asse
               <Plus size={16} />
               {t.addAsset}
             </Button>
-              <Button type="button" variant="outline" disabled={loading} onClick={() => void loadAssets({ notifyResult: true })}>
+            <Button type="button" variant="outline" disabled={loading} onClick={() => void loadAssets({ notifyResult: true })}>
               <RefreshCw size={16} />
               {t.refresh}
             </Button>
@@ -404,17 +398,13 @@ function AssetLibraryContent({ apiEndpoint, t, onUsageLimitExceeded }: Pick<Asse
                 variant="ghost"
                 className="grid h-auto min-h-0 w-full grid-rows-[auto_1fr] items-stretch justify-stretch p-0 text-left whitespace-normal"
                 aria-label={asset.name}
-                onPointerUp={(event) => {
-                  if (event.button !== 0) return;
-                  setPreviewAsset(asset);
-                }}
                 onClick={() => setPreviewAsset(asset)}
               >
                 <div className={assetPreviewClassName}>
                   {asset.kind === 'image' ? (
-                    <img className="block h-full w-full object-cover" src={asset.dataUrl} alt={asset.name} />
+                    <img className="block h-full w-full object-cover" src={asset.url || asset.dataUrl} alt={asset.name} />
                   ) : (
-                    <video className="block h-full w-full object-cover" src={asset.dataUrl} muted playsInline preload="metadata" />
+                    <video className="block h-full w-full object-cover" src={asset.url || asset.dataUrl} muted playsInline preload="metadata" />
                   )}
                 </div>
                 <div className={assetCardBodyClassName}>
@@ -430,7 +420,7 @@ function AssetLibraryContent({ apiEndpoint, t, onUsageLimitExceeded }: Pick<Asse
                 type="button"
                 variant="ghost"
                 size="icon"
-                className="absolute right-2 top-2"
+                className="absolute right-2 top-2 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-visible:opacity-100"
                 title={t.deleteAsset}
                 aria-label={t.deleteAsset}
                 disabled={loading}
@@ -441,43 +431,34 @@ function AssetLibraryContent({ apiEndpoint, t, onUsageLimitExceeded }: Pick<Asse
               >
                 <Trash2 size={16} />
               </Button>
-              <Button
-                type="button"
-                variant="outline"
-                className="m-3 mt-0"
-                disabled={loading}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void deleteAsset(asset.assetId);
-                }}
-              >
-                <Trash2 size={16} />
-                {t.deleteAsset}
-              </Button>
             </article>
           )) : null}
         </div>
       </section>
 
-      {isAddOpen ? (
-        <div className={modalBackdropClassName} role="presentation" onMouseDown={() => setIsAddOpen(false)}>
-          <section className={modalPanelClassName} role="dialog" aria-modal="true" aria-labelledby="asset-modal-title" onMouseDown={(event) => event.stopPropagation()}>
+      {/* Add asset dialog */}
+      <Dialog.Root open={isAddOpen} onOpenChange={setIsAddOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className={dialogOverlayClassName} />
+          <Dialog.Content className={dialogContentClassName}>
             <div className={modalHeaderClassName}>
               <div>
-                <h2 className={modalTitleClassName} id="asset-modal-title">{t.addAsset}</h2>
-                <p className={modalSubtitleClassName}>{t.addAssetSubtitle}</p>
+                <Dialog.Title className={modalTitleClassName}>{t.addAsset}</Dialog.Title>
+                <Dialog.Description className={modalSubtitleClassName}>{t.addAssetSubtitle}</Dialog.Description>
               </div>
-              <Button type="button" variant="ghost" size="icon" title={t.close} aria-label={t.close} onClick={() => setIsAddOpen(false)}>
-                <X size={16} />
-              </Button>
+              <Dialog.Close asChild>
+                <Button type="button" variant="ghost" size="icon" title={t.close} aria-label={t.close}>
+                  <X size={16} />
+                </Button>
+              </Dialog.Close>
             </div>
 
             <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1" role="tablist" aria-label={t.addAsset}>
-              <Button type="button" variant="ghost" className={activeTab === 'upload' ? 'active' : ''} onClick={() => setActiveTab('upload')}>
+              <Button type="button" role="tab" variant="ghost" aria-selected={activeTab === 'upload'} className={activeTab === 'upload' ? 'active' : ''} onClick={() => setActiveTab('upload')}>
                 <Upload size={16} />
                 {t.uploadAsset}
               </Button>
-              <Button type="button" variant="ghost" className={activeTab === 'generate' ? 'active' : ''} onClick={() => setActiveTab('generate')}>
+              <Button type="button" role="tab" variant="ghost" aria-selected={activeTab === 'generate'} className={activeTab === 'generate' ? 'active' : ''} onClick={() => setActiveTab('generate')}>
                 <Sparkles size={16} />
                 {t.generateImage}
               </Button>
@@ -514,6 +495,7 @@ function AssetLibraryContent({ apiEndpoint, t, onUsageLimitExceeded }: Pick<Asse
                   <span className={uploadDropzoneCopyClassName}>
                     <strong className={uploadDropzoneTitleClassName}>{t.dropAssetTitle}</strong>
                     <span className={uploadDropzoneSubtitleClassName}>{t.dropAssetSubtitle}</span>
+                    <span className="mt-1 text-[11px] text-slate-400">Max 10 MB per file</span>
                   </span>
                 </span>
               </Button>
@@ -542,35 +524,43 @@ function AssetLibraryContent({ apiEndpoint, t, onUsageLimitExceeded }: Pick<Asse
                 </div>
               </div>
             )}
-          </section>
-        </div>
-      ) : null}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
 
-      {previewAsset ? (
-        <div className={modalBackdropClassName} role="presentation" onMouseDown={() => setPreviewAsset(null)}>
-          <section className={`${modalPanelClassName} w-[min(920px,calc(100vw-40px))]`} role="dialog" aria-modal="true" aria-labelledby="asset-preview-title" onMouseDown={(event) => event.stopPropagation()}>
-            <div className={modalHeaderClassName}>
-              <div>
-                <h2 className={modalTitleClassName} id="asset-preview-title">{previewAsset.name}</h2>
-                <p className={modalSubtitleClassName}>
-                  {previewAsset.kind === 'image' ? t.imageAsset : t.videoAsset} · {new Date(previewAsset.updatedAt).toLocaleString()}
-                </p>
-              </div>
-              <Button type="button" variant="ghost" size="icon" title={t.close} aria-label={t.close} onClick={() => setPreviewAsset(null)}>
-                <X size={16} />
-              </Button>
-            </div>
-            <div className="grid max-h-[70vh] min-h-[360px] place-items-center overflow-hidden rounded-lg bg-slate-950">
-              {previewAsset.kind === 'image' ? (
-                <img className="block h-full w-full object-cover" src={previewAsset.dataUrl} alt={previewAsset.name} />
-              ) : (
-                <video className="block h-full w-full object-cover" src={previewAsset.dataUrl} controls playsInline preload="metadata" />
-              )}
-            </div>
-            {previewAsset.prompt ? <p className="text-xs text-slate-500">{previewAsset.prompt}</p> : null}
-          </section>
-        </div>
-      ) : null}
+      {/* Preview dialog */}
+      <Dialog.Root open={previewAsset !== null} onOpenChange={(open) => { if (!open) setPreviewAsset(null); }}>
+        <Dialog.Portal>
+          <Dialog.Overlay className={dialogOverlayClassName} />
+          <Dialog.Content className={dialogContentWideClassName}>
+            {previewAsset ? (
+              <>
+                <div className={modalHeaderClassName}>
+                  <div>
+                    <Dialog.Title className={modalTitleClassName}>{previewAsset.name}</Dialog.Title>
+                    <Dialog.Description className={modalSubtitleClassName}>
+                      {previewAsset.kind === 'image' ? t.imageAsset : t.videoAsset} · {new Date(previewAsset.updatedAt).toLocaleString()}
+                    </Dialog.Description>
+                  </div>
+                  <Dialog.Close asChild>
+                    <Button type="button" variant="ghost" size="icon" title={t.close} aria-label={t.close}>
+                      <X size={16} />
+                    </Button>
+                  </Dialog.Close>
+                </div>
+                <div className="grid max-h-[70vh] min-h-[360px] place-items-center overflow-hidden rounded-lg bg-slate-950">
+                  {previewAsset.kind === 'image' ? (
+                    <img className="block max-h-[70vh] w-full object-contain" src={previewAsset.url || previewAsset.dataUrl} alt={previewAsset.name} />
+                  ) : (
+                    <video className="block max-h-[70vh] w-full object-contain" src={previewAsset.url || previewAsset.dataUrl} controls playsInline preload="metadata" />
+                  )}
+                </div>
+                {previewAsset.prompt ? <p className="text-xs text-slate-500">{previewAsset.prompt}</p> : null}
+              </>
+            ) : null}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     </>
   );
 }

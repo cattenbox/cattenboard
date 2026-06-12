@@ -19,7 +19,11 @@
       "mcp__plugin_supabase_supabase__apply_migration",
       "Bash(IMPECCABLE_CRITIQUE_META='{\"target\":\"src/components/LandingPage.tsx\",\"total_score\":23,\"p0_count\":0,\"p1_count\":2}' node:*)",
       "Bash(bunx tsx -e ':*)",
-      "Bash(bunx tsx:*)"
+      "Bash(bunx tsx:*)",
+      "Bash(echo \"EXIT:$?\")",
+      "Bash(rm /tmp/impeccable-critique-app.md)",
+      "Bash(ls /Users/rongkailiu/code/whiteboard/src/components/ui/dialog*)",
+      "Bash(ls /Users/rongkailiu/code/whiteboard/src/components/ui/sheet*)"
     ]
   }
 }

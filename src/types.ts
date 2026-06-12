@@ -162,6 +162,8 @@ export type AssetItem = {
   name: string;
   mimeType: string;
   dataUrl: string;
+  /** Resolved public URL — use this for display instead of dataUrl when available (S3 storage). */
+  url?: string;
   prompt?: string;
   createdAt: string;
   updatedAt: string;
