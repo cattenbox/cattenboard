@@ -2719,6 +2719,10 @@ if (existsSync('./dist/index.html')) {
     return context.html(indexHtml);
   });
 
+  // Static pages
+  app.get('/terms', serveStatic({ path: './dist/terms.html' }));
+  app.get('/privacy', serveStatic({ path: './dist/privacy.html' }));
+
   // SPA catch-all
   app.get('*', (context) => context.html(indexHtml));
 }
