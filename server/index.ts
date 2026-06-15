@@ -869,6 +869,18 @@ async function enforceAiUsageLimit(context: Context, userId: string) {
 
 app.use('*', securityHeaders);
 
+// Block automated scanner probes before they hit CORS, rate-limit, or auth.
+// These paths never exist in our app; early-returning avoids Sentry noise.
+const SCANNER_PATH_RE = /\.(php|asp|aspx|jsp|cgi|env|git|bak|sql|ini|log|yml|yaml|toml|config|conf|old|orig|save|swp|dist|DS_Store)$/i;
+const SCANNER_PREFIX_RE = /^\/(wp-|xmlrpc|phpmyadmin|admin\.php|setup\.php|install\.php|schedule\.php|verify$|actuator|api-docs|swagger|solr|manager|console|jmx-console|invoker|status$|server-status|server-info|cgi-bin|\.env|\.git)/i;
+app.use('*', async (c, next) => {
+  const path = c.req.path;
+  if (SCANNER_PATH_RE.test(path) || SCANNER_PREFIX_RE.test(path)) {
+    return c.text('', 404);
+  }
+  await next();
+});
+
 const allowedOrigins = process.env.CORS_ORIGINS
   ? process.env.CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean)
   : ['http://localhost:5173', 'http://127.0.0.1:5173'];
