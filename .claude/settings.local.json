@@ -23,7 +23,11 @@
       "Bash(echo \"EXIT:$?\")",
       "Bash(rm /tmp/impeccable-critique-app.md)",
       "Bash(ls /Users/rongkailiu/code/whiteboard/src/components/ui/dialog*)",
-      "Bash(ls /Users/rongkailiu/code/whiteboard/src/components/ui/sheet*)"
+      "Bash(ls /Users/rongkailiu/code/whiteboard/src/components/ui/sheet*)",
+      "WebFetch(domain:docs.railway.com)",
+      "Bash(ls:*)",
+      "mcp__plugin_cloudflare_cloudflare-api__search",
+      "mcp__plugin_cloudflare_cloudflare-api__execute"
     ]
   }
 }
