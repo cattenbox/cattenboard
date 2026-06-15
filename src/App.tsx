@@ -29,6 +29,7 @@ import type { Messages } from './i18n';
 import { showToast, type ToastKind } from '@/lib/notifications';
 import { AppContext } from './AppContext';
 import { useAgentsQuery } from '@/hooks/useAgentsQuery';
+import { useBillingStatus } from '@/hooks/useBillingStatus';
 import { useSaveBoardMutation } from '@/hooks/useSaveBoardMutation';
 import { useGenerateBoardMutation } from '@/hooks/useGenerateBoardMutation';
 import type {
@@ -116,6 +117,25 @@ export function App() {
   }, []);
   const handleUsageLimitExceeded = useCallback(() => {
     setBillingModalOpen(true);
+  }, []);
+
+  // Billing status
+  const billing = useBillingStatus(apiEndpoint);
+
+  // Handle ?checkout=success redirect from Stripe
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const checkout = params.get('checkout');
+    if (checkout === 'success') {
+      // Remove query param from URL without reload
+      const url = new URL(window.location.href);
+      url.searchParams.delete('checkout');
+      window.history.replaceState({}, '', url.pathname + url.search);
+      // Refresh billing status and notify
+      void billing.refresh().then(() => {
+        showToast(t.checkoutSuccess, 'success');
+      });
+    }
   }, []);
 
   // TanStack Query hooks
@@ -925,6 +945,7 @@ export function App() {
       <BillingModal
         open={billingModalOpen}
         apiEndpoint={apiEndpoint}
+        billingStatus={billing.status}
         t={t}
         onClose={() => setBillingModalOpen(false)}
       />

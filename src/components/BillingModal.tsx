@@ -1,5 +1,5 @@
 import { useAuth } from '@clerk/clerk-react';
-import { CreditCard, Sparkles, X, Zap } from 'lucide-react';
+import { Check, CreditCard, Sparkles, X, Zap } from 'lucide-react';
 import { useCallback, useState } from 'react';
 import { Dialog } from 'radix-ui';
 import { Button } from '@/components/ui/button';
@@ -9,11 +9,13 @@ import {
   modalTitleClassName,
   modalSubtitleClassName,
 } from '@/features/home/components/homeStyles';
+import type { BillingStatus } from '@/hooks/useBillingStatus';
 import type { Messages } from '@/i18n';
 
 type BillingModalProps = {
   open: boolean;
   apiEndpoint?: string;
+  billingStatus: BillingStatus | null;
   t: Messages;
   onClose: () => void;
 };
@@ -21,10 +23,16 @@ type BillingModalProps = {
 const dialogOverlayClassName = 'fixed inset-0 z-[110] bg-slate-950/35 backdrop-blur-sm data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0';
 const dialogContentClassName = 'fixed left-1/2 top-1/2 z-[110] grid max-h-[min(840px,calc(100vh-40px))] w-[min(620px,calc(100vw-40px))] -translate-x-1/2 -translate-y-1/2 gap-5 overflow-auto rounded-lg border border-[color:var(--line)] bg-white/95 p-5 shadow-sm backdrop-blur-md data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95';
 
-export function BillingModal({ open, apiEndpoint, t, onClose }: BillingModalProps) {
+export function BillingModal({ open, apiEndpoint, billingStatus, t, onClose }: BillingModalProps) {
   const { getToken } = useAuth();
   const [loading, setLoading] = useState<'premium' | 'credits' | null>(null);
   const endpoint = apiEndpoint?.replace(/\/$/, '');
+
+  const isPremium = billingStatus?.isPremium ?? false;
+  const aiCount = billingStatus?.aiCount ?? 0;
+  const aiLimit = billingStatus?.aiLimit ?? 10;
+  const extraCredits = billingStatus?.extraCredits ?? 0;
+  const remaining = isPremium ? '∞' : Math.max(0, aiLimit + extraCredits - aiCount);
 
   const startCheckout = useCallback(async (plan: 'premium' | 'credits') => {
     if (!endpoint) {
@@ -81,6 +89,26 @@ export function BillingModal({ open, apiEndpoint, t, onClose }: BillingModalProp
             </Dialog.Close>
           </div>
 
+          {/* Current usage status */}
+          {billingStatus ? (
+            <div className="flex items-center justify-between gap-3 rounded-lg bg-slate-50 px-4 py-3">
+              <div className="flex items-center gap-2 text-sm">
+                <span className="font-semibold text-slate-600">{t.creditsRemaining}:</span>
+                <span className="font-black text-slate-950">{remaining}</span>
+              </div>
+              {isPremium ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[rgba(var(--theme-rgb),0.10)] px-2.5 py-1 text-xs font-bold text-[color:var(--theme)]">
+                  <Check size={12} />
+                  {t.active}
+                </span>
+              ) : (
+                <span className="text-xs font-semibold text-slate-400">
+                  {aiCount} / {aiLimit + extraCredits} {t.generationsUsed}
+                </span>
+              )}
+            </div>
+          ) : null}
+
           {/* Plan cards */}
           <div className="grid gap-3">
             {/* Free tier — info only */}
@@ -97,10 +125,10 @@ export function BillingModal({ open, apiEndpoint, t, onClose }: BillingModalProp
             </div>
 
             {/* Premium plan */}
-            <div className="rounded-lg border border-[rgba(var(--theme-rgb),0.3)] bg-[rgba(var(--theme-rgb),0.04)] p-4">
+            <div className={`rounded-lg border p-4 ${isPremium ? 'border-[rgba(var(--theme-rgb),0.3)] bg-[rgba(var(--theme-rgb),0.04)]' : 'border-slate-200 bg-white'}`}>
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
-                  <span className="grid size-9 place-items-center rounded-lg bg-[rgba(var(--theme-rgb),0.12)] text-[color:var(--theme)]">
+                  <span className={`grid size-9 place-items-center rounded-lg ${isPremium ? 'bg-[rgba(var(--theme-rgb),0.12)] text-[color:var(--theme)]' : 'bg-slate-100 text-slate-500'}`}>
                     <Sparkles size={18} />
                   </span>
                   <div>
@@ -108,14 +136,21 @@ export function BillingModal({ open, apiEndpoint, t, onClose }: BillingModalProp
                     <p className="m-0 text-xs text-slate-500">{t.premiumPlanDescription}</p>
                   </div>
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={loading !== null}
-                  onClick={() => void startCheckout('premium')}
-                >
-                  {loading === 'premium' ? t.loading : t.purchasePremium}
-                </Button>
+                {isPremium ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[rgba(var(--theme-rgb),0.10)] px-2.5 py-1 text-xs font-bold text-[color:var(--theme)]">
+                    <Check size={12} />
+                    {t.active}
+                  </span>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={loading !== null}
+                    onClick={() => void startCheckout('premium')}
+                  >
+                    {loading === 'premium' ? t.loading : t.purchasePremium}
+                  </Button>
+                )}
               </div>
             </div>
 
