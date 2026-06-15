@@ -122,19 +122,23 @@ export function App() {
   // Billing status
   const billing = useBillingStatus(apiEndpoint);
 
-  // Handle ?checkout=success&session_id=... redirect from Stripe
+  // Handle ?checkout=success&plan=... redirect from Creem
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const checkout = params.get('checkout');
-    const sessionId = params.get('session_id');
-    if (checkout === 'success' && sessionId && apiEndpoint) {
+    const plan = params.get('plan');
+    if (checkout === 'success' && plan && apiEndpoint) {
       // Remove query params from URL without reload
       const url = new URL(window.location.href);
       url.searchParams.delete('checkout');
-      url.searchParams.delete('session_id');
+      url.searchParams.delete('plan');
+      url.searchParams.delete('checkout_id');
+      url.searchParams.delete('order_id');
+      url.searchParams.delete('customer_id');
+      url.searchParams.delete('product_id');
       window.history.replaceState({}, '', url.pathname + url.search);
 
-      // Verify the checkout session and apply the plan server-side
+      // Verify checkout and apply the plan server-side
       const endpoint = apiEndpoint.replace(/\/$/, '');
       void (async () => {
         try {
@@ -145,7 +149,7 @@ export function App() {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${token}`,
             },
-            body: JSON.stringify({ sessionId }),
+            body: JSON.stringify({ plan }),
           });
           if (res.ok) {
             showToast(t.checkoutSuccess, 'success');
@@ -155,7 +159,6 @@ export function App() {
         } catch {
           showToast(t.checkoutFailed, 'error');
         }
-        // Refresh billing status regardless
         void billing.refresh();
       })();
     }
