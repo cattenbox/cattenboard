@@ -1015,11 +1015,12 @@ app.post('/billing/verify-checkout', async (context) => {
   }
 });
 
-// Creem webhook — backup fulfillment path
+// Creem webhook — handles subscription lifecycle (grant/revoke access)
+// and one-time payment completion as backup fulfillment.
 app.post('/billing/webhook', async (context) => {
   try {
-    const webhookSecret = process.env.CREEM_WEBHOOK_SECRET;
-    if (!webhookSecret) return context.json({ error: 'Webhook secret not configured' }, 503);
+    const creem = getCreem();
+    if (!creem) return context.json({ error: 'Creem not configured' }, 503);
 
     const signature = context.req.header('creem-signature');
     if (!signature) return context.json({ error: 'Missing signature' }, 400);
@@ -1027,38 +1028,61 @@ app.post('/billing/webhook', async (context) => {
     const rawBody = await context.req.text();
 
     // Verify HMAC signature
+    const webhookSecret = process.env.CREEM_WEBHOOK_SECRET;
+    if (!webhookSecret) return context.json({ error: 'Webhook secret not configured' }, 503);
     const crypto = await import('node:crypto');
     const expectedSignature = crypto.createHmac('sha256', webhookSecret).update(rawBody).digest('hex');
     if (signature !== expectedSignature) {
       return context.json({ error: 'Invalid signature' }, 400);
     }
 
-    const event = JSON.parse(rawBody) as { type: string; data?: { metadata?: { userId?: string; plan?: string } } };
+    const event = JSON.parse(rawBody) as {
+      eventType?: string;
+      type?: string;
+      object?: { metadata?: Record<string, string>; customer?: { email?: string }; product?: { name?: string } };
+      data?: { metadata?: Record<string, string> };
+    };
+    const eventType = event.eventType || event.type || '';
+    const metadata = event.object?.metadata || event.data?.metadata;
+    const userId = metadata?.userId;
 
-    if (event.type === 'checkout.completed' && event.data?.metadata) {
-      const { userId, plan } = event.data.metadata;
+    if (!userId) {
+      logger.warn({ eventType }, 'Creem webhook: missing userId in metadata');
+      return context.json({ received: true });
+    }
 
-      if (userId && (plan === 'premium' || plan === 'credits')) {
-        await billingService.getOrCreateStatus(userId);
-        const now = new Date();
+    const now = new Date();
+    await billingService.getOrCreateStatus(userId);
 
-        if (plan === 'premium') {
-          await db
-            .update(userBilling)
-            .set({ isPremium: true, updatedAt: now })
-            .where(eq(userBilling.userId, userId));
-          logger.info({ userId, plan }, 'Creem webhook: premium activated');
-        } else if (plan === 'credits') {
-          await db
-            .update(userBilling)
-            .set({
-              extraCredits: sql`${userBilling.extraCredits} + 20`,
-              updatedAt: now,
-            })
-            .where(eq(userBilling.userId, userId));
-          logger.info({ userId, plan, added: 20 }, 'Creem webhook: credits added');
-        }
+    // Grant access: subscription active, trialing, paid, or checkout completed
+    if (['subscription.active', 'subscription.trialing', 'subscription.paid', 'checkout.completed'].includes(eventType)) {
+      const plan = metadata?.plan;
+
+      if (plan === 'premium') {
+        await db
+          .update(userBilling)
+          .set({ isPremium: true, updatedAt: now })
+          .where(eq(userBilling.userId, userId));
+        logger.info({ userId, eventType }, 'Creem webhook: premium granted');
+      } else if (plan === 'credits') {
+        await db
+          .update(userBilling)
+          .set({
+            extraCredits: sql`${userBilling.extraCredits} + 20`,
+            updatedAt: now,
+          })
+          .where(eq(userBilling.userId, userId));
+        logger.info({ userId, eventType, added: 20 }, 'Creem webhook: credits added');
       }
+    }
+
+    // Revoke access: subscription paused, expired, or canceled
+    if (['subscription.paused', 'subscription.expired', 'subscription.canceled'].includes(eventType)) {
+      await db
+        .update(userBilling)
+        .set({ isPremium: false, updatedAt: now })
+        .where(eq(userBilling.userId, userId));
+      logger.info({ userId, eventType }, 'Creem webhook: premium revoked');
     }
 
     return context.json({ received: true });

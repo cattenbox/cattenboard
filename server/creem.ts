@@ -8,6 +8,7 @@ export function getCreem() {
     creemInstance = createCreem({
       apiKey: process.env.CREEM_API_KEY,
       testMode: process.env.CREEM_TEST_MODE !== 'false',
+      webhookSecret: process.env.CREEM_WEBHOOK_SECRET,
     });
   }
   return creemInstance;
