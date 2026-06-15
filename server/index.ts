@@ -11,13 +11,13 @@ if (process.env.SENTRY_DSN) {
 
 import { randomUUID } from 'node:crypto';
 import { verifyToken } from '@clerk/backend';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { serveStatic } from 'hono/bun';
 import { cors } from 'hono/cors';
 import { db } from './db/client';
-import { agents, articles, assets, boards, projects } from './db/schema';
+import { agents, articles, assets, boards, projects, userBilling } from './db/schema';
 import { createBillingService, hasPremiumPlan, serializeBillingStatus } from './billing';
 import { createOpenRouterTextStream } from './openRouterStream';
 import { buildPublicArticlePath, createPublicShareId } from './publicArticles';
@@ -26,6 +26,7 @@ import { isSafeAiInput } from './aiSafety';
 import { renderPublicArticleHtml } from './seo';
 import { readFileSync, existsSync } from 'node:fs';
 import { isStorageEnabled, storageKeyForAsset, publicUrl, uploadAsset, deleteAsset } from './storage';
+import { getStripe, isStripeEnabled, getStripePrices } from './stripe';
 import { logger } from './logger';
 import { rateLimit } from './rateLimit';
 import { securityHeaders } from './securityHeaders';
@@ -936,6 +937,99 @@ app.get('/billing/status', async (context) => {
   }
 });
 
+// ── Stripe Checkout ──
+
+app.post('/billing/create-checkout-session', async (context) => {
+  try {
+    const stripe = getStripe();
+    if (!stripe) return context.json({ error: 'Stripe not configured' }, 503);
+
+    const userAuth = await getUserAuth(context.req.header('authorization'));
+    if (!userAuth) return context.json({ error: 'Unauthorized' }, 401);
+
+    const body = (await context.req.json()) as { plan?: string };
+    const plan = body.plan;
+    if (plan !== 'premium' && plan !== 'credits') {
+      return context.json({ error: 'Invalid plan' }, 400);
+    }
+
+    const prices = getStripePrices();
+    const priceId = plan === 'premium' ? prices.premium : prices.credits;
+    if (!priceId) return context.json({ error: 'Price not configured' }, 503);
+
+    const origin = context.req.header('origin') || 'http://localhost:5173';
+
+    const session = await stripe.checkout.sessions.create({
+      line_items: [{ price: priceId, quantity: 1 }],
+      mode: plan === 'premium' ? 'subscription' : 'payment',
+      success_url: `${origin}/app?checkout=success`,
+      cancel_url: `${origin}/app?checkout=cancel`,
+      client_reference_id: userAuth.userId,
+      metadata: { userId: userAuth.userId, plan },
+    });
+
+    return context.json({ url: session.url });
+  } catch (error) {
+    logger.error(error);
+    Sentry.captureException(error);
+    return context.json({ error: 'Failed to create checkout session' }, 500);
+  }
+});
+
+app.post('/billing/webhook', async (context) => {
+  try {
+    const stripe = getStripe();
+    if (!stripe) return context.json({ error: 'Stripe not configured' }, 503);
+
+    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+    if (!webhookSecret) return context.json({ error: 'Webhook secret not configured' }, 503);
+
+    const signature = context.req.header('stripe-signature');
+    if (!signature) return context.json({ error: 'Missing signature' }, 400);
+
+    const rawBody = await context.req.text();
+    let event: import('stripe').Stripe.Event;
+    try {
+      event = stripe.webhooks.constructEvent(rawBody, signature, webhookSecret);
+    } catch {
+      return context.json({ error: 'Invalid signature' }, 400);
+    }
+
+    if (event.type === 'checkout.session.completed') {
+      const session = event.data.object;
+      const userId = session.metadata?.userId || session.client_reference_id;
+      const plan = session.metadata?.plan as 'premium' | 'credits' | undefined;
+
+      if (userId && plan) {
+        const status = await billingService.getOrCreateStatus(userId);
+        const now = new Date();
+
+        if (plan === 'premium') {
+          await db
+            .update(userBilling)
+            .set({ isPremium: true, updatedAt: now })
+            .where(eq(userBilling.userId, userId));
+          logger.info({ userId, plan }, 'Stripe checkout: premium activated');
+        } else if (plan === 'credits') {
+          await db
+            .update(userBilling)
+            .set({
+              extraCredits: sql`${userBilling.extraCredits} + 20`,
+              updatedAt: now,
+            })
+            .where(eq(userBilling.userId, userId));
+          logger.info({ userId, plan, added: 20 }, 'Stripe checkout: credits added');
+        }
+      }
+    }
+
+    return context.json({ received: true });
+  } catch (error) {
+    logger.error(error);
+    Sentry.captureException(error);
+    return context.json({ error: 'Webhook handler failed' }, 500);
+  }
+});
 
 app.get('/workspaces', async (context) => {
   try {
