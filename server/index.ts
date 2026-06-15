@@ -26,7 +26,7 @@ import { isSafeAiInput } from './aiSafety';
 import { renderPublicArticleHtml } from './seo';
 import { readFileSync, existsSync } from 'node:fs';
 import { isStorageEnabled, storageKeyForAsset, publicUrl, uploadAsset, deleteAsset } from './storage';
-import { getCreem, isCreemEnabled, getCreemProducts, getCreemApiBase } from './creem';
+import { getCreem, isCreemEnabled, getCreemProducts, getCreemApiBase, moderatePrompt } from './creem';
 import { logger } from './logger';
 import { rateLimit } from './rateLimit';
 import { securityHeaders } from './securityHeaders';
@@ -1491,6 +1491,10 @@ app.post('/agents/optimize-prompt', async (context) => {
       return context.json({ error: 'security_threat' }, 400);
     }
 
+    if ((await moderatePrompt(prompt || name)) !== 'allow') {
+      return context.json({ error: 'prompt_rejected' }, 400);
+    }
+
     const usageLimitResponse = await enforceAiUsageLimit(context, userId);
     if (usageLimitResponse) return usageLimitResponse;
 
@@ -1807,6 +1811,10 @@ app.post('/boards/generate-content', async (context) => {
 
     if (!isSafeAiInput(prompt)) {
       return context.json({ error: 'security_threat' }, 400);
+    }
+
+    if ((await moderatePrompt(prompt)) !== 'allow') {
+      return context.json({ error: 'prompt_rejected' }, 400);
     }
 
     const usageLimitResponse = await enforceAiUsageLimit(context, userId);
@@ -2200,6 +2208,10 @@ app.post('/articles/generate-document', async (context) => {
       return context.json({ error: 'security_threat' }, 400);
     }
 
+    if ((await moderatePrompt(prompt)) !== 'allow') {
+      return context.json({ error: 'prompt_rejected' }, 400);
+    }
+
     const usageLimitResponse = await enforceAiUsageLimit(context, userId);
     if (usageLimitResponse) return usageLimitResponse;
 
@@ -2507,6 +2519,10 @@ app.post('/assets/optimize-prompt', async (context) => {
       return context.json({ error: 'security_threat' }, 400);
     }
 
+    if ((await moderatePrompt(prompt)) !== 'allow') {
+      return context.json({ error: 'prompt_rejected' }, 400);
+    }
+
     const usageLimitResponse = await enforceAiUsageLimit(context, userId);
     if (usageLimitResponse) return usageLimitResponse;
 
@@ -2577,6 +2593,10 @@ app.post('/assets/generate-image', async (context) => {
 
     if (!isSafeAiInput(prompt)) {
       return context.json({ error: 'security_threat' }, 400);
+    }
+
+    if ((await moderatePrompt(prompt)) !== 'allow') {
+      return context.json({ error: 'prompt_rejected' }, 400);
     }
 
     const usageLimitResponse = await enforceAiUsageLimit(context, userId);
