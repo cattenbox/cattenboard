@@ -29,6 +29,7 @@ import type { Messages } from './i18n';
 import { showToast, type ToastKind } from '@/lib/notifications';
 import { AppContext } from './AppContext';
 import { useAgentsQuery } from '@/hooks/useAgentsQuery';
+import { useBillingStatus } from '@/hooks/useBillingStatus';
 import { useSaveBoardMutation } from '@/hooks/useSaveBoardMutation';
 import { useGenerateBoardMutation } from '@/hooks/useGenerateBoardMutation';
 import type {
@@ -116,6 +117,48 @@ export function App() {
   }, []);
   const handleUsageLimitExceeded = useCallback(() => {
     setBillingModalOpen(true);
+  }, []);
+
+  // Billing status
+  const billing = useBillingStatus(apiEndpoint);
+
+  // Handle ?checkout=success&session_id=... redirect from Stripe
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const checkout = params.get('checkout');
+    const sessionId = params.get('session_id');
+    if (checkout === 'success' && sessionId && apiEndpoint) {
+      // Remove query params from URL without reload
+      const url = new URL(window.location.href);
+      url.searchParams.delete('checkout');
+      url.searchParams.delete('session_id');
+      window.history.replaceState({}, '', url.pathname + url.search);
+
+      // Verify the checkout session and apply the plan server-side
+      const endpoint = apiEndpoint.replace(/\/$/, '');
+      void (async () => {
+        try {
+          const token = await getToken();
+          const res = await fetch(`${endpoint}/billing/verify-checkout`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ sessionId }),
+          });
+          if (res.ok) {
+            showToast(t.checkoutSuccess, 'success');
+          } else {
+            showToast(t.checkoutFailed, 'error');
+          }
+        } catch {
+          showToast(t.checkoutFailed, 'error');
+        }
+        // Refresh billing status regardless
+        void billing.refresh();
+      })();
+    }
   }, []);
 
   // TanStack Query hooks
@@ -925,6 +968,7 @@ export function App() {
       <BillingModal
         open={billingModalOpen}
         apiEndpoint={apiEndpoint}
+        billingStatus={billing.status}
         t={t}
         onClose={() => setBillingModalOpen(false)}
       />

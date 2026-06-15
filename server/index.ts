@@ -939,6 +939,63 @@ app.get('/billing/status', async (context) => {
 
 // ── Stripe Checkout ──
 
+// Verify a completed checkout session and apply the plan to the user's billing.
+// Called by the frontend after Stripe redirects back with ?session_id=...
+// This is the primary fulfillment path; the webhook is a backup.
+app.post('/billing/verify-checkout', async (context) => {
+  try {
+    const stripe = getStripe();
+    if (!stripe) return context.json({ error: 'Stripe not configured' }, 503);
+
+    const userAuth = await getUserAuth(context.req.header('authorization'));
+    if (!userAuth) return context.json({ error: 'Unauthorized' }, 401);
+
+    const body = (await context.req.json()) as { sessionId?: string };
+    if (!body.sessionId) return context.json({ error: 'Missing sessionId' }, 400);
+
+    const session = await stripe.checkout.sessions.retrieve(body.sessionId);
+
+    // Verify the session belongs to this user
+    if (session.client_reference_id !== userAuth.userId && session.metadata?.userId !== userAuth.userId) {
+      return context.json({ error: 'Session does not belong to this user' }, 403);
+    }
+
+    if (session.payment_status !== 'paid') {
+      return context.json({ error: 'Payment not completed', paymentStatus: session.payment_status }, 400);
+    }
+
+    const plan = session.metadata?.plan as 'premium' | 'credits' | undefined;
+    if (!plan) return context.json({ error: 'Unknown plan' }, 400);
+
+    await billingService.getOrCreateStatus(userAuth.userId);
+    const now = new Date();
+
+    if (plan === 'premium') {
+      await db
+        .update(userBilling)
+        .set({ isPremium: true, updatedAt: now })
+        .where(eq(userBilling.userId, userAuth.userId));
+      logger.info({ userId: userAuth.userId, plan, sessionId: body.sessionId }, 'Stripe verify: premium activated');
+    } else if (plan === 'credits') {
+      await db
+        .update(userBilling)
+        .set({
+          extraCredits: sql`${userBilling.extraCredits} + 20`,
+          updatedAt: now,
+        })
+        .where(eq(userBilling.userId, userAuth.userId));
+      logger.info({ userId: userAuth.userId, plan, sessionId: body.sessionId, added: 20 }, 'Stripe verify: credits added');
+    }
+
+    const status = await billingService.getOrCreateStatus(userAuth.userId);
+    return context.json({ ok: true, plan, status: serializeBillingStatus(status) });
+  } catch (error) {
+    logger.error(error);
+    Sentry.captureException(error);
+    return context.json({ error: 'Failed to verify checkout' }, 500);
+  }
+});
+
 app.post('/billing/create-checkout-session', async (context) => {
   try {
     const stripe = getStripe();
@@ -962,7 +1019,7 @@ app.post('/billing/create-checkout-session', async (context) => {
     const session = await stripe.checkout.sessions.create({
       line_items: [{ price: priceId, quantity: 1 }],
       mode: plan === 'premium' ? 'subscription' : 'payment',
-      success_url: `${origin}/app?checkout=success`,
+      success_url: `${origin}/app?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${origin}/app?checkout=cancel`,
       client_reference_id: userAuth.userId,
       metadata: { userId: userAuth.userId, plan },
