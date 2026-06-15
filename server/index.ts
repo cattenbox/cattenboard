@@ -1039,7 +1039,13 @@ app.post('/billing/webhook', async (context) => {
     const event = JSON.parse(rawBody) as {
       eventType?: string;
       type?: string;
-      object?: { metadata?: Record<string, string>; customer?: { email?: string }; product?: { name?: string } };
+      object?: {
+        id?: string;
+        metadata?: Record<string, string>;
+        customer?: { id?: string; email?: string };
+        product?: { name?: string };
+        subscription?: { id?: string };
+      };
       data?: { metadata?: Record<string, string> };
     };
     const eventType = event.eventType || event.type || '';
@@ -1073,6 +1079,22 @@ app.post('/billing/webhook', async (context) => {
           })
           .where(eq(userBilling.userId, userId));
         logger.info({ userId, eventType, added: 20 }, 'Creem webhook: credits added');
+      }
+
+      // Persist Creem customer and subscription IDs for subscription management
+      const creemCustomerId = event.object?.customer?.id;
+      const subscriptionId = event.object?.subscription?.id || (eventType.startsWith('subscription.') ? event.object?.id : undefined);
+
+      const creemUpdates: Record<string, unknown> = { updatedAt: now };
+      if (creemCustomerId) creemUpdates.creemCustomerId = creemCustomerId;
+      if (subscriptionId) creemUpdates.creemSubscriptionId = subscriptionId;
+
+      if (creemCustomerId || subscriptionId) {
+        await db
+          .update(userBilling)
+          .set(creemUpdates)
+          .where(eq(userBilling.userId, userId));
+        logger.info({ userId, creemCustomerId, subscriptionId }, 'Creem webhook: persisted Creem IDs');
       }
     }
 
