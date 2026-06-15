@@ -283,7 +283,12 @@ export function LandingPage({ authEnabled, isSignedIn, language, t, onLanguageCh
             <img className="size-6 rounded-md" src="/assets/cattenbox-icon.png" alt="Cattenbox" />
             <span className="text-sm font-semibold text-slate-500">{t.landingFooterTagline}</span>
           </div>
-          <span className="text-xs text-slate-400">&copy; {new Date().getFullYear()} Cattenbox</span>
+          <div className="flex items-center gap-4">
+            <a href="/terms.html" className="text-xs text-slate-400 hover:text-slate-600">{t.landingTerms}</a>
+            <a href="/privacy.html" className="text-xs text-slate-400 hover:text-slate-600">{t.landingPrivacy}</a>
+            <a href="mailto:support@cattenbox.com" className="text-xs text-slate-400 hover:text-slate-600">{t.landingContact}</a>
+            <span className="text-xs text-slate-400">&copy; {new Date().getFullYear()} Cattenbox</span>
+          </div>
         </div>
       </footer>
     </main>

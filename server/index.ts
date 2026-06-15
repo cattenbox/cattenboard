@@ -980,7 +980,7 @@ app.post('/billing/verify-checkout', async (context) => {
     const userAuth = await getUserAuth(context.req.header('authorization'));
     if (!userAuth) return context.json({ error: 'Unauthorized' }, 401);
 
-    const body = (await context.req.json()) as { plan?: string };
+    const body = (await context.req.json()) as { plan?: string; customerId?: string; subscriptionId?: string };
     const plan = body.plan;
     if (plan !== 'premium' && plan !== 'credits') {
       return context.json({ error: 'Invalid plan' }, 400);
@@ -990,18 +990,20 @@ app.post('/billing/verify-checkout', async (context) => {
     const now = new Date();
 
     if (plan === 'premium') {
+      const updates: Record<string, unknown> = { isPremium: true, updatedAt: now };
+      if (body.customerId) updates.creemCustomerId = body.customerId;
+      if (body.subscriptionId) updates.creemSubscriptionId = body.subscriptionId;
       await db
         .update(userBilling)
-        .set({ isPremium: true, updatedAt: now })
+        .set(updates)
         .where(eq(userBilling.userId, userAuth.userId));
-      logger.info({ userId: userAuth.userId, plan }, 'Creem verify: premium activated');
+      logger.info({ userId: userAuth.userId, plan, customerId: body.customerId, subscriptionId: body.subscriptionId }, 'Creem verify: premium activated');
     } else if (plan === 'credits') {
+      const updates: Record<string, unknown> = { extraCredits: sql`${userBilling.extraCredits} + 20`, updatedAt: now };
+      if (body.customerId) updates.creemCustomerId = body.customerId;
       await db
         .update(userBilling)
-        .set({
-          extraCredits: sql`${userBilling.extraCredits} + 20`,
-          updatedAt: now,
-        })
+        .set(updates)
         .where(eq(userBilling.userId, userAuth.userId));
       logger.info({ userId: userAuth.userId, plan, added: 20 }, 'Creem verify: credits added');
     }
@@ -2718,6 +2720,10 @@ if (existsSync('./dist/index.html')) {
     }
     return context.html(indexHtml);
   });
+
+  // Static pages
+  app.get('/terms.html', serveStatic({ path: './dist/terms.html' }));
+  app.get('/privacy.html', serveStatic({ path: './dist/privacy.html' }));
 
   // SPA catch-all
   app.get('*', (context) => context.html(indexHtml));

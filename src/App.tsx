@@ -129,6 +129,8 @@ export function App() {
     const params = new URLSearchParams(window.location.search);
     const checkout = params.get('checkout');
     const plan = params.get('plan');
+    const customerId = params.get('customer_id');
+    const subscriptionId = params.get('subscription_id');
     if (checkout === 'success' && plan && apiEndpoint) {
       // Remove query params from URL without reload
       const url = new URL(window.location.href);
@@ -137,6 +139,7 @@ export function App() {
       url.searchParams.delete('checkout_id');
       url.searchParams.delete('order_id');
       url.searchParams.delete('customer_id');
+      url.searchParams.delete('subscription_id');
       url.searchParams.delete('product_id');
       window.history.replaceState({}, '', url.pathname + url.search);
 
@@ -151,7 +154,7 @@ export function App() {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${token}`,
             },
-            body: JSON.stringify({ plan }),
+            body: JSON.stringify({ plan, customerId, subscriptionId }),
           });
           if (res.ok) {
             showToast(t.checkoutSuccess, 'success');
