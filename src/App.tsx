@@ -88,6 +88,7 @@ export function App() {
   const [imageInsertOpen, setImageInsertOpen] = useState(false);
   const [articleInsertOpen, setArticleInsertOpen] = useState(false);
   const [billingModalOpen, setBillingModalOpen] = useState(false);
+  const [billingUrgentMode, setBillingUrgentMode] = useState(false);
   const [aiBoardOpen, setAiBoardOpen] = useState(false);
   const [aiBoardPrompt, setAiBoardPrompt] = useState('');
   const [aiBoardAgentId, setAiBoardAgentId] = useState('');
@@ -116,6 +117,7 @@ export function App() {
     showToast(message, kind);
   }, []);
   const handleUsageLimitExceeded = useCallback(() => {
+    setBillingUrgentMode(true);
     setBillingModalOpen(true);
   }, []);
 
@@ -970,10 +972,15 @@ export function App() {
       ) : null}
       <BillingModal
         open={billingModalOpen}
+        urgentMode={billingUrgentMode}
         apiEndpoint={apiEndpoint}
         billingStatus={billing.status}
         t={t}
-        onClose={() => setBillingModalOpen(false)}
+        onClose={() => {
+          setBillingModalOpen(false);
+          setBillingUrgentMode(false);
+        }}
+        onRefresh={billing.refresh}
       />
       <Dialog.Root open={aiBoardOpen} onOpenChange={(open) => { if (!aiBoardGenerating) setAiBoardOpen(open); }}>
         <Dialog.Portal>
