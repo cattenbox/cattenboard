@@ -7,6 +7,7 @@ export type BillingStatus = {
   aiCount: number;
   aiLimit: number;
   extraCredits: number;
+  hasCreemSubscription: boolean;
   updatedAt: string;
 };
 

@@ -118,5 +118,7 @@ export const userBilling = pgTable('user_billing', {
   aiCount: integer('ai_count').notNull().default(0),
   aiLimit: integer('ai_limit').notNull().default(10),
   extraCredits: integer('extra_credits').notNull().default(0),
+  creemCustomerId: text('creem_customer_id'),
+  creemSubscriptionId: text('creem_subscription_id'),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });

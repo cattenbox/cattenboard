@@ -61,4 +61,15 @@ describe('AI billing usage rules', () => {
       }),
     ).toBe(false);
   });
+
+  test('billing status includes hasCreemSubscription flag', () => {
+    const withSub = normalizeBillingStatus({
+      userId: 'user-1',
+      creemSubscriptionId: 'sub_123',
+    });
+    expect(withSub.hasCreemSubscription).toBe(true);
+
+    const withoutSub = normalizeBillingStatus({ userId: 'user-2' });
+    expect(withoutSub.hasCreemSubscription).toBe(false);
+  });
 });

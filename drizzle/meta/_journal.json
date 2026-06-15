@@ -71,6 +71,13 @@
       "when": 1781798400000,
       "tag": "0009_enable_rls",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1781538538788,
+      "tag": "0010_early_hemingway",
+      "breakpoints": true
     }
   ]
 }

@@ -10,6 +10,7 @@ export type BillingStatus = {
   aiCount: number;
   aiLimit: number;
   extraCredits: number;
+  hasCreemSubscription: boolean;
   updatedAt: Date;
 };
 
@@ -44,13 +45,14 @@ export function hasFeature(claims: Record<string, unknown>, feature: string): bo
   return false;
 }
 
-export function normalizeBillingStatus(status: Partial<BillingStatus> & { userId: string }): BillingStatus {
+export function normalizeBillingStatus(status: Partial<BillingStatus> & { userId: string; creemSubscriptionId?: string | null }): BillingStatus {
   return {
     userId: status.userId,
     isPremium: status.isPremium ?? false,
     aiCount: status.aiCount ?? 0,
     aiLimit: status.aiLimit ?? FREE_AI_GENERATION_LIMIT,
     extraCredits: status.extraCredits ?? 0,
+    hasCreemSubscription: Boolean(status.creemSubscriptionId),
     updatedAt: status.updatedAt ?? new Date(0),
   };
 }

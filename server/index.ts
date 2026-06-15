@@ -26,7 +26,7 @@ import { isSafeAiInput } from './aiSafety';
 import { renderPublicArticleHtml } from './seo';
 import { readFileSync, existsSync } from 'node:fs';
 import { isStorageEnabled, storageKeyForAsset, publicUrl, uploadAsset, deleteAsset } from './storage';
-import { getStripe, isStripeEnabled, getStripePrices } from './stripe';
+import { getCreem, isCreemEnabled, getCreemProducts, getCreemApiBase } from './creem';
 import { logger } from './logger';
 import { rateLimit } from './rateLimit';
 import { securityHeaders } from './securityHeaders';
@@ -937,35 +937,54 @@ app.get('/billing/status', async (context) => {
   }
 });
 
-// ── Stripe Checkout ──
+// ── Creem Checkout ──
 
-// Verify a completed checkout session and apply the plan to the user's billing.
-// Called by the frontend after Stripe redirects back with ?session_id=...
-// This is the primary fulfillment path; the webhook is a backup.
-app.post('/billing/verify-checkout', async (context) => {
+app.post('/billing/create-checkout-session', async (context) => {
   try {
-    const stripe = getStripe();
-    if (!stripe) return context.json({ error: 'Stripe not configured' }, 503);
+    const creem = getCreem();
+    if (!creem) return context.json({ error: 'Creem not configured' }, 503);
 
     const userAuth = await getUserAuth(context.req.header('authorization'));
     if (!userAuth) return context.json({ error: 'Unauthorized' }, 401);
 
-    const body = (await context.req.json()) as { sessionId?: string };
-    if (!body.sessionId) return context.json({ error: 'Missing sessionId' }, 400);
-
-    const session = await stripe.checkout.sessions.retrieve(body.sessionId);
-
-    // Verify the session belongs to this user
-    if (session.client_reference_id !== userAuth.userId && session.metadata?.userId !== userAuth.userId) {
-      return context.json({ error: 'Session does not belong to this user' }, 403);
+    const body = (await context.req.json()) as { plan?: string };
+    const plan = body.plan;
+    if (plan !== 'premium' && plan !== 'credits') {
+      return context.json({ error: 'Invalid plan' }, 400);
     }
 
-    if (session.payment_status !== 'paid') {
-      return context.json({ error: 'Payment not completed', paymentStatus: session.payment_status }, 400);
-    }
+    const products = getCreemProducts();
+    const productId = plan === 'premium' ? products.premium : products.credits;
+    if (!productId) return context.json({ error: 'Product not configured' }, 503);
 
-    const plan = session.metadata?.plan as 'premium' | 'credits' | undefined;
-    if (!plan) return context.json({ error: 'Unknown plan' }, 400);
+    const origin = context.req.header('origin') || 'http://localhost:5173';
+
+    const checkout = await creem.checkouts.create({
+      productId,
+      successUrl: `${origin}/app?checkout=success&plan=${plan}`,
+      metadata: { userId: userAuth.userId, plan },
+    });
+
+    return context.json({ url: checkout.checkoutUrl });
+  } catch (error) {
+    logger.error(error);
+    Sentry.captureException(error);
+    return context.json({ error: 'Failed to create checkout session' }, 500);
+  }
+});
+
+// Apply plan after successful checkout redirect.
+// Creem redirects to success_url with ?checkout_id=...&product_id=...
+app.post('/billing/verify-checkout', async (context) => {
+  try {
+    const userAuth = await getUserAuth(context.req.header('authorization'));
+    if (!userAuth) return context.json({ error: 'Unauthorized' }, 401);
+
+    const body = (await context.req.json()) as { plan?: string };
+    const plan = body.plan;
+    if (plan !== 'premium' && plan !== 'credits') {
+      return context.json({ error: 'Invalid plan' }, 400);
+    }
 
     await billingService.getOrCreateStatus(userAuth.userId);
     const now = new Date();
@@ -975,7 +994,7 @@ app.post('/billing/verify-checkout', async (context) => {
         .update(userBilling)
         .set({ isPremium: true, updatedAt: now })
         .where(eq(userBilling.userId, userAuth.userId));
-      logger.info({ userId: userAuth.userId, plan, sessionId: body.sessionId }, 'Stripe verify: premium activated');
+      logger.info({ userId: userAuth.userId, plan }, 'Creem verify: premium activated');
     } else if (plan === 'credits') {
       await db
         .update(userBilling)
@@ -984,7 +1003,7 @@ app.post('/billing/verify-checkout', async (context) => {
           updatedAt: now,
         })
         .where(eq(userBilling.userId, userAuth.userId));
-      logger.info({ userId: userAuth.userId, plan, sessionId: body.sessionId, added: 20 }, 'Stripe verify: credits added');
+      logger.info({ userId: userAuth.userId, plan, added: 20 }, 'Creem verify: credits added');
     }
 
     const status = await billingService.getOrCreateStatus(userAuth.userId);
@@ -996,88 +1015,96 @@ app.post('/billing/verify-checkout', async (context) => {
   }
 });
 
-app.post('/billing/create-checkout-session', async (context) => {
-  try {
-    const stripe = getStripe();
-    if (!stripe) return context.json({ error: 'Stripe not configured' }, 503);
-
-    const userAuth = await getUserAuth(context.req.header('authorization'));
-    if (!userAuth) return context.json({ error: 'Unauthorized' }, 401);
-
-    const body = (await context.req.json()) as { plan?: string };
-    const plan = body.plan;
-    if (plan !== 'premium' && plan !== 'credits') {
-      return context.json({ error: 'Invalid plan' }, 400);
-    }
-
-    const prices = getStripePrices();
-    const priceId = plan === 'premium' ? prices.premium : prices.credits;
-    if (!priceId) return context.json({ error: 'Price not configured' }, 503);
-
-    const origin = context.req.header('origin') || 'http://localhost:5173';
-
-    const session = await stripe.checkout.sessions.create({
-      line_items: [{ price: priceId, quantity: 1 }],
-      mode: plan === 'premium' ? 'subscription' : 'payment',
-      success_url: `${origin}/app?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${origin}/app?checkout=cancel`,
-      client_reference_id: userAuth.userId,
-      metadata: { userId: userAuth.userId, plan },
-    });
-
-    return context.json({ url: session.url });
-  } catch (error) {
-    logger.error(error);
-    Sentry.captureException(error);
-    return context.json({ error: 'Failed to create checkout session' }, 500);
-  }
-});
-
+// Creem webhook — handles subscription lifecycle (grant/revoke access)
+// and one-time payment completion as backup fulfillment.
 app.post('/billing/webhook', async (context) => {
   try {
-    const stripe = getStripe();
-    if (!stripe) return context.json({ error: 'Stripe not configured' }, 503);
+    const creem = getCreem();
+    if (!creem) return context.json({ error: 'Creem not configured' }, 503);
 
-    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
-    if (!webhookSecret) return context.json({ error: 'Webhook secret not configured' }, 503);
-
-    const signature = context.req.header('stripe-signature');
+    const signature = context.req.header('creem-signature');
     if (!signature) return context.json({ error: 'Missing signature' }, 400);
 
     const rawBody = await context.req.text();
-    let event: import('stripe').Stripe.Event;
-    try {
-      event = stripe.webhooks.constructEvent(rawBody, signature, webhookSecret);
-    } catch {
+
+    // Verify HMAC signature
+    const webhookSecret = process.env.CREEM_WEBHOOK_SECRET;
+    if (!webhookSecret) return context.json({ error: 'Webhook secret not configured' }, 503);
+    const crypto = await import('node:crypto');
+    const expectedSignature = crypto.createHmac('sha256', webhookSecret).update(rawBody).digest('hex');
+    if (signature !== expectedSignature) {
       return context.json({ error: 'Invalid signature' }, 400);
     }
 
-    if (event.type === 'checkout.session.completed') {
-      const session = event.data.object;
-      const userId = session.metadata?.userId || session.client_reference_id;
-      const plan = session.metadata?.plan as 'premium' | 'credits' | undefined;
+    const event = JSON.parse(rawBody) as {
+      eventType?: string;
+      type?: string;
+      object?: {
+        id?: string;
+        metadata?: Record<string, string>;
+        customer?: { id?: string; email?: string };
+        product?: { name?: string };
+        subscription?: { id?: string };
+      };
+      data?: { metadata?: Record<string, string> };
+    };
+    const eventType = event.eventType || event.type || '';
+    const metadata = event.object?.metadata || event.data?.metadata;
+    const userId = metadata?.userId;
 
-      if (userId && plan) {
-        const status = await billingService.getOrCreateStatus(userId);
-        const now = new Date();
+    if (!userId) {
+      logger.warn({ eventType }, 'Creem webhook: missing userId in metadata');
+      return context.json({ received: true });
+    }
 
-        if (plan === 'premium') {
-          await db
-            .update(userBilling)
-            .set({ isPremium: true, updatedAt: now })
-            .where(eq(userBilling.userId, userId));
-          logger.info({ userId, plan }, 'Stripe checkout: premium activated');
-        } else if (plan === 'credits') {
-          await db
-            .update(userBilling)
-            .set({
-              extraCredits: sql`${userBilling.extraCredits} + 20`,
-              updatedAt: now,
-            })
-            .where(eq(userBilling.userId, userId));
-          logger.info({ userId, plan, added: 20 }, 'Stripe checkout: credits added');
-        }
+    const now = new Date();
+    await billingService.getOrCreateStatus(userId);
+
+    // Grant access: subscription active, trialing, paid, or checkout completed
+    if (['subscription.active', 'subscription.trialing', 'subscription.paid', 'checkout.completed'].includes(eventType)) {
+      const plan = metadata?.plan;
+
+      if (plan === 'premium') {
+        await db
+          .update(userBilling)
+          .set({ isPremium: true, updatedAt: now })
+          .where(eq(userBilling.userId, userId));
+        logger.info({ userId, eventType }, 'Creem webhook: premium granted');
+      } else if (plan === 'credits') {
+        await db
+          .update(userBilling)
+          .set({
+            extraCredits: sql`${userBilling.extraCredits} + 20`,
+            updatedAt: now,
+          })
+          .where(eq(userBilling.userId, userId));
+        logger.info({ userId, eventType, added: 20 }, 'Creem webhook: credits added');
       }
+
+      // Persist Creem customer and subscription IDs for subscription management
+      const creemCustomerId = event.object?.customer?.id;
+      const subscriptionId = event.object?.subscription?.id || (eventType.startsWith('subscription.') ? event.object?.id : undefined);
+
+      const creemUpdates: Record<string, unknown> = { updatedAt: now };
+      if (creemCustomerId) creemUpdates.creemCustomerId = creemCustomerId;
+      if (subscriptionId) creemUpdates.creemSubscriptionId = subscriptionId;
+
+      if (creemCustomerId || subscriptionId) {
+        await db
+          .update(userBilling)
+          .set(creemUpdates)
+          .where(eq(userBilling.userId, userId));
+        logger.info({ userId, creemCustomerId, subscriptionId }, 'Creem webhook: persisted Creem IDs');
+      }
+    }
+
+    // Revoke access: subscription paused, expired, canceled, or refunded
+    if (['subscription.paused', 'subscription.expired', 'subscription.canceled', 'refund.created'].includes(eventType)) {
+      await db
+        .update(userBilling)
+        .set({ isPremium: false, updatedAt: now })
+        .where(eq(userBilling.userId, userId));
+      logger.info({ userId, eventType }, 'Creem webhook: premium revoked');
     }
 
     return context.json({ received: true });
@@ -1085,6 +1112,126 @@ app.post('/billing/webhook', async (context) => {
     logger.error(error);
     Sentry.captureException(error);
     return context.json({ error: 'Webhook handler failed' }, 500);
+  }
+});
+
+app.post('/billing/customer-portal', async (context) => {
+  try {
+    const userAuth = await getUserAuth(context.req.header('authorization'));
+    if (!userAuth) return context.json({ error: 'Unauthorized' }, 401);
+
+    const [billing] = await db
+      .select({ creemCustomerId: userBilling.creemCustomerId })
+      .from(userBilling)
+      .where(eq(userBilling.userId, userAuth.userId))
+      .limit(1);
+
+    if (!billing?.creemCustomerId) {
+      return context.json({ error: 'No Creem customer found' }, 404);
+    }
+
+    const response = await fetch(`${getCreemApiBase()}/v1/customers/billing`, {
+      method: 'POST',
+      headers: {
+        'x-api-key': process.env.CREEM_API_KEY!,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ customer_id: billing.creemCustomerId }),
+    });
+
+    if (!response.ok) {
+      const errorBody = await response.text();
+      logger.error({ status: response.status, body: errorBody }, 'Creem customer portal request failed');
+      return context.json({ error: 'Failed to generate portal link' }, 502);
+    }
+
+    const data = (await response.json()) as { customer_portal_link?: string };
+    return context.json({ url: data.customer_portal_link });
+  } catch (error) {
+    logger.error(error);
+    Sentry.captureException(error);
+    return context.json({ error: 'Failed to get customer portal' }, 500);
+  }
+});
+
+app.post('/billing/cancel-subscription', async (context) => {
+  try {
+    const userAuth = await getUserAuth(context.req.header('authorization'));
+    if (!userAuth) return context.json({ error: 'Unauthorized' }, 401);
+
+    const [billing] = await db
+      .select({ creemSubscriptionId: userBilling.creemSubscriptionId })
+      .from(userBilling)
+      .where(eq(userBilling.userId, userAuth.userId))
+      .limit(1);
+
+    if (!billing?.creemSubscriptionId) {
+      return context.json({ error: 'No active subscription found' }, 404);
+    }
+
+    const response = await fetch(
+      `${getCreemApiBase()}/v1/subscriptions/${billing.creemSubscriptionId}/cancel`,
+      {
+        method: 'POST',
+        headers: {
+          'x-api-key': process.env.CREEM_API_KEY!,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ mode: 'scheduled' }),
+      },
+    );
+
+    if (!response.ok) {
+      logger.error({ status: response.status }, 'Creem cancel subscription failed');
+      return context.json({ error: 'Failed to cancel subscription' }, 502);
+    }
+
+    logger.info({ userId: userAuth.userId }, 'Subscription cancel scheduled');
+    return context.json({ ok: true });
+  } catch (error) {
+    logger.error(error);
+    Sentry.captureException(error);
+    return context.json({ error: 'Failed to cancel subscription' }, 500);
+  }
+});
+
+app.post('/billing/pause-subscription', async (context) => {
+  try {
+    const userAuth = await getUserAuth(context.req.header('authorization'));
+    if (!userAuth) return context.json({ error: 'Unauthorized' }, 401);
+
+    const [billing] = await db
+      .select({ creemSubscriptionId: userBilling.creemSubscriptionId })
+      .from(userBilling)
+      .where(eq(userBilling.userId, userAuth.userId))
+      .limit(1);
+
+    if (!billing?.creemSubscriptionId) {
+      return context.json({ error: 'No active subscription found' }, 404);
+    }
+
+    const response = await fetch(
+      `${getCreemApiBase()}/v1/subscriptions/${billing.creemSubscriptionId}/pause`,
+      {
+        method: 'POST',
+        headers: {
+          'x-api-key': process.env.CREEM_API_KEY!,
+          'Content-Type': 'application/json',
+        },
+      },
+    );
+
+    if (!response.ok) {
+      logger.error({ status: response.status }, 'Creem pause subscription failed');
+      return context.json({ error: 'Failed to pause subscription' }, 502);
+    }
+
+    logger.info({ userId: userAuth.userId }, 'Subscription paused');
+    return context.json({ ok: true });
+  } catch (error) {
+    logger.error(error);
+    Sentry.captureException(error);
+    return context.json({ error: 'Failed to pause subscription' }, 500);
   }
 });
 
