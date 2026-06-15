@@ -262,11 +262,15 @@ export function LandingPage({ authEnabled, isSignedIn, language, t, onLanguageCh
           <div className="grid gap-3 rounded-lg border border-white/10 bg-white/10 p-4">
             <div className="flex items-center justify-between gap-3">
               <span className="text-sm font-black text-slate-200">{t.freeTier}</span>
-              <span className="rounded-md bg-white/12 px-2 py-1 text-xs font-black text-white">10</span>
+              <span className="rounded-md bg-white/12 px-2 py-1 text-xs font-black text-white">10 free</span>
             </div>
             <div className="flex items-center justify-between gap-3">
               <span className="text-sm font-black text-slate-200">{t.premiumPlan}</span>
-              <span className="rounded-md bg-[color:var(--theme)] px-2 py-1 text-xs font-black text-white">{t.unlimitedUsage}</span>
+              <span className="rounded-md bg-[color:var(--theme)] px-2 py-1 text-xs font-black text-white">$8/mo</span>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm font-black text-slate-200">{t.extraCreditsPack}</span>
+              <span className="rounded-md bg-white/12 px-2 py-1 text-xs font-black text-white">$2</span>
             </div>
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-400">
               <CreditCard size={16} />
