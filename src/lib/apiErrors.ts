@@ -22,7 +22,7 @@ export async function readAiErrorMessage(
     return `${t.usageLimitExceeded} ${t.buyCreditsToContinue}`;
   }
 
-  if (errorCode === 'security_threat') {
+  if (errorCode === 'security_threat' || errorCode === 'prompt_rejected') {
     return t.potentialSecurityThreat;
   }
 
