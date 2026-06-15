@@ -924,6 +924,7 @@ export function App() {
       ) : null}
       <BillingModal
         open={billingModalOpen}
+        apiEndpoint={apiEndpoint}
         t={t}
         onClose={() => setBillingModalOpen(false)}
       />
