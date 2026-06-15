@@ -96,7 +96,9 @@ export function createBillingService(database: BillingDb) {
 
     const [status] = await database.select().from(userBilling).where(eq(userBilling.userId, userId)).limit(1);
 
-    return normalizeBillingStatus({ ...(status ?? { userId, updatedAt: now }), isPremium });
+    // Merge: isPremium is true if EITHER Clerk claims say so OR the DB already has it
+    const dbIsPremium = status?.isPremium ?? false;
+    return normalizeBillingStatus({ ...(status ?? { userId, updatedAt: now }), isPremium: isPremium || dbIsPremium });
   };
 
   const checkAndIncrementAiUsage = async (
