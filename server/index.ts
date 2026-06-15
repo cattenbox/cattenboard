@@ -26,7 +26,7 @@ import { isSafeAiInput } from './aiSafety';
 import { renderPublicArticleHtml } from './seo';
 import { readFileSync, existsSync } from 'node:fs';
 import { isStorageEnabled, storageKeyForAsset, publicUrl, uploadAsset, deleteAsset } from './storage';
-import { getCreem, isCreemEnabled, getCreemProducts } from './creem';
+import { getCreem, isCreemEnabled, getCreemProducts, getCreemApiBase } from './creem';
 import { logger } from './logger';
 import { rateLimit } from './rateLimit';
 import { securityHeaders } from './securityHeaders';
@@ -1112,6 +1112,125 @@ app.post('/billing/webhook', async (context) => {
     logger.error(error);
     Sentry.captureException(error);
     return context.json({ error: 'Webhook handler failed' }, 500);
+  }
+});
+
+app.post('/billing/customer-portal', async (context) => {
+  try {
+    const userAuth = await getUserAuth(context.req.header('authorization'));
+    if (!userAuth) return context.json({ error: 'Unauthorized' }, 401);
+
+    const [billing] = await db
+      .select({ creemCustomerId: userBilling.creemCustomerId })
+      .from(userBilling)
+      .where(eq(userBilling.userId, userAuth.userId))
+      .limit(1);
+
+    if (!billing?.creemCustomerId) {
+      return context.json({ error: 'No Creem customer found' }, 404);
+    }
+
+    const response = await fetch(`${getCreemApiBase()}/v1/customers/billing`, {
+      method: 'POST',
+      headers: {
+        'x-api-key': process.env.CREEM_API_KEY!,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ customer_id: billing.creemCustomerId }),
+    });
+
+    if (!response.ok) {
+      logger.error({ status: response.status }, 'Creem customer portal request failed');
+      return context.json({ error: 'Failed to generate portal link' }, 502);
+    }
+
+    const data = (await response.json()) as { customer_portal_link?: string };
+    return context.json({ url: data.customer_portal_link });
+  } catch (error) {
+    logger.error(error);
+    Sentry.captureException(error);
+    return context.json({ error: 'Failed to get customer portal' }, 500);
+  }
+});
+
+app.post('/billing/cancel-subscription', async (context) => {
+  try {
+    const userAuth = await getUserAuth(context.req.header('authorization'));
+    if (!userAuth) return context.json({ error: 'Unauthorized' }, 401);
+
+    const [billing] = await db
+      .select({ creemSubscriptionId: userBilling.creemSubscriptionId })
+      .from(userBilling)
+      .where(eq(userBilling.userId, userAuth.userId))
+      .limit(1);
+
+    if (!billing?.creemSubscriptionId) {
+      return context.json({ error: 'No active subscription found' }, 404);
+    }
+
+    const response = await fetch(
+      `${getCreemApiBase()}/v1/subscriptions/${billing.creemSubscriptionId}/cancel`,
+      {
+        method: 'POST',
+        headers: {
+          'x-api-key': process.env.CREEM_API_KEY!,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ mode: 'scheduled' }),
+      },
+    );
+
+    if (!response.ok) {
+      logger.error({ status: response.status }, 'Creem cancel subscription failed');
+      return context.json({ error: 'Failed to cancel subscription' }, 502);
+    }
+
+    logger.info({ userId: userAuth.userId }, 'Subscription cancel scheduled');
+    return context.json({ ok: true });
+  } catch (error) {
+    logger.error(error);
+    Sentry.captureException(error);
+    return context.json({ error: 'Failed to cancel subscription' }, 500);
+  }
+});
+
+app.post('/billing/pause-subscription', async (context) => {
+  try {
+    const userAuth = await getUserAuth(context.req.header('authorization'));
+    if (!userAuth) return context.json({ error: 'Unauthorized' }, 401);
+
+    const [billing] = await db
+      .select({ creemSubscriptionId: userBilling.creemSubscriptionId })
+      .from(userBilling)
+      .where(eq(userBilling.userId, userAuth.userId))
+      .limit(1);
+
+    if (!billing?.creemSubscriptionId) {
+      return context.json({ error: 'No active subscription found' }, 404);
+    }
+
+    const response = await fetch(
+      `${getCreemApiBase()}/v1/subscriptions/${billing.creemSubscriptionId}/pause`,
+      {
+        method: 'POST',
+        headers: {
+          'x-api-key': process.env.CREEM_API_KEY!,
+          'Content-Type': 'application/json',
+        },
+      },
+    );
+
+    if (!response.ok) {
+      logger.error({ status: response.status }, 'Creem pause subscription failed');
+      return context.json({ error: 'Failed to pause subscription' }, 502);
+    }
+
+    logger.info({ userId: userAuth.userId }, 'Subscription paused');
+    return context.json({ ok: true });
+  } catch (error) {
+    logger.error(error);
+    Sentry.captureException(error);
+    return context.json({ error: 'Failed to pause subscription' }, 500);
   }
 });
 

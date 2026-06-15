@@ -24,3 +24,9 @@ export function getCreemProducts() {
     credits: process.env.CREEM_PRODUCT_CREDITS || '',
   };
 }
+
+export function getCreemApiBase(): string {
+  return process.env.CREEM_TEST_MODE !== 'false'
+    ? 'https://test-api.creem.io'
+    : 'https://api.creem.io';
+}
