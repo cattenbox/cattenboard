@@ -2722,8 +2722,8 @@ if (existsSync('./dist/index.html')) {
   });
 
   // Static pages
-  app.get('/terms', serveStatic({ path: './dist/terms.html' }));
-  app.get('/privacy', serveStatic({ path: './dist/privacy.html' }));
+  app.get('/terms.html', serveStatic({ path: './dist/terms.html' }));
+  app.get('/privacy.html', serveStatic({ path: './dist/privacy.html' }));
 
   // SPA catch-all
   app.get('*', (context) => context.html(indexHtml));
