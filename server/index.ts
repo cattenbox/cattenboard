@@ -965,7 +965,7 @@ app.post('/billing/create-checkout-session', async (context) => {
       metadata: { userId: userAuth.userId, plan },
     });
 
-    return context.json({ url: checkout.checkout_url });
+    return context.json({ url: checkout.checkoutUrl });
   } catch (error) {
     logger.error(error);
     Sentry.captureException(error);
@@ -1098,8 +1098,8 @@ app.post('/billing/webhook', async (context) => {
       }
     }
 
-    // Revoke access: subscription paused, expired, or canceled
-    if (['subscription.paused', 'subscription.expired', 'subscription.canceled'].includes(eventType)) {
+    // Revoke access: subscription paused, expired, canceled, or refunded
+    if (['subscription.paused', 'subscription.expired', 'subscription.canceled', 'refund.created'].includes(eventType)) {
       await db
         .update(userBilling)
         .set({ isPremium: false, updatedAt: now })
@@ -1140,7 +1140,8 @@ app.post('/billing/customer-portal', async (context) => {
     });
 
     if (!response.ok) {
-      logger.error({ status: response.status }, 'Creem customer portal request failed');
+      const errorBody = await response.text();
+      logger.error({ status: response.status, body: errorBody }, 'Creem customer portal request failed');
       return context.json({ error: 'Failed to generate portal link' }, 502);
     }
 
