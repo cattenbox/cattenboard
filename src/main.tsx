@@ -36,6 +36,7 @@ function AuthenticatedRouter({ language, onLanguageChange }: {
 
   return (
     <RouterProvider
+      key={language}
       router={router}
       context={{
         authEnabled,
@@ -59,6 +60,7 @@ function UnauthenticatedRouter({ language, onLanguageChange }: {
 
   return (
     <RouterProvider
+      key={language}
       router={router}
       context={{
         authEnabled: false,
