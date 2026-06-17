@@ -1,4 +1,4 @@
-import { createRootRouteWithContext, createRoute, createRouter, redirect } from '@tanstack/react-router';
+import { createRootRouteWithContext, createRoute, createRouter, Outlet, redirect } from '@tanstack/react-router';
 import { useAppContext } from './AppContext';
 import { App } from './App';
 import { AuthPanel } from './components/AuthPanel';
@@ -41,28 +41,43 @@ const rootRoute = createRootRouteWithContext<RouterContext>()({
 const signInRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/sign-in',
-  component: function SignInPage() {
+  component: function SignInLayout() {
     const { t } = useAppContext();
     return (
       <main className={authRoutePageClassName}>
         <AuthPanel mode="sign-in" routed t={t} />
+        <Outlet />
       </main>
     );
   },
 });
 
+const signInCatchAllRoute = createRoute({
+  getParentRoute: () => signInRoute,
+  path: '$',
+  component: () => null,
+});
+
 const signUpRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/sign-up',
-  component: function SignUpPage() {
+  component: function SignUpLayout() {
     const { t } = useAppContext();
     return (
       <main className={authRoutePageClassName}>
         <AuthPanel mode="sign-up" routed t={t} />
+        <Outlet />
       </main>
     );
   },
 });
+
+const signUpCatchAllRoute = createRoute({
+  getParentRoute: () => signUpRoute,
+  path: '$',
+  component: () => null,
+});
+
 
 const landingRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -348,8 +363,8 @@ const catchAllRoute = createRoute({
 // --- Route tree ---
 
 const routeTree = rootRoute.addChildren([
-  signInRoute,
-  signUpRoute,
+  signInRoute.addChildren([signInCatchAllRoute]),
+  signUpRoute.addChildren([signUpCatchAllRoute]),
   landingRoute,
   publicArticleRoute,
   appRoute,

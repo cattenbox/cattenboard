@@ -232,8 +232,8 @@ export function BillingModal({ open, urgentMode, apiEndpoint, billingStatus, t, 
               </div>
             </div>
 
-            {/* Extra credits */}
-            <div className="rounded-lg border border-slate-200 bg-white p-4">
+            {/* Extra credits — hidden for premium subscribers */}
+            {!isPremium ? <div className="rounded-lg border border-slate-200 bg-white p-4">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <span className="grid size-9 place-items-center rounded-lg bg-amber-100 text-amber-600">
@@ -254,7 +254,7 @@ export function BillingModal({ open, urgentMode, apiEndpoint, billingStatus, t, 
                   {loading === 'credits' ? t.loading : t.purchaseCredits}
                 </Button>
               </div>
-            </div>
+            </div> : null}
           </div>
         </Dialog.Content>
       </Dialog.Portal>
