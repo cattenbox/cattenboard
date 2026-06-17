@@ -1,4 +1,4 @@
-import { useAuth } from '@clerk/clerk-react';
+import { useAuth, useOrganization } from '@clerk/clerk-react';
 import Color from '@tiptap/extension-color';
 import FontFamily from '@tiptap/extension-font-family';
 import Highlight from '@tiptap/extension-highlight';
@@ -101,14 +101,20 @@ export function ArticleEditor({
   onUsageLimitExceeded,
 }: Pick<ArticleLibraryProps, 'articleId' | 'authEnabled' | 'apiEndpoint' | 'language' | 'onNotify' | 't' | 'onOpenBoard' | 'onUsageLimitExceeded'>) {
   const { getToken } = useAuth();
+  const { organization } = useOrganization();
   const titleInputRef = useRef<HTMLTextAreaElement>(null);
   const endpoint = apiEndpoint?.replace(/\/$/, '');
   const [currentArticleId, setCurrentArticleId] = useState(articleId || createArticleId());
-  const [articleWorkspaceId, setArticleWorkspaceId] = useState('default');
+  const [articleWorkspaceId, setArticleWorkspaceId] = useState(organization?.id || 'default');
   const [articleProjectId, setArticleProjectId] = useState('default');
   const [title, setTitle] = useState<string>(t.untitledArticle);
   const [boards, setBoards] = useState<BoardSummary[]>([]);
   const [articleLoading, setArticleLoading] = useState(Boolean(articleId));
+
+  // Sync workspace when active Clerk organization changes
+  useEffect(() => {
+    if (organization?.id) setArticleWorkspaceId(organization.id);
+  }, [organization?.id]);
   const [saving, setSaving] = useState(false);
   const [articleSaveStatus, setArticleSaveStatus] = useState('');
   const [articleChangeVersion, setArticleChangeVersion] = useState(0);
