@@ -10,6 +10,10 @@ export type AppContextValue = {
   language: Language;
   t: Messages;
 
+  // Workspace scope
+  workspaceId: string;
+  projectId: string;
+
   // Board state
   activeTool: Tool;
   boardName: string;

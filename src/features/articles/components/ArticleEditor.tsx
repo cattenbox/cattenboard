@@ -1,4 +1,4 @@
-import { useAuth, useOrganization } from '@clerk/clerk-react';
+import { useAuth } from '@clerk/clerk-react';
 import Color from '@tiptap/extension-color';
 import FontFamily from '@tiptap/extension-font-family';
 import Highlight from '@tiptap/extension-highlight';
@@ -20,6 +20,7 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { ImageInsertModal } from '@/features/assets/components/ImageInsertModal';
 import { readAiErrorMessage } from '@/lib/apiErrors';
+import { useAppContext } from '@/AppContext';
 import type { ArticleDocument, BoardSummary } from '@/types';
 import { emptyContent, createArticleId, extractEmbeddedBoardIds, makeExcerpt, textToArticleBlocks } from '../articleContent';
 import { AUTOSAVE_DELAY_MS, closedSlashMenu, highlightColors, slashMenuMaxHeight, slashMenuWidth, textColors } from '../articleEditorConfig';
@@ -101,20 +102,20 @@ export function ArticleEditor({
   onUsageLimitExceeded,
 }: Pick<ArticleLibraryProps, 'articleId' | 'authEnabled' | 'apiEndpoint' | 'language' | 'onNotify' | 't' | 'onOpenBoard' | 'onUsageLimitExceeded'>) {
   const { getToken } = useAuth();
-  const { organization } = useOrganization();
+  const { workspaceId: globalWorkspaceId } = useAppContext();
   const titleInputRef = useRef<HTMLTextAreaElement>(null);
   const endpoint = apiEndpoint?.replace(/\/$/, '');
   const [currentArticleId, setCurrentArticleId] = useState(articleId || createArticleId());
-  const [articleWorkspaceId, setArticleWorkspaceId] = useState(organization?.id || 'default');
+  const [articleWorkspaceId, setArticleWorkspaceId] = useState(globalWorkspaceId);
   const [articleProjectId, setArticleProjectId] = useState('default');
   const [title, setTitle] = useState<string>(t.untitledArticle);
   const [boards, setBoards] = useState<BoardSummary[]>([]);
-  const [articleLoading, setArticleLoading] = useState(Boolean(articleId));
 
-  // Sync workspace when active Clerk organization changes
+  // Sync workspace when global org changes (e.g. user switches or creates organization)
   useEffect(() => {
-    if (organization?.id) setArticleWorkspaceId(organization.id);
-  }, [organization?.id]);
+    setArticleWorkspaceId(globalWorkspaceId);
+  }, [globalWorkspaceId]);
+  const [articleLoading, setArticleLoading] = useState(Boolean(articleId));
   const [saving, setSaving] = useState(false);
   const [articleSaveStatus, setArticleSaveStatus] = useState('');
   const [articleChangeVersion, setArticleChangeVersion] = useState(0);

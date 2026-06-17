@@ -888,6 +888,8 @@ export function App() {
       apiEndpoint,
       language,
       t,
+      workspaceId,
+      projectId,
       activeTool,
       boardName,
       boardSaving,
@@ -936,9 +938,9 @@ export function App() {
       commitShapes, createNewBoard, exportBoard, handleBoardNameChange,
       handleLanguageChange, handleRedo, handleStyleChange, handleTextChange,
       handleUndo, handleUsageLimitExceeded, history.length, historyIndex,
-      language, navigate, notify, position, previewShapes, resetView,
+      language, navigate, notify, position, previewShapes, projectId, resetView,
       saveBoard, saveStatus, scale, selectedShape, shapes, snapshot, style, t,
-      updateViewport,
+      updateViewport, workspaceId,
     ],
   );
 
