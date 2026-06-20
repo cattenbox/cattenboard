@@ -1,5 +1,5 @@
 import { describe, expect, test, afterEach } from 'bun:test';
-import { siteUrl, escapeHtml, injectMeta, injectArticleContent } from '../server/seo';
+import { siteUrl, escapeHtml, injectMeta, injectArticleContent, renderLandingMeta } from '../server/seo';
 
 const ORIGINAL = {
   PUBLIC_SITE_URL: process.env.PUBLIC_SITE_URL,
@@ -114,5 +114,16 @@ describe('injectArticleContent', () => {
     process.env.PUBLIC_SITE_URL = 'https://cattenbox.com';
     const out = injectArticleContent(BASE_HTML, { ...article, html: '' });
     expect(out).toContain('How to use the infinite canvas');
+  });
+});
+
+describe('renderLandingMeta', () => {
+  test('injects homepage title and SoftwareApplication JSON-LD', () => {
+    process.env.PUBLIC_SITE_URL = 'https://cattenbox.com';
+    const out = renderLandingMeta(BASE_HTML);
+    expect(out).toContain('<title>Cattenbox — Infinite Whiteboard for Creative Thinking</title>');
+    expect(out).toContain('"@type":"SoftwareApplication"');
+    expect(out).toContain('"applicationCategory":"DesignApplication"');
+    expect(out).toContain('<link rel="canonical" href="https://cattenbox.com" />');
   });
 });

@@ -81,6 +81,33 @@ function jsonLdScript(data: Record<string, unknown>): string {
   return `<script type="application/ld+json">${json}</script>`;
 }
 
+const LANDING_TITLE = 'Cattenbox — Infinite Whiteboard for Creative Thinking';
+const LANDING_DESCRIPTION =
+  'Infinite whiteboard for creative thinking, AI-powered content generation, and rich text editing.';
+
+export function renderLandingMeta(html: string): string {
+  const url = siteUrl();
+  let out = injectMeta(html, {
+    title: LANDING_TITLE,
+    description: LANDING_DESCRIPTION,
+    canonical: url,
+    ogType: 'website',
+    ogImage: `${url}/assets/cattenbox-icon.png`,
+  });
+
+  const ld = {
+    '@context': 'https://schema.org',
+    '@type': 'SoftwareApplication',
+    name: 'Cattenbox',
+    description: LANDING_DESCRIPTION,
+    applicationCategory: 'DesignApplication',
+    operatingSystem: 'Web',
+    url,
+  };
+
+  return out.replace('</head>', `    ${jsonLdScript(ld)}\n  </head>`);
+}
+
 export function injectArticleContent(html: string, article: PublicArticle): string {
   const canonical = `${siteUrl()}/public/articles/${article.publicShareId}`;
   let out = injectMeta(html, {
