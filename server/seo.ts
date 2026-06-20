@@ -1,3 +1,19 @@
+export function siteUrl(): string {
+  const raw =
+    process.env.PUBLIC_SITE_URL ||
+    process.env.OPENROUTER_SITE_URL ||
+    'http://localhost:5173';
+  return raw.replace(/\/+$/, '');
+}
+
+export function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 export function renderPublicArticleHtml(
   baseHtml: string,
   article: { title: string; excerpt: string; publicShareId: string },
@@ -11,12 +27,4 @@ export function renderPublicArticleHtml(
     <meta name="twitter:description" content="${escapeHtml(article.excerpt)}" />
   `;
   return baseHtml.replace('</head>', `${ogTags}</head>`);
-}
-
-function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
 }
