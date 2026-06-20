@@ -135,3 +135,29 @@ export function injectArticleContent(html: string, article: PublicArticle): stri
 
   return out.replace('</head>', `    ${jsonLdScript(ld)}\n  </head>`);
 }
+
+export type SitemapArticle = { publicShareId: string; updatedAt: Date | null };
+
+export function buildSitemap(articles: SitemapArticle[]): string {
+  const base = siteUrl();
+  const urls: string[] = [`  <url>\n    <loc>${escapeHtml(base)}</loc>\n  </url>`];
+  // TODO: paginate when article count exceeds ~50k (sitemap index).
+  for (const a of articles) {
+    const loc = escapeHtml(`${base}/public/articles/${a.publicShareId}`);
+    const lastmod = a.updatedAt ? `\n    <lastmod>${a.updatedAt.toISOString()}</lastmod>` : '';
+    urls.push(`  <url>\n    <loc>${loc}</loc>${lastmod}\n  </url>`);
+  }
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>`;
+}
+
+export function buildRobots(): string {
+  const disallow = ['/sign-in', '/sign-up', '/board', '/agents', '/assets', '/articles'];
+  const lines = [
+    'User-agent: *',
+    'Allow: /',
+    ...disallow.map((p) => `Disallow: ${p}`),
+    '',
+    `Sitemap: ${siteUrl()}/sitemap.xml`,
+  ];
+  return lines.join('\n') + '\n';
+}

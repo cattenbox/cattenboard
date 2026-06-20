@@ -1,5 +1,5 @@
 import { describe, expect, test, afterEach } from 'bun:test';
-import { siteUrl, escapeHtml, injectMeta, injectArticleContent, renderLandingMeta } from '../server/seo';
+import { siteUrl, escapeHtml, injectMeta, injectArticleContent, renderLandingMeta, buildSitemap, buildRobots } from '../server/seo';
 
 const ORIGINAL = {
   PUBLIC_SITE_URL: process.env.PUBLIC_SITE_URL,
@@ -125,5 +125,38 @@ describe('renderLandingMeta', () => {
     expect(out).toContain('"@type":"SoftwareApplication"');
     expect(out).toContain('"applicationCategory":"DesignApplication"');
     expect(out).toContain('<link rel="canonical" href="https://cattenbox.com" />');
+  });
+});
+
+describe('buildSitemap', () => {
+  test('includes homepage and one url per article with lastmod', () => {
+    process.env.PUBLIC_SITE_URL = 'https://cattenbox.com';
+    const xml = buildSitemap([
+      { publicShareId: 'article_' + 'b'.repeat(32), updatedAt: new Date('2026-05-01T00:00:00Z') },
+    ]);
+    expect(xml.startsWith('<?xml')).toBe(true);
+    expect(xml).toContain('<loc>https://cattenbox.com</loc>');
+    expect(xml).toContain(
+      '<loc>https://cattenbox.com/public/articles/article_' + 'b'.repeat(32) + '</loc>',
+    );
+    expect(xml).toContain('<lastmod>2026-05-01T00:00:00.000Z</lastmod>');
+  });
+
+  test('omits lastmod when updatedAt is null', () => {
+    process.env.PUBLIC_SITE_URL = 'https://cattenbox.com';
+    const xml = buildSitemap([{ publicShareId: 'article_' + 'c'.repeat(32), updatedAt: null }]);
+    const urlBlocks = xml.split('<url>').length - 1;
+    expect(urlBlocks).toBe(2); // homepage + 1 article
+  });
+});
+
+describe('buildRobots', () => {
+  test('allows root, disallows app routes, points to sitemap', () => {
+    process.env.PUBLIC_SITE_URL = 'https://cattenbox.com';
+    const txt = buildRobots();
+    expect(txt).toContain('User-agent: *');
+    expect(txt).toContain('Allow: /');
+    expect(txt).toContain('Disallow: /board');
+    expect(txt).toContain('Sitemap: https://cattenbox.com/sitemap.xml');
   });
 });
