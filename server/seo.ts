@@ -14,6 +14,43 @@ export function escapeHtml(str: string): string {
     .replace(/>/g, '&gt;');
 }
 
+export type SeoMeta = {
+  title: string;
+  description: string;
+  canonical: string;
+  ogType?: string;
+  ogImage?: string;
+};
+
+export function injectMeta(html: string, meta: SeoMeta): string {
+  const title = escapeHtml(meta.title);
+  const description = escapeHtml(meta.description);
+  const canonical = escapeHtml(meta.canonical);
+  const ogType = escapeHtml(meta.ogType ?? 'website');
+  const image = meta.ogImage ? escapeHtml(meta.ogImage) : '';
+  const twitterCard = image ? 'summary_large_image' : 'summary';
+
+  const tags = [
+    `<meta name="description" content="${description}" />`,
+    `<link rel="canonical" href="${canonical}" />`,
+    `<meta property="og:title" content="${title}" />`,
+    `<meta property="og:description" content="${description}" />`,
+    `<meta property="og:type" content="${ogType}" />`,
+    `<meta property="og:url" content="${canonical}" />`,
+    image ? `<meta property="og:image" content="${image}" />` : '',
+    `<meta name="twitter:card" content="${twitterCard}" />`,
+    `<meta name="twitter:title" content="${title}" />`,
+    `<meta name="twitter:description" content="${description}" />`,
+    image ? `<meta name="twitter:image" content="${image}" />` : '',
+  ]
+    .filter(Boolean)
+    .join('\n    ');
+
+  return html
+    .replace(/<title>.*?<\/title>/s, `<title>${title}</title>`)
+    .replace('</head>', `    ${tags}\n  </head>`);
+}
+
 export function renderPublicArticleHtml(
   baseHtml: string,
   article: { title: string; excerpt: string; publicShareId: string },
