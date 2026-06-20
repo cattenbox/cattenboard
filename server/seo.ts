@@ -65,3 +65,46 @@ export function renderPublicArticleHtml(
   `;
   return baseHtml.replace('</head>', `${ogTags}</head>`);
 }
+
+export type PublicArticle = {
+  title: string;
+  excerpt: string;
+  html: string;
+  publicShareId: string;
+  publishedAt: Date | null;
+  updatedAt: Date | null;
+};
+
+function jsonLdScript(data: Record<string, unknown>): string {
+  // Neutralize </script> and HTML-significant chars inside JSON-LD.
+  const json = JSON.stringify(data).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+  return `<script type="application/ld+json">${json}</script>`;
+}
+
+export function injectArticleContent(html: string, article: PublicArticle): string {
+  const canonical = `${siteUrl()}/public/articles/${article.publicShareId}`;
+  let out = injectMeta(html, {
+    title: article.title,
+    description: article.excerpt,
+    canonical,
+    ogType: 'article',
+  });
+
+  const body = article.html || escapeHtml(article.excerpt);
+  out = out.replace(
+    '<div id="root"></div>',
+    `<div id="root"><article>${body}</article></div>`,
+  );
+
+  const ld: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'Article',
+    headline: article.title,
+    description: article.excerpt,
+    mainEntityOfPage: canonical,
+  };
+  if (article.publishedAt) ld.datePublished = article.publishedAt.toISOString();
+  if (article.updatedAt) ld.dateModified = article.updatedAt.toISOString();
+
+  return out.replace('</head>', `    ${jsonLdScript(ld)}\n  </head>`);
+}

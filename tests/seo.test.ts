@@ -1,5 +1,5 @@
 import { describe, expect, test, afterEach } from 'bun:test';
-import { siteUrl, escapeHtml, injectMeta } from '../server/seo';
+import { siteUrl, escapeHtml, injectMeta, injectArticleContent } from '../server/seo';
 
 const ORIGINAL = {
   PUBLIC_SITE_URL: process.env.PUBLIC_SITE_URL,
@@ -78,5 +78,41 @@ describe('injectMeta', () => {
     });
     expect(out).toContain('<title>&lt;x&gt;&quot;a&quot;&amp;b</title>');
     expect(out).not.toContain('<title><x>');
+  });
+});
+
+describe('injectArticleContent', () => {
+  const article = {
+    title: 'Infinite Canvas Guide',
+    excerpt: 'How to use the infinite canvas',
+    html: '<h1>Infinite Canvas Guide</h1><p>Body text here.</p>',
+    publicShareId: 'article_' + 'a'.repeat(32),
+    publishedAt: new Date('2026-06-01T00:00:00Z'),
+    updatedAt: new Date('2026-06-10T00:00:00Z'),
+  };
+
+  test('injects body html into #root', () => {
+    process.env.PUBLIC_SITE_URL = 'https://cattenbox.com';
+    const out = injectArticleContent(BASE_HTML, article);
+    expect(out).toContain('<p>Body text here.</p>');
+    expect(out).toContain('<article>');
+    expect(out).not.toContain('<div id="root"></div>');
+  });
+
+  test('adds Article JSON-LD with dates and canonical', () => {
+    process.env.PUBLIC_SITE_URL = 'https://cattenbox.com';
+    const out = injectArticleContent(BASE_HTML, article);
+    expect(out).toContain('"@type":"Article"');
+    expect(out).toContain('"headline":"Infinite Canvas Guide"');
+    expect(out).toContain('"datePublished":"2026-06-01T00:00:00.000Z"');
+    expect(out).toContain(
+      'https://cattenbox.com/public/articles/article_' + 'a'.repeat(32),
+    );
+  });
+
+  test('falls back to escaped excerpt when html empty', () => {
+    process.env.PUBLIC_SITE_URL = 'https://cattenbox.com';
+    const out = injectArticleContent(BASE_HTML, { ...article, html: '' });
+    expect(out).toContain('How to use the infinite canvas');
   });
 });
