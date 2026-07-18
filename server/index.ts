@@ -10,7 +10,7 @@ if (process.env.SENTRY_DSN) {
 }
 
 import { randomUUID } from 'node:crypto';
-import { verifyToken } from '@clerk/backend';
+import { AuthUpstreamError, verifyClerkToken } from './clerkAuth';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -33,6 +33,14 @@ import { securityHeaders } from './securityHeaders';
 
 const app = new Hono();
 const port = Number(process.env.SERVER_PORT ?? 8787);
+
+app.onError((error, context) => {
+  if (error instanceof AuthUpstreamError) {
+    return context.json({ error: 'Authentication service unavailable' }, 503);
+  }
+  logger.error({ err: error, path: context.req.path }, 'Unhandled request error');
+  return context.json({ error: 'Internal server error' }, 500);
+});
 const billingService = createBillingService(db);
 
 type BoardSnapshot = {
@@ -100,7 +108,7 @@ type AuthResult =
     }
   | {
       ok: false;
-      status: 401 | 403;
+      status: 401 | 403 | 503;
       error: string;
     };
 
@@ -796,10 +804,7 @@ async function getAuthScope(authorization?: string, requestedWorkspaceId?: strin
   }
 
   try {
-    const payload = await verifyToken(token, {
-      secretKey: process.env.CLERK_SECRET_KEY,
-    });
-    const claims = payload as Record<string, unknown>;
+    const claims = await verifyClerkToken(token);
     const actorUserId = typeof claims.sub === 'string' ? claims.sub : '';
     const { orgId, orgSlug } = readActiveOrgClaim(claims);
 
@@ -842,18 +847,32 @@ async function getAuthScope(authorization?: string, requestedWorkspaceId?: strin
         claims,
       },
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof AuthUpstreamError) {
+      logger.error({ err: error }, 'Clerk token verification failed upstream');
+      return { ok: false, status: 503, error: 'Authentication service unavailable' };
+    }
     return { ok: false, status: 401, error: 'Unauthorized' };
+  }
+}
+
+// Callers below treat "no user" as 401. An unreachable Clerk is not a bad
+// token, so it throws instead and surfaces through the error handler as 503.
+function assertAuthReachable(auth: AuthResult) {
+  if (!auth.ok && auth.status === 503) {
+    throw new AuthUpstreamError(auth.error);
   }
 }
 
 async function getUserId(authorization?: string) {
   const auth = await getAuthScope(authorization);
+  assertAuthReachable(auth);
   return auth.ok ? auth.scope.dataOwnerId : undefined;
 }
 
 async function getUserAuth(authorization?: string): Promise<{ userId: string; claims: Record<string, unknown> } | undefined> {
   const auth = await getAuthScope(authorization);
+  assertAuthReachable(auth);
   if (!auth.ok) return undefined;
   return { userId: auth.scope.dataOwnerId, claims: auth.scope.claims };
 }
