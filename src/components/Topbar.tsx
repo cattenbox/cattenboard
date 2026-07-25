@@ -86,7 +86,7 @@ export function Topbar({
   return (
     <header className="fixed left-4 right-4 top-3 z-[60] flex flex-wrap items-center justify-between gap-3 pointer-events-none max-[1050px]:relative max-[1050px]:left-0 max-[1050px]:right-0 max-[1050px]:top-0 max-[1050px]:p-3 max-[1050px]:flex-col max-[1050px]:items-stretch max-[1050px]:pointer-events-auto">
       {/* Island 1: Navigation, Logo & Board Title */}
-      <div className="flex items-center gap-3 px-3 py-2 rounded-xl glass-panel shadow-md pointer-events-auto shrink-0 max-[1050px]:w-full max-[1050px]:justify-between min-h-12 border border-slate-200/50 dark:border-slate-800/50">
+      <div className="flex items-center gap-3 px-3 py-2 rounded-xl glass-panel pointer-events-auto shrink-0 max-[1050px]:w-full max-[1050px]:justify-between min-h-12">
         <Button type="button" variant="outline" className="h-8.5 rounded-lg px-3 transition-all hover:scale-102" title={t.backToBoards} aria-label={t.backToBoards} onClick={onOpenHome}>
           <ArrowLeft size={16} className="text-slate-600 dark:text-slate-400" />
           <span className="font-semibold text-xs text-slate-700 dark:text-slate-300">{t.backToBoards}</span>
@@ -109,7 +109,7 @@ export function Topbar({
       </div>
 
       {/* Island 2: History (Undo/Redo) & Zoom Controls */}
-      <div className="flex items-center justify-center gap-2.5 px-3 py-2 rounded-xl glass-panel shadow-md pointer-events-auto shrink-0 min-h-12 border border-slate-200/50 dark:border-slate-800/50">
+      <div className="flex items-center justify-center gap-2.5 px-3 py-2 rounded-xl glass-panel pointer-events-auto shrink-0 min-h-12">
         <div className="flex items-center gap-1">
           <Button type="button" variant="ghost" size="icon-sm" className="rounded-lg text-slate-600 dark:text-slate-400 transition-all active:scale-95 disabled:opacity-40" title={t.undo} aria-label={t.undo} onClick={onUndo} disabled={!canUndo}>
             <Undo2 size={16} />
@@ -133,7 +133,7 @@ export function Topbar({
       </div>
 
       {/* Island 3: Secondary Actions & Preferences */}
-      <div className="flex min-w-0 items-center justify-end gap-2.5 px-3 py-2 rounded-xl glass-panel shadow-md pointer-events-auto shrink-0 max-[1050px]:w-full max-[1050px]:overflow-x-auto min-h-12 border border-slate-200/50 dark:border-slate-800/50">
+      <div className="flex min-w-0 items-center justify-end gap-2.5 px-3 py-2 rounded-xl glass-panel pointer-events-auto shrink-0 max-[1050px]:w-full max-[1050px]:overflow-x-auto min-h-12">
         <ThemeToggle t={t} />
         <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
         <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 shrink-0" />

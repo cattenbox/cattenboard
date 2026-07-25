@@ -33,7 +33,7 @@ export function ArticleBubbleMenu({
   setImageInsertOpen,
 }: ArticleBubbleMenuProps) {
   return (
-    <BubbleMenu editor={editor} options={{ placement: 'top', offset: 8 }} className="fixed z-[130] flex items-center gap-1.5 rounded-xl border border-slate-200/60 dark:border-slate-800/80 bg-white/90 dark:bg-slate-900/90 p-1.5 shadow-[0_8px_32px_0_rgba(15,23,42,0.08)] dark:shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] backdrop-blur-md">
+    <BubbleMenu editor={editor} options={{ placement: 'top', offset: 8 }} className="fixed z-[130] flex items-center gap-1.5 rounded-xl glass-strong p-1.5">
       <Select
         value={editor.isActive('heading', { level: 1 }) ? 'h1' : editor.isActive('heading', { level: 2 }) ? 'h2' : editor.isActive('heading', { level: 3 }) ? 'h3' : 'paragraph'}
         disabled={toolbarDisabled}
@@ -112,7 +112,7 @@ export function ArticleBubbleMenu({
           <span className="absolute bottom-0 right-0 size-2 rounded-full border border-white" style={{ background: activeTextColor }} />
         </Button>
         {colorMenuOpen === 'text' ? (
-          <div className="absolute right-0 top-9.5 z-[140] grid grid-cols-6 gap-1 rounded-xl border border-slate-200/60 dark:border-slate-800/80 bg-white/95 dark:bg-slate-900/95 p-2 shadow-[0_8px_24px_rgba(15,23,42,0.12)] backdrop-blur-md animate-in fade-in-0 slide-in-from-top-1 duration-150" role="menu" aria-label={t.textColor}>
+          <div className="absolute right-0 top-9.5 z-[140] grid grid-cols-6 gap-1 rounded-xl glass-strong p-2 animate-in fade-in-0 slide-in-from-top-1 duration-150" role="menu" aria-label={t.textColor}>
             {textColors.map((color) => (
               <Button
                 key={color}
@@ -162,7 +162,7 @@ export function ArticleBubbleMenu({
           <span className="absolute bottom-0 right-0 size-2 rounded-full border border-white" style={{ background: activeHighlightColor }} />
         </Button>
         {colorMenuOpen === 'highlight' ? (
-          <div className="absolute right-0 top-9.5 z-[140] grid grid-cols-6 gap-1 rounded-xl border border-slate-200/60 dark:border-slate-800/80 bg-white/95 dark:bg-slate-900/95 p-2 shadow-[0_8px_24px_rgba(15,23,42,0.12)] backdrop-blur-md animate-in fade-in-0 slide-in-from-top-1 duration-150" role="menu" aria-label={t.highlightColor}>
+          <div className="absolute right-0 top-9.5 z-[140] grid grid-cols-6 gap-1 rounded-xl glass-strong p-2 animate-in fade-in-0 slide-in-from-top-1 duration-150" role="menu" aria-label={t.highlightColor}>
             {highlightColors.map((color) => (
               <Button
                 key={color}

@@ -1029,7 +1029,7 @@ export function CanvasBoard({
       {/* Empty canvas hint — shown when no shapes exist and no tool is active */}
       {shapes.length === 0 && activeTool === 'select' && !textEditor ? (
         <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
-          <div className="pointer-events-auto flex items-center gap-2.5 rounded-xl border border-slate-200/60 bg-white/90 px-5 py-3 shadow-sm backdrop-blur-sm">
+          <div className="pointer-events-auto flex items-center gap-2.5 rounded-xl glass-subtle px-5 py-3">
             <MousePointer2 size={16} className="shrink-0 text-slate-400" />
             <span className="text-sm font-semibold text-slate-500">{t.canvasEmptyHint}</span>
           </div>

@@ -452,7 +452,7 @@ export function HomeGenerationBox({
             waveOpacity={0.6}
             waveWidth={48}
           />
-          <div className="relative z-10 rounded-2xl border border-slate-200/60 dark:border-slate-800/80 bg-white/75 dark:bg-slate-900/75 p-3 shadow-md backdrop-blur-lg focus-within:border-[color:var(--theme)]/60 focus-within:shadow-[0_0_20px_-3px_rgba(var(--theme-rgb),0.12)] transition-all duration-300">
+          <div className="relative z-10 rounded-2xl glass-panel p-3 focus-within:border-[color:var(--theme)]/60 focus-within:shadow-[0_0_20px_-3px_rgba(var(--theme-rgb),0.12)] transition-all duration-300">
             <Textarea
               className="min-h-36 resize-y rounded-xl border-0 bg-transparent px-3 py-2 text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus-visible:ring-0 focus-visible:ring-offset-0"
               value={prompt}

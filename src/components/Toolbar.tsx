@@ -37,7 +37,7 @@ const tools: Array<{ id: Tool; icon: ComponentType<{ size?: number }> }> = [
 
 export function Toolbar({ activeTool, t, onToolChange, onImageInsert, onArticleInsert }: ToolbarProps) {
   return (
-    <aside className="fixed left-4 top-[104px] z-50 flex w-[52px] flex-col gap-1.5 rounded-xl border border-slate-200/50 dark:border-slate-800/50 p-1.5 shadow-md max-[1050px]:top-[88px] glass-panel" aria-label={t.drawingTools}>
+    <aside className="fixed left-4 top-[104px] z-50 flex w-[52px] flex-col gap-1.5 rounded-xl p-1.5 max-[1050px]:top-[88px] glass-panel" aria-label={t.drawingTools}>
       {tools.map((tool) => {
         const Icon = tool.icon;
         const label = t.tools[tool.id];
