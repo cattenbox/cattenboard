@@ -69,7 +69,7 @@ export function EmptyListState({ message, suggestions, onSelectPrompt }: EmptyLi
               key={idx}
               type="button"
               onClick={() => onSelectPrompt(s)}
-              className="text-[11px] font-bold px-3 py-1.5 rounded-full border border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-slate-900/60 text-slate-550 dark:text-slate-400 hover:border-[color:var(--theme)] hover:text-[color:var(--theme)] hover:bg-[rgba(var(--theme-rgb),0.04)] dark:hover:bg-[rgba(var(--theme-rgb),0.08)] hover:-translate-y-0.5 transition-all duration-200 cursor-pointer shadow-sm shadow-slate-100/10"
+              className="text-[11px] font-bold px-3 py-1.5 rounded-full glass-subtle text-slate-550 dark:text-slate-400 hover:border-[color:var(--theme)] hover:text-[color:var(--theme)] hover:bg-[rgba(var(--theme-rgb),0.04)] dark:hover:bg-[rgba(var(--theme-rgb),0.08)] hover:-translate-y-0.5 transition-all duration-200 cursor-pointer"
             >
               {s}
             </button>

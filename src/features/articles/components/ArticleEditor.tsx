@@ -889,7 +889,7 @@ export function ArticleEditor({
         ) : null}
       </div>
 
-      <aside className="sticky top-6 z-20 grid w-44 gap-3 rounded-lg border border-slate-200 bg-white/95 p-3 shadow-sm backdrop-blur max-[1100px]:static max-[1100px]:order-first max-[1100px]:mx-auto max-[1100px]:w-[min(860px,100%)] max-[1100px]:grid-cols-[auto_auto_minmax(0,1fr)] max-[680px]:grid-cols-1" aria-label={t.articleActions}>
+      <aside className="sticky top-6 z-20 grid w-44 gap-3 rounded-lg glass-subtle p-3 max-[1100px]:static max-[1100px]:order-first max-[1100px]:mx-auto max-[1100px]:w-[min(860px,100%)] max-[1100px]:grid-cols-[auto_auto_minmax(0,1fr)] max-[680px]:grid-cols-1" aria-label={t.articleActions}>
         <div className="grid gap-1 max-[1100px]:col-span-3 max-[680px]:col-span-1">
           <span className="text-xs font-black uppercase tracking-[0.16em] text-slate-500">{t.articleActions}</span>
           {articleSaveStatus ? <span className="text-xs font-semibold text-slate-500">{articleSaveStatus}</span> : null}

@@ -12,8 +12,7 @@ export const authPanelShellClassName =
 export const authRoutePageClassName =
   `min-h-screen overflow-auto p-px flex items-center justify-center flex-col ${pageGridBackgroundClassName}`;
 
-export const panelClassName =
-  'rounded-xl border border-slate-205/50 dark:border-slate-800/60 bg-white/80 dark:bg-slate-900/80 shadow-[0_8px_32px_0_rgba(15,23,42,0.06)] backdrop-blur-md';
+export const panelClassName = 'rounded-xl glass-panel';
 
 export const authConfigPanelClassName = `${panelClassName} mx-auto mt-28 w-[min(560px,calc(100vw-48px))] p-5`;
 
@@ -23,7 +22,7 @@ export const appShellClassName =
   `flex min-h-screen w-full overflow-x-hidden [min-height:100dvh] ${pageGridBackgroundClassName} max-[1050px]:flex-col`;
 
 export const sidebarClassName =
-  'z-50 flex h-screen w-[var(--sidebar-width,64px)] min-w-[var(--sidebar-width,64px)] max-w-[var(--sidebar-width,64px)] shrink-0 basis-[var(--sidebar-width,64px)] overflow-y-auto overflow-x-hidden flex-col items-center gap-2 rounded-none border-0 border-r border-[color:var(--line)] bg-white/95 px-2.5 py-3 text-sidebar-foreground shadow-none backdrop-blur max-[1050px]:h-auto max-[1050px]:min-h-0 max-[1050px]:w-full max-[1050px]:min-w-0 max-[1050px]:max-w-none max-[1050px]:basis-auto max-[1050px]:overflow-visible max-[1050px]:flex-row max-[1050px]:border-r-0 max-[1050px]:border-b max-[1050px]:px-3 max-[1050px]:py-2';
+  'z-50 flex h-screen w-[var(--sidebar-width,64px)] min-w-[var(--sidebar-width,64px)] max-w-[var(--sidebar-width,64px)] shrink-0 basis-[var(--sidebar-width,64px)] overflow-y-auto overflow-x-hidden flex-col items-center gap-2 rounded-none border-0 border-r border-[color:var(--line)] bg-[color:var(--glass-bg-strong)] bg-[image:var(--glass-sheen)] px-2.5 py-3 text-sidebar-foreground shadow-none backdrop-blur-[var(--glass-blur)] backdrop-saturate-[var(--glass-saturate)] max-[1050px]:h-auto max-[1050px]:min-h-0 max-[1050px]:w-full max-[1050px]:min-w-0 max-[1050px]:max-w-none max-[1050px]:basis-auto max-[1050px]:overflow-visible max-[1050px]:flex-row max-[1050px]:border-r-0 max-[1050px]:border-b max-[1050px]:px-3 max-[1050px]:py-2';
 
 export const sidebarContentClassName = 'w-full items-center p-0';
 

@@ -25,7 +25,7 @@ export function AuthPanel({
       fontFamily: 'Inter, ui-sans-serif, system-ui, sans-serif',
     },
     elements: {
-      card: 'w-full border border-[color:var(--line)] bg-white/95 shadow-sm backdrop-blur-md',
+      card: 'w-full glass-strong',
       footerActionLink: 'font-bold text-slate-900 hover:text-slate-950',
       formButtonPrimary: 'min-h-10 font-bold',
       formFieldInput:

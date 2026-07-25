@@ -67,7 +67,7 @@ export const agentEditorDocumentClassName =
   'mx-auto w-full rounded-lg border border-slate-200 bg-white p-10 shadow-sm max-[680px]:p-5';
 
 export const agentActionsAsideClassName =
-  'sticky top-6 z-20 grid w-44 gap-3 rounded-lg border border-slate-200 bg-white/95 p-3 shadow-sm backdrop-blur max-[1100px]:static max-[1100px]:order-first max-[1100px]:mx-auto max-[1100px]:w-[min(860px,100%)] max-[1100px]:grid-cols-[auto_auto_minmax(0,1fr)] max-[680px]:grid-cols-1';
+  'sticky top-6 z-20 grid w-44 gap-3 rounded-lg glass-subtle p-3 max-[1100px]:static max-[1100px]:order-first max-[1100px]:mx-auto max-[1100px]:w-[min(860px,100%)] max-[1100px]:grid-cols-[auto_auto_minmax(0,1fr)] max-[680px]:grid-cols-1';
 
 export const agentNameTextareaClassName =
   'mb-6 min-h-[72px] w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-3xl font-black leading-[1.08] text-slate-950 shadow-none outline-none focus-visible:ring-0 md:text-5xl max-[680px]:text-3xl';
