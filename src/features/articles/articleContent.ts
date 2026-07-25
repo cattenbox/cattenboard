@@ -42,6 +42,8 @@ function parseInlineMarkdown(value: string): JSONContent[] {
       { type: 'code', regex: /`([^`]+)`/ },
       { type: 'bold', regex: /\*\*([^*]+)\*\*/ },
       { type: 'bold', regex: /__([^_]+)__/ },
+      { type: 'strike', regex: /~~([^~]+)~~/ },
+      { type: 'highlight', regex: /==([^=\s][^=]*?)==/ },
       { type: 'italic', regex: /(?<!\*)\*([^*\s][^*]*?)\*(?!\*)/ },
       { type: 'italic', regex: /(?<!_)_([^_\s][^_]*?)_(?!_)/ },
     ] as const;
@@ -337,6 +339,37 @@ export function textToArticleBlocks(text: string): JSONContent[] {
   flushLooseBlocks();
 
   return blocks.length ? blocks : [{ type: 'paragraph' }];
+}
+
+// Inline patterns that are strong enough signals to treat a plain-text paste
+// as markdown. Bare *italic*/_italic_ is intentionally excluded: too many
+// false positives (snake_case, math). Block markers below cover those cases.
+const inlineMarkdownPatterns = [
+  /\[[^\]]+\]\((https?:\/\/[^)\s]+|mailto:[^)\s]+|#[^)\s]+|\/[^)\s]+)\)/,
+  /`[^`\n]+`/,
+  /(^|[^\w*])\*\*[^*\n]+\*\*(?!\*)/,
+  /(^|[^\w_])__[^_\n]+__(?!_)/,
+  /~~[^~\n]+~~/,
+];
+
+export function looksLikeMarkdown(text: string): boolean {
+  const source = text.replace(/\r\n/g, '\n');
+  if (!source.trim()) return false;
+
+  const lines = source.split('\n');
+  for (let index = 0; index < lines.length; index += 1) {
+    const trimmed = lines[index].trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('```')) return true;
+    if (/^#{1,6}\s+\S/.test(trimmed)) return true;
+    if (/^>\s+\S/.test(trimmed)) return true;
+    if (/^[-*+]\s+\S/.test(trimmed)) return true;
+    if (/^\d+[.)]\s+\S/.test(trimmed)) return true;
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) return true;
+    if (trimmed.includes('|') && readMarkdownTable(lines, index)) return true;
+  }
+
+  return inlineMarkdownPatterns.some((pattern) => pattern.test(source));
 }
 export function extractEmbeddedBoardIds(content: JSONContent) {
   const boardIds = new Set<string>();

@@ -12,7 +12,7 @@ import { TableRow } from '@tiptap/extension-table-row';
 import { TextStyle } from '@tiptap/extension-text-style';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import { Check, Code2, Copy, FolderOpen, Heading1, Heading2, Heading3, ImagePlus, List as ListIcon, ListOrdered, MessageSquare, Minus, Pilcrow, Quote, Save, Share2, Sparkles, Table2 } from 'lucide-react';
+import { Check, ClipboardCopy, Code2, Copy, FolderOpen, Heading1, Heading2, Heading3, ImagePlus, List as ListIcon, ListOrdered, MessageSquare, Minus, Pilcrow, Quote, Save, Share2, Sparkles, Table2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Extension, type JSONContent } from '@tiptap/core';
 import { Plugin } from '@tiptap/pm/state';
@@ -22,7 +22,8 @@ import { ImageInsertModal } from '@/features/assets/components/ImageInsertModal'
 import { readAiErrorMessage } from '@/lib/apiErrors';
 import { useAppContext } from '@/AppContext';
 import type { ArticleDocument, BoardSummary } from '@/types';
-import { emptyContent, createArticleId, extractEmbeddedBoardIds, makeExcerpt, textToArticleBlocks } from '../articleContent';
+import { emptyContent, createArticleId, extractEmbeddedBoardIds, looksLikeMarkdown, makeExcerpt, textToArticleBlocks } from '../articleContent';
+import { articleJsonToMarkdown } from '../articleMarkdown';
 import { AUTOSAVE_DELAY_MS, closedSlashMenu, highlightColors, slashMenuMaxHeight, slashMenuWidth, textColors } from '../articleEditorConfig';
 import type { SlashCommand, SlashMenuState } from '../articleEditorConfig';
 import { BoardEmbedNode, CalloutNode } from '../articleEditorExtensions';
@@ -61,13 +62,8 @@ function buildPublicArticleUrl(publicShareId: string) {
   return `${window.location.origin}/public/articles/${encodeURIComponent(publicShareId)}`;
 }
 
-function hasTableBlock(nodes: JSONContent[]) {
-  const visit = (node: JSONContent): boolean => node.type === 'table' || Boolean(node.content?.some(visit));
-  return nodes.some(visit);
-}
-
-const MarkdownTablePaste = Extension.create({
-  name: 'markdownTablePaste',
+const MarkdownPaste = Extension.create({
+  name: 'markdownPaste',
   addProseMirrorPlugins() {
     const editor = this.editor;
 
@@ -75,14 +71,15 @@ const MarkdownTablePaste = Extension.create({
       new Plugin({
         props: {
           handlePaste: (_view, event) => {
-            const text = event.clipboardData?.getData('text/plain') ?? '';
-            if (!text.includes('|')) return false;
+            // Rich-text clipboards (copied from web pages) keep the default
+            // HTML paste path; only raw plain text gets the markdown parse.
+            if (event.clipboardData?.getData('text/html')) return false;
 
-            const blocks = textToArticleBlocks(text);
-            if (!hasTableBlock(blocks)) return false;
+            const text = event.clipboardData?.getData('text/plain') ?? '';
+            if (!looksLikeMarkdown(text)) return false;
 
             event.preventDefault();
-            editor.chain().focus().insertContent(blocks).run();
+            editor.chain().focus().insertContent(textToArticleBlocks(text)).run();
             return true;
           },
         },
@@ -171,7 +168,7 @@ export function ArticleEditor({
       Placeholder.configure({
         placeholder: t.articlePlaceholder,
       }),
-      MarkdownTablePaste,
+      MarkdownPaste,
       BoardEmbedNode,
       CalloutNode,
     ],
@@ -624,6 +621,20 @@ export function ArticleEditor({
     }
   }, []);
 
+  const copyArticleMarkdown = useCallback(async () => {
+    if (!editor || !navigator.clipboard) {
+      onNotify?.(t.markdownCopyFailed, 'error');
+      return;
+    }
+
+    try {
+      await navigator.clipboard.writeText(articleJsonToMarkdown(editor.getJSON()));
+      onNotify?.(t.markdownCopied, 'success');
+    } catch {
+      onNotify?.(t.markdownCopyFailed, 'error');
+    }
+  }, [editor, onNotify, t.markdownCopied, t.markdownCopyFailed]);
+
   const shareArticle = useCallback(async () => {
     if (!endpoint || !editor) {
       onNotify?.(t.noDatabase, 'error');
@@ -775,7 +786,7 @@ export function ArticleEditor({
   }, [articleChangeVersion, articleLoading, editor, generatingContent, optimizing, saveArticle]);
 
   return (
-    <section className="grid min-h-[calc(100vh-150px)] w-full grid-cols-[minmax(0,860px)_176px] items-start justify-center gap-4 p-0 max-[1100px]:grid-cols-1">
+    <section className="grid min-h-[calc(100vh-150px)] w-full grid-cols-[minmax(0,860px)_192px] items-start justify-center gap-4 p-0 max-[1100px]:grid-cols-1">
       <div className="mx-auto w-full rounded-lg border border-slate-200 bg-white p-10 shadow-sm max-[680px]:p-5" aria-busy={articleLoading}>
         {articleLoading ? (
           <ArticleEditorSkeleton />
@@ -889,7 +900,7 @@ export function ArticleEditor({
         ) : null}
       </div>
 
-      <aside className="sticky top-6 z-20 grid w-44 gap-3 rounded-lg glass-subtle p-3 max-[1100px]:static max-[1100px]:order-first max-[1100px]:mx-auto max-[1100px]:w-[min(860px,100%)] max-[1100px]:grid-cols-[auto_auto_minmax(0,1fr)] max-[680px]:grid-cols-1" aria-label={t.articleActions}>
+      <aside className="sticky top-6 z-20 grid w-48 grid-cols-1 gap-3 rounded-lg glass-subtle p-3 max-[1100px]:static max-[1100px]:order-first max-[1100px]:mx-auto max-[1100px]:w-[min(860px,100%)] max-[1100px]:grid-cols-[auto_auto_minmax(0,1fr)] max-[680px]:grid-cols-1" aria-label={t.articleActions}>
         <div className="grid gap-1 max-[1100px]:col-span-3 max-[680px]:col-span-1">
           <span className="text-xs font-black uppercase tracking-[0.16em] text-slate-500">{t.articleActions}</span>
           {articleSaveStatus ? <span className="text-xs font-semibold text-slate-500">{articleSaveStatus}</span> : null}
@@ -901,6 +912,10 @@ export function ArticleEditor({
         <Button type="button" className="w-full justify-start" variant="outline" disabled={articleLoading || saving || sharing} onClick={() => setShareConfirmOpen(true)}>
           <Share2 size={16} />
           {sharing ? t.sharingArticle : t.shareArticle}
+        </Button>
+        <Button type="button" className="w-full justify-start" variant="outline" disabled={articleLoading} title={t.copyMarkdown} aria-label={t.copyMarkdown} onClick={() => void copyArticleMarkdown()}>
+          <ClipboardCopy size={16} />
+          {t.copyMarkdown}
         </Button>
         {publicArticleUrl ? (
           <div className="grid gap-2 max-[1100px]:col-span-3 max-[680px]:col-span-1">
