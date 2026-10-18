@@ -219,6 +219,35 @@ Useful Dokploy docs:
 
 ## Troubleshooting
 
+### Supabase Free project keepalive
+
+`.github/workflows/db-keepalive.yml` runs a small read-only database query every
+six hours, independently of website traffic or whether the app server is running.
+It checks `public.boards` without returning user content or changing any data.
+The existing `/health` endpoint does not query Postgres and is not a database keepalive.
+
+To enable it:
+
+1. In GitHub repository **Settings → Secrets and variables → Actions**, configure
+   the `DATABASE_URL` repository secret (also used by the backup workflow).
+   Use the Supabase **Connect → Session pooler** PostgreSQL connection string
+   for IPv4-compatible GitHub-hosted runners; URL-encode special characters in
+   the password. The account needs `SELECT` access to `public.boards`.
+2. Merge/push the workflow to the repository's default branch and enable GitHub Actions.
+3. Open **Actions → Database Keepalive → Run workflow** and confirm a successful run.
+   A missing secret or failed query makes the run fail; there are three attempts,
+   query/connection timeouts, and a five-minute job limit.
+
+This is best-effort activity, not a guarantee against free-tier pausing. An already
+paused project must first be resumed in the Supabase dashboard. GitHub schedules
+can be delayed; in public repositories they are automatically disabled after 60
+days without repository activity. Check Actions periodically and re-enable the
+schedule if necessary. Workflow executions do not replace repository activity.
+Failure notifications follow your GitHub Actions notification settings.
+
+References: [Supabase project pausing](https://supabase.com/docs/guides/platform/free-project-pausing)
+and [GitHub scheduled workflows](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule).
+
 ### `getaddrinfo EAI_AGAIN <database-host>`
 
 The app container cannot resolve the database hostname in `DATABASE_URL`.

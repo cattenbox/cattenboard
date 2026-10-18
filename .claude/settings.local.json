@@ -27,7 +27,23 @@
       "WebFetch(domain:docs.railway.com)",
       "Bash(ls:*)",
       "mcp__plugin_cloudflare_cloudflare-api__search",
-      "mcp__plugin_cloudflare_cloudflare-api__execute"
+      "mcp__plugin_cloudflare_cloudflare-api__execute",
+      "Bash(awk '{print \"BEFORE free:\", $4}')",
+      "Bash(xcrun simctl *)",
+      "Bash(echo \"exit: $?\")",
+      "Bash(rm -rf ~/.cache/huggingface)",
+      "Bash(rm -rf ~/Library/Caches/com.microsoft.VSCode.ShipIt)",
+      "Bash(rm -rf ~/Library/Caches/antigravity-updater)",
+      "Bash(rm -rf ~/.cache/uv ~/.cache/codex-runtimes ~/.cache/puppeteer ~/.cache/node ~/.cache/prisma)",
+      "Bash(brew cleanup *)",
+      "Bash(awk '{print \"free now:\", $4}')",
+      "mcp__railway__list_projects",
+      "mcp__railway__list_services",
+      "mcp__railway__list_variables",
+      "mcp__railway__get_logs",
+      "mcp__railway__list_deployments",
+      "Bash(railway --version)",
+      "Bash(railway status *)"
     ]
   }
 }
