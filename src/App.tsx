@@ -6,6 +6,7 @@ import { Dialog } from 'radix-ui';
 import { X } from 'lucide-react';
 import { AgentSelect } from '@/features/agents/components/AgentSelect';
 import { ArticleInsertModal } from './components/ArticleInsertModal';
+import { ShareBoardModal } from './components/ShareBoardModal';
 import { BillingModal } from './components/BillingModal';
 import { updateShapeTextAndAutoHeight } from '@/features/board/textSizing';
 import { Button } from '@/components/ui/button';
@@ -87,6 +88,7 @@ export function App() {
   const [boardChangeVersion, setBoardChangeVersion] = useState(0);
   const [imageInsertOpen, setImageInsertOpen] = useState(false);
   const [articleInsertOpen, setArticleInsertOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [billingModalOpen, setBillingModalOpen] = useState(false);
   const [billingUrgentMode, setBillingUrgentMode] = useState(false);
   const [aiBoardOpen, setAiBoardOpen] = useState(false);
@@ -298,6 +300,21 @@ export function App() {
       t.saving,
     ],
   );
+
+  const ensureBoardSaved = useCallback(async () => {
+    if (!authEnabled || !apiEndpoint || !isSignedIn) {
+      notify(authEnabled ? t.authSetupRequired : t.noDatabase, 'error');
+      return false;
+    }
+    try {
+      await saveBoardMutation.mutateAsync({ snapshot, mode: 'manual' });
+      lastSavedBoardVersionRef.current = boardChangeVersionRef.current;
+      return true;
+    } catch {
+      notify(t.saveFailed, 'error');
+      return false;
+    }
+  }, [apiEndpoint, authEnabled, isSignedIn, notify, saveBoardMutation, snapshot, t.authSetupRequired, t.noDatabase, t.saveFailed]);
 
   useEffect(() => {
     if (!authEnabled || !apiEndpoint || !isSignedIn) return undefined;
@@ -914,6 +931,7 @@ export function App() {
       onAIGenerateBoard: () => setAiBoardOpen(true),
       onOpenAssets: () => void navigate({ to: '/assets' }),
       onOpenBilling: () => setBillingModalOpen(true),
+      onOpenShare: () => setShareOpen(true),
       onOpenArticles: () => void navigate({ to: '/app', search: { section: 'articles' } }),
       onLanguageChange: handleLanguageChange,
       onNewBoard: createNewBoard,
@@ -973,6 +991,18 @@ export function App() {
           t={t}
           onClose={() => setArticleInsertOpen(false)}
           onInsert={insertArticleReference}
+        />
+      ) : null}
+      {shareOpen ? (
+        <ShareBoardModal
+          apiEndpoint={apiEndpoint}
+          boardId={boardId}
+          workspaceId={workspaceId}
+          articleCount={new Set(shapes.filter((shape) => shape.type === 'article').map((shape) => shape.articleId)).size}
+          t={t}
+          getToken={getActiveWorkspaceToken}
+          ensureSaved={ensureBoardSaved}
+          onClose={() => setShareOpen(false)}
         />
       ) : null}
       <BillingModal

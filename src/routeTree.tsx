@@ -199,6 +199,7 @@ const boardRoute = createRoute({
           onAIGenerateBoard={ctx.onAIGenerateBoard}
           onOpenBilling={ctx.onOpenBilling}
           onOpenAssets={() => void navigate({ to: '/assets' })}
+          onShare={ctx.onOpenShare}
           onOpenArticles={() => void navigate({ to: '/app', search: { section: 'articles' } })}
           canUndo={ctx.canUndo}
           canRedo={ctx.canRedo}

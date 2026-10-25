@@ -28,6 +28,7 @@ type TopbarProps = {
   onOpenBilling: () => void;
   onOpenAssets: () => void;
   onOpenArticles: () => void;
+  onShare: () => void;
   canUndo: boolean;
   canRedo: boolean;
   authControls?: ReactNode;
@@ -55,6 +56,7 @@ export function Topbar({
   onOpenBilling,
   onOpenAssets,
   onOpenArticles,
+  onShare,
   canUndo,
   canRedo,
   authControls,
@@ -161,7 +163,7 @@ export function Topbar({
           <Button type="button" variant="outline" size="icon" className="size-8 rounded-lg text-slate-700 dark:text-slate-300 transition-all hover:scale-102" title={t.articleLibrary} aria-label={t.articleLibrary} onClick={onOpenArticles}>
             <FileText size={15} />
           </Button>
-          <Button type="button" variant="outline" size="icon" className="size-8 rounded-lg text-slate-700 dark:text-slate-300 transition-all hover:scale-102" title={t.share} aria-label={t.share}>
+          <Button type="button" variant="outline" size="icon" className="size-8 rounded-lg text-slate-700 dark:text-slate-300 transition-all hover:scale-102" title={t.share} aria-label={t.share} onClick={onShare}>
             <Share2 size={15} />
           </Button>
         </div>
