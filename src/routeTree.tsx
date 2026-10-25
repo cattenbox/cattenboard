@@ -4,6 +4,7 @@ import { App } from './App';
 import { AuthPanel } from './components/AuthPanel';
 import { LandingPage } from './components/LandingPage';
 import { AssetLibrary } from '@/features/assets/components/AssetLibrary';
+import { PublicBoardView } from '@/features/board/components/PublicBoardView';
 import { PublicArticleView } from '@/features/articles/components/PublicArticleView';
 import { ArticleLibrary } from '@/features/articles/components/ArticleLibrary';
 import { AgentLibrary } from '@/features/agents/components/AgentLibrary';
@@ -103,6 +104,16 @@ const publicArticleRoute = createRoute({
     const { apiEndpoint, t } = useAppContext();
     const { shareId } = publicArticleRoute.useParams();
     return <PublicArticleView apiEndpoint={apiEndpoint} shareId={shareId} t={t} />;
+  },
+});
+
+const publicBoardRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/public/boards/$shareId',
+  component: function PublicBoardPage() {
+    const { apiEndpoint, t } = useAppContext();
+    const { shareId } = publicBoardRoute.useParams();
+    return <PublicBoardView apiEndpoint={apiEndpoint} shareId={shareId} t={t} />;
   },
 });
 
@@ -368,6 +379,7 @@ const routeTree = rootRoute.addChildren([
   signUpRoute.addChildren([signUpCatchAllRoute]),
   landingRoute,
   publicArticleRoute,
+  publicBoardRoute,
   appRoute,
   boardRoute,
   articleRoute,

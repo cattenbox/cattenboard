@@ -1,4 +1,5 @@
 import { useAuth } from '@clerk/clerk-react';
+import { DEFAULT_BOARD_STYLE } from '@/features/board/defaultStyle';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Outlet, useNavigate, useRouteContext } from '@tanstack/react-router';
@@ -44,21 +45,6 @@ import type {
   Tool,
 } from './types';
 
-const initialStyle: BoardStyle = {
-  fill: '#e0f2fe',
-  stroke: '#0284c7',
-  strokeWidth: 3,
-  opacity: 1,
-  textColor: '#334155',
-  fontFamily: 'Inter, ui-sans-serif, system-ui',
-  fontSize: 26,
-  connectorRouting: 'straight',
-  lineStyle: 'solid',
-  connectorArrowHead: 'end',
-  textAlign: 'left',
-  verticalAlign: 'top',
-};
-
 const AUTOSAVE_DELAY_MS = 1400;
 
 export function App() {
@@ -83,7 +69,7 @@ export function App() {
   const [history, setHistory] = useState<BoardShape[][]>([initialShapes]);
   const [historyIndex, setHistoryIndex] = useState(0);
   const [selectedId, setSelectedId] = useState<string>();
-  const [style, setStyle] = useState<BoardStyle>(initialStyle);
+  const [style, setStyle] = useState<BoardStyle>(DEFAULT_BOARD_STYLE);
   const [saveStatus, setSaveStatus] = useState('');
   const [boardChangeVersion, setBoardChangeVersion] = useState(0);
   const [imageInsertOpen, setImageInsertOpen] = useState(false);
@@ -682,7 +668,7 @@ export function App() {
         text: name,
         fill: '#0f172a',
         textColor: '#0f172a',
-        fontFamily: initialStyle.fontFamily,
+        fontFamily: DEFAULT_BOARD_STYLE.fontFamily,
         fontSize: 34,
       },
       ...connectors,
