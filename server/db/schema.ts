@@ -39,12 +39,16 @@ export const boards = pgTable(
     boardId: text('board_id').notNull().default('default'),
     name: text('name').notNull(),
     snapshot: jsonb('snapshot').notNull(),
+    publicShareId: text('public_share_id'),
+    sharedAt: timestamp('shared_at', { withTimezone: true }),
+    shareIncludesArticles: boolean('share_includes_articles').notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
     pk: primaryKey({ columns: [table.userId, table.boardId] }),
     projectIdx: index('boards_project_idx').on(table.userId, table.projectId),
+    publicShareIdIdx: uniqueIndex('boards_public_share_id_unique').on(table.publicShareId),
   }),
 );
 

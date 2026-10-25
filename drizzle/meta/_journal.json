@@ -78,6 +78,13 @@
       "when": 1781538538788,
       "tag": "0010_early_hemingway",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1792912865326,
+      "tag": "0011_shallow_anita_blake",
+      "breakpoints": true
     }
   ]
 }
