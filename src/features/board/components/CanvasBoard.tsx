@@ -56,7 +56,7 @@ export function getWheelZoomFactor(deltaY: number) {
 }
 
 export function CanvasBoard({
-  activeTool,
+  activeTool: activeToolProp,
   shapes,
   selectedId,
   style,
@@ -69,7 +69,9 @@ export function CanvasBoard({
   onViewportChange,
   onArticleOpen,
   onToolChange,
+  readOnly = false,
 }: CanvasBoardProps) {
+  const activeTool: Tool = readOnly ? 'hand' : activeToolProp;
   const stageRef = useRef<Konva.Stage>(null);
   const transformerRef = useRef<Konva.Transformer>(null);
   const shapeRefs = useRef<Record<string, Konva.Node | null>>({});
@@ -98,6 +100,8 @@ export function CanvasBoard({
 
   const propsRef = useRef({ onShapesChange, onShapesPreview, onSelect, onToolChange, onArticleOpen, onViewportChange });
   propsRef.current = { onShapesChange, onShapesPreview, onSelect, onToolChange, onArticleOpen, onViewportChange };
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
 
   // Multi-select: effective IDs are either the explicit multi-selection (Cmd+A)
   // or the single parent-managed selection.
@@ -246,6 +250,7 @@ export function CanvasBoard({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (readOnly) return;
       const target = event.target;
       const isEditingText =
         target instanceof HTMLInputElement ||
@@ -326,7 +331,7 @@ export function CanvasBoard({
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [effectiveSelectedIds, onSelect, onShapesChange, selectSingle, selectedId, shapes, t.shapeDeleted]);
+  }, [effectiveSelectedIds, onSelect, onShapesChange, readOnly, selectSingle, selectedId, shapes, t.shapeDeleted]);
 
   const findConnector = (connectorId: string) =>
     latestShapes().find((shape): shape is ConnectorShape => shape.id === connectorId && shape.type === 'connector');
@@ -619,6 +624,7 @@ export function CanvasBoard({
 
   const handleDrop = (event: React.DragEvent<HTMLElement>) => {
     event.preventDefault();
+    if (readOnly) return;
     const tool = event.dataTransfer.getData('application/x-whiteboard-tool') as Tool;
     if (!tool || tool === 'select' || tool === 'hand') return;
 
@@ -780,12 +786,12 @@ export function CanvasBoard({
     registerNode: (id, node) => {
       shapeRefs.current[id] = node;
     },
-    onSelectShape: (id) => selectSingleRef.current(id),
+    onSelectShape: (id) => { if (!readOnlyRef.current) selectSingleRef.current(id); },
     onShapeDragMove: handleShapeDragMove,
     onShapeDragEnd: handleShapeDragEnd,
     onShapeTransformEnd: handleShapeTransformEnd,
     onConnectorTranslateEnd: handleConnectorTranslateEnd,
-    onOpenTextEditor: (shape) => openTextEditorRef.current(shape),
+    onOpenTextEditor: (shape) => { if (!readOnlyRef.current) openTextEditorRef.current(shape); },
     onOpenArticle: (articleId) => propsRef.current.onArticleOpen?.(articleId),
   }), [handleConnectorTranslateEnd, handleShapeDragEnd, handleShapeDragMove, handleShapeTransformEnd]);
 
@@ -800,6 +806,7 @@ export function CanvasBoard({
   }, [shapes]);
 
   const renderConnectorHandles = () => {
+    if (readOnly) return null;
     const connector = shapes.find((shape): shape is ConnectorShape => shape.id === selectedId && shape.type === 'connector');
     if (!connector) return null;
 
@@ -1023,7 +1030,7 @@ export function CanvasBoard({
           ))}
           {renderSnapPreview()}
           {renderConnectorHandles()}
-          <Transformer ref={transformerRef} rotateEnabled={false} borderStroke={CANVAS_HANDLE_ACCENT} anchorFill={CANVAS_HANDLE_FILL} anchorStroke={CANVAS_HANDLE_ACCENT} anchorSize={9} />
+          {readOnly ? null : <Transformer ref={transformerRef} rotateEnabled={false} borderStroke={CANVAS_HANDLE_ACCENT} anchorFill={CANVAS_HANDLE_FILL} anchorStroke={CANVAS_HANDLE_ACCENT} anchorSize={9} />}
         </Layer>
       </Stage>
       {/* Empty canvas hint — shown when no shapes exist and no tool is active */}

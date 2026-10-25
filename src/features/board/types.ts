@@ -16,6 +16,8 @@ export type CanvasBoardProps = {
   onViewportChange: (viewport: { scale?: number; position?: Point }) => void;
   onArticleOpen?: (articleId: string) => void;
   onToolChange?: (tool: Tool) => void;
+  /** Public viewer mode: pan/zoom only; no selection, editing, drops or shortcuts. */
+  readOnly?: boolean;
 };
 
 
