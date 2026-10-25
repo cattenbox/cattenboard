@@ -306,15 +306,17 @@ export function App() {
       notify(authEnabled ? t.authSetupRequired : t.noDatabase, 'error');
       return false;
     }
+    const saveVersion = boardChangeVersionRef.current;
     try {
       await saveBoardMutation.mutateAsync({ snapshot, mode: 'manual' });
-      lastSavedBoardVersionRef.current = boardChangeVersionRef.current;
+      lastSavedBoardVersionRef.current = saveVersion;
+      if (boardChangeVersionRef.current === saveVersion) setSaveStatus(t.saved);
       return true;
     } catch {
       notify(t.saveFailed, 'error');
       return false;
     }
-  }, [apiEndpoint, authEnabled, isSignedIn, notify, saveBoardMutation, snapshot, t.authSetupRequired, t.noDatabase, t.saveFailed]);
+  }, [apiEndpoint, authEnabled, isSignedIn, notify, saveBoardMutation, snapshot, t.authSetupRequired, t.noDatabase, t.saveFailed, t.saved]);
 
   useEffect(() => {
     if (!authEnabled || !apiEndpoint || !isSignedIn) return undefined;
