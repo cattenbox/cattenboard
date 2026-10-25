@@ -21,6 +21,14 @@ import { agents, articles, assets, boards, projects, userBilling } from './db/sc
 import { createBillingService, hasPremiumPlan, serializeBillingStatus } from './billing';
 import { createOpenRouterTextStream } from './openRouterStream';
 import { buildPublicArticlePath, createPublicShareId } from './publicArticles';
+import {
+  applyShareReset,
+  applyShareToggle,
+  canReadSharedArticle,
+  isBoardShareId,
+  serializeBoardShare,
+  type BoardShareState,
+} from './publicBoards';
 import { filterSearchCandidates, normalizeSearchQuery, type SearchCandidate } from './search';
 import { isSafeAiInput } from './aiSafety';
 import { renderPublicArticleHtml } from './seo';
@@ -1803,6 +1811,98 @@ app.delete('/boards/:boardId', async (context) => {
     logger.error(error);
     Sentry.captureException(error);
     return context.json({ error: 'Failed to delete board' }, 500);
+  }
+});
+
+async function loadBoardShareState(userId: string, workspaceId: string, boardId: string): Promise<BoardShareState | null> {
+  const [board] = await db
+    .select({
+      publicShareId: boards.publicShareId,
+      sharedAt: boards.sharedAt,
+      shareIncludesArticles: boards.shareIncludesArticles,
+    })
+    .from(boards)
+    .where(and(eq(boards.userId, userId), eq(boards.workspaceId, workspaceId), eq(boards.boardId, boardId)))
+    .limit(1);
+  return board ?? null;
+}
+
+async function saveBoardShareState(userId: string, boardId: string, state: BoardShareState) {
+  await db
+    .update(boards)
+    .set({
+      publicShareId: state.publicShareId,
+      sharedAt: state.sharedAt,
+      shareIncludesArticles: state.shareIncludesArticles,
+    })
+    .where(and(eq(boards.userId, userId), eq(boards.boardId, boardId)));
+}
+
+app.get('/boards/:boardId/share', async (context) => {
+  try {
+    const auth = await getAuthScope(context.req.header('authorization'), context.req.query('workspaceId'));
+    if (!auth.ok) return context.json({ error: auth.error }, auth.status);
+
+    const boardId = normalizeBoardId(context.req.param('boardId'));
+    const state = await loadBoardShareState(auth.scope.dataOwnerId, auth.scope.workspaceId, boardId);
+    if (!state) return context.json({ error: 'No saved board' }, 404);
+
+    return context.json(serializeBoardShare(state));
+  } catch (error) {
+    logger.error(error);
+    Sentry.captureException(error);
+    return context.json({ error: 'Failed to load board share' }, 500);
+  }
+});
+
+app.put('/boards/:boardId/share', async (context) => {
+  try {
+    const body = (await context.req.json().catch(() => ({}))) as { enabled?: unknown; includeArticles?: unknown; workspaceId?: unknown };
+    if (typeof body.enabled !== 'boolean') {
+      return context.json({ error: 'enabled must be a boolean' }, 400);
+    }
+    if (body.includeArticles !== undefined && typeof body.includeArticles !== 'boolean') {
+      return context.json({ error: 'includeArticles must be a boolean' }, 400);
+    }
+
+    const auth = await getAuthScope(context.req.header('authorization'), typeof body.workspaceId === 'string' ? body.workspaceId : undefined);
+    if (!auth.ok) return context.json({ error: auth.error }, auth.status);
+
+    const userId = auth.scope.dataOwnerId;
+    const boardId = normalizeBoardId(context.req.param('boardId'));
+    const current = await loadBoardShareState(userId, auth.scope.workspaceId, boardId);
+    if (!current) return context.json({ error: 'No saved board' }, 404);
+
+    const next = applyShareToggle(current, { enabled: body.enabled, includeArticles: body.includeArticles }, new Date());
+    await saveBoardShareState(userId, boardId, next);
+
+    return context.json(serializeBoardShare(next));
+  } catch (error) {
+    logger.error(error);
+    Sentry.captureException(error);
+    return context.json({ error: 'Failed to update board share' }, 500);
+  }
+});
+
+app.post('/boards/:boardId/share/reset', async (context) => {
+  try {
+    const body = (await context.req.json().catch(() => ({}))) as { workspaceId?: unknown };
+    const auth = await getAuthScope(context.req.header('authorization'), typeof body.workspaceId === 'string' ? body.workspaceId : undefined);
+    if (!auth.ok) return context.json({ error: auth.error }, auth.status);
+
+    const userId = auth.scope.dataOwnerId;
+    const boardId = normalizeBoardId(context.req.param('boardId'));
+    const current = await loadBoardShareState(userId, auth.scope.workspaceId, boardId);
+    if (!current) return context.json({ error: 'No saved board' }, 404);
+
+    const next = applyShareReset(current);
+    await saveBoardShareState(userId, boardId, next);
+
+    return context.json(serializeBoardShare(next));
+  } catch (error) {
+    logger.error(error);
+    Sentry.captureException(error);
+    return context.json({ error: 'Failed to reset board share' }, 500);
   }
 });
 
