@@ -5,6 +5,7 @@ import { getFitViewport } from '@/features/board/canvasGeometry';
 import { publicArticleSurfaceClassName } from '@/features/articles/components/PublicArticleView';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { showToast } from '@/lib/notifications';
+import { sanitizeArticleHtml } from '@/lib/sanitizeHtml';
 import type { Messages } from '@/i18n';
 import type { BoardSnapshot, Point } from '@/types';
 
@@ -132,7 +133,7 @@ export function PublicBoardView({ apiEndpoint, shareId, t }: PublicBoardViewProp
           <div className="px-4 pb-8">
             {!article && !articleError ? <div className="h-32 animate-pulse rounded-lg bg-slate-100" /> : null}
             {articleError ? <p className="text-sm font-semibold text-slate-600">{articleError}</p> : null}
-            {article ? <div className={publicArticleSurfaceClassName} dangerouslySetInnerHTML={{ __html: article.html }} /> : null}
+            {article ? <div className={publicArticleSurfaceClassName} dangerouslySetInnerHTML={{ __html: sanitizeArticleHtml(article.html) }} /> : null}
           </div>
         </SheetContent>
       </Sheet>

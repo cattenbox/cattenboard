@@ -936,6 +936,7 @@ app.use('/agents/optimize-prompt', rateLimit({ windowMs: 60_000, max: 20 }));
 app.use('/articles/optimize-selection', rateLimit({ windowMs: 60_000, max: 20 }));
 app.use('/assets/optimize-prompt', rateLimit({ windowMs: 60_000, max: 20 }));
 app.use('/public-boards/*', rateLimit({ windowMs: 60_000, max: 60 }));
+app.use('/public/boards/*', rateLimit({ windowMs: 60_000, max: 60 }));
 
 app.use('*', async (c, next) => {
   const start = Date.now();

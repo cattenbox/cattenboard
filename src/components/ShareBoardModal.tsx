@@ -55,7 +55,9 @@ export function ShareBoardModal({ apiEndpoint, boardId, workspaceId, articleCoun
 
   const updateShare = async (input: { enabled: boolean; includeArticles?: boolean }) => {
     try {
-      if (input.enabled && !share && !(await ensureSaved())) return;
+      if ((input.enabled && !share) || input.includeArticles === true) {
+        if (!(await ensureSaved())) return;
+      }
       await shareMutation.mutateAsync(input);
     } catch {
       showToast(t.shareBoardUpdateFailed, 'error');
