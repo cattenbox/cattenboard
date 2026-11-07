@@ -21,6 +21,15 @@ import { agents, articles, assets, boards, projects, userBilling } from './db/sc
 import { createBillingService, hasPremiumPlan, serializeBillingStatus } from './billing';
 import { createOpenRouterTextStream } from './openRouterStream';
 import { buildPublicArticlePath, createPublicShareId } from './publicArticles';
+import {
+  applyShareReset,
+  applyShareToggle,
+  canReadSharedArticle,
+  isBoardShareId,
+  isBoardShared,
+  serializeBoardShare,
+  type BoardShareState,
+} from './publicBoards';
 import { filterSearchCandidates, normalizeSearchQuery, type SearchCandidate } from './search';
 import { isSafeAiInput } from './aiSafety';
 import { renderPublicArticleHtml } from './seo';
@@ -926,6 +935,8 @@ app.use('/assets/generate-image', rateLimit({ windowMs: 60_000, max: 20 }));
 app.use('/agents/optimize-prompt', rateLimit({ windowMs: 60_000, max: 20 }));
 app.use('/articles/optimize-selection', rateLimit({ windowMs: 60_000, max: 20 }));
 app.use('/assets/optimize-prompt', rateLimit({ windowMs: 60_000, max: 20 }));
+app.use('/public-boards/*', rateLimit({ windowMs: 60_000, max: 60 }));
+app.use('/public/boards/*', rateLimit({ windowMs: 60_000, max: 60 }));
 
 app.use('*', async (c, next) => {
   const start = Date.now();
@@ -1806,6 +1817,98 @@ app.delete('/boards/:boardId', async (context) => {
   }
 });
 
+async function loadBoardShareState(userId: string, workspaceId: string, boardId: string): Promise<BoardShareState | null> {
+  const [board] = await db
+    .select({
+      publicShareId: boards.publicShareId,
+      sharedAt: boards.sharedAt,
+      shareIncludesArticles: boards.shareIncludesArticles,
+    })
+    .from(boards)
+    .where(and(eq(boards.userId, userId), eq(boards.workspaceId, workspaceId), eq(boards.boardId, boardId)))
+    .limit(1);
+  return board ?? null;
+}
+
+async function saveBoardShareState(userId: string, boardId: string, state: BoardShareState) {
+  await db
+    .update(boards)
+    .set({
+      publicShareId: state.publicShareId,
+      sharedAt: state.sharedAt,
+      shareIncludesArticles: state.shareIncludesArticles,
+    })
+    .where(and(eq(boards.userId, userId), eq(boards.boardId, boardId)));
+}
+
+app.get('/boards/:boardId/share', async (context) => {
+  try {
+    const auth = await getAuthScope(context.req.header('authorization'), context.req.query('workspaceId'));
+    if (!auth.ok) return context.json({ error: auth.error }, auth.status);
+
+    const boardId = normalizeBoardId(context.req.param('boardId'));
+    const state = await loadBoardShareState(auth.scope.dataOwnerId, auth.scope.workspaceId, boardId);
+    if (!state) return context.json({ error: 'No saved board' }, 404);
+
+    return context.json(serializeBoardShare(state));
+  } catch (error) {
+    logger.error(error);
+    Sentry.captureException(error);
+    return context.json({ error: 'Failed to load board share' }, 500);
+  }
+});
+
+app.put('/boards/:boardId/share', async (context) => {
+  try {
+    const body = (await context.req.json().catch(() => ({}))) as { enabled?: unknown; includeArticles?: unknown; workspaceId?: unknown };
+    if (typeof body.enabled !== 'boolean') {
+      return context.json({ error: 'enabled must be a boolean' }, 400);
+    }
+    if (body.includeArticles !== undefined && typeof body.includeArticles !== 'boolean') {
+      return context.json({ error: 'includeArticles must be a boolean' }, 400);
+    }
+
+    const auth = await getAuthScope(context.req.header('authorization'), typeof body.workspaceId === 'string' ? body.workspaceId : undefined);
+    if (!auth.ok) return context.json({ error: auth.error }, auth.status);
+
+    const userId = auth.scope.dataOwnerId;
+    const boardId = normalizeBoardId(context.req.param('boardId'));
+    const current = await loadBoardShareState(userId, auth.scope.workspaceId, boardId);
+    if (!current) return context.json({ error: 'No saved board' }, 404);
+
+    const next = applyShareToggle(current, { enabled: body.enabled, includeArticles: body.includeArticles }, new Date());
+    await saveBoardShareState(userId, boardId, next);
+
+    return context.json(serializeBoardShare(next));
+  } catch (error) {
+    logger.error(error);
+    Sentry.captureException(error);
+    return context.json({ error: 'Failed to update board share' }, 500);
+  }
+});
+
+app.post('/boards/:boardId/share/reset', async (context) => {
+  try {
+    const body = (await context.req.json().catch(() => ({}))) as { workspaceId?: unknown };
+    const auth = await getAuthScope(context.req.header('authorization'), typeof body.workspaceId === 'string' ? body.workspaceId : undefined);
+    if (!auth.ok) return context.json({ error: auth.error }, auth.status);
+
+    const userId = auth.scope.dataOwnerId;
+    const boardId = normalizeBoardId(context.req.param('boardId'));
+    const current = await loadBoardShareState(userId, auth.scope.workspaceId, boardId);
+    if (!current) return context.json({ error: 'No saved board' }, 404);
+
+    const next = applyShareReset(current);
+    await saveBoardShareState(userId, boardId, next);
+
+    return context.json(serializeBoardShare(next));
+  } catch (error) {
+    logger.error(error);
+    Sentry.captureException(error);
+    return context.json({ error: 'Failed to reset board share' }, 500);
+  }
+});
+
 app.post('/boards/generate-content', async (context) => {
   try {
     if (!process.env.OPENROUTER_API_KEY) {
@@ -1978,6 +2081,67 @@ app.get('/public-articles/:shareId', async (context) => {
     }
 
     return context.json({ article });
+  } catch (error) {
+    logger.error(error);
+    Sentry.captureException(error);
+    return context.json({ error: 'Failed to load public article' }, 500);
+  }
+});
+
+const publicNotFound = (context: Context) => context.json({ error: 'Not found' }, 404);
+
+async function loadSharedBoard(shareId: string) {
+  if (!isBoardShareId(shareId)) return null;
+  const [board] = await db
+    .select({
+      userId: boards.userId,
+      name: boards.name,
+      snapshot: boards.snapshot,
+      updatedAt: boards.updatedAt,
+      publicShareId: boards.publicShareId,
+      sharedAt: boards.sharedAt,
+      shareIncludesArticles: boards.shareIncludesArticles,
+    })
+    .from(boards)
+    .where(eq(boards.publicShareId, shareId))
+    .limit(1);
+  return board && isBoardShared(board) ? board : null;
+}
+
+app.get('/public-boards/:shareId', async (context) => {
+  try {
+    const board = await loadSharedBoard(context.req.param('shareId').trim());
+    if (!board) return publicNotFound(context);
+
+    return context.json({
+      board: {
+        name: board.name,
+        snapshot: board.snapshot,
+        updatedAt: board.updatedAt.toISOString(),
+        shareIncludesArticles: board.shareIncludesArticles,
+      },
+    });
+  } catch (error) {
+    logger.error(error);
+    Sentry.captureException(error);
+    return context.json({ error: 'Failed to load public board' }, 500);
+  }
+});
+
+app.get('/public-boards/:shareId/articles/:articleId', async (context) => {
+  try {
+    const board = await loadSharedBoard(context.req.param('shareId').trim());
+    const articleId = normalizeArticleId(context.req.param('articleId'));
+    if (!board || !canReadSharedArticle(board, articleId)) return publicNotFound(context);
+
+    const [article] = await db
+      .select({ title: articles.title, html: articles.html, updatedAt: articles.updatedAt })
+      .from(articles)
+      .where(and(eq(articles.userId, board.userId), eq(articles.articleId, articleId)))
+      .limit(1);
+    if (!article) return publicNotFound(context);
+
+    return context.json({ article: { title: article.title, html: article.html, updatedAt: article.updatedAt.toISOString() } });
   } catch (error) {
     logger.error(error);
     Sentry.captureException(error);
@@ -2730,6 +2894,17 @@ app.get('/public/articles/:shareId/meta', async (context) => {
     if (article) {
       return context.json({ title: article.title, excerpt: article.excerpt });
     }
+  } catch {
+    // fall through
+  }
+  return context.json({ error: 'Not found' }, 404);
+});
+
+// Board meta endpoint for Cloudflare Pages OG injection
+app.get('/public/boards/:shareId/meta', async (context) => {
+  try {
+    const board = await loadSharedBoard(decodeURIComponent(context.req.param('shareId')));
+    if (board) return context.json({ title: board.name });
   } catch {
     // fall through
   }

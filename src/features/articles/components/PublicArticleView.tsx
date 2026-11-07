@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { TracingBeam } from '@/components/ui/tracing-beam';
+import { sanitizeArticleHtml } from '@/lib/sanitizeHtml';
 import type { Messages } from '@/i18n';
 import type { ArticleDocument } from '@/types';
 
@@ -87,7 +88,7 @@ export function PublicArticleView({ apiEndpoint, shareId, t }: PublicArticleView
           <>
             <h1 className="mb-6 text-3xl font-black leading-tight text-slate-950 md:text-5xl">{article.title}</h1>
             <TracingBeam className="max-w-none pl-0 md:pl-10" containerRef={scrollContainerRef}>
-              <div className={publicArticleSurfaceClassName} dangerouslySetInnerHTML={{ __html: article.html }} />
+              <div className={publicArticleSurfaceClassName} dangerouslySetInnerHTML={{ __html: sanitizeArticleHtml(article.html) }} />
             </TracingBeam>
           </>
         ) : null}

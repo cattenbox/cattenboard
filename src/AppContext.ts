@@ -32,6 +32,7 @@ export type AppContextValue = {
   onBoardIdChange: (boardId: string) => void;
   onBoardNameChange: (name: string) => void;
   onBoardSave: () => void | Promise<void>;
+  onOpenShare: () => void;
   onExport: () => void;
   onArticleInsert: () => void;
   onArticleOpen: (articleId: string) => void;

@@ -258,3 +258,47 @@ export function makeConnectorPoints(start: Point, end: Point, routing: 'straight
   const q = getDefaultCurveControlPoint(start, end);
   return quadraticToCubicBezier(start, q, end);
 }
+
+export function getFitViewport(
+  shapes: BoardShape[],
+  viewport: { width: number; height: number },
+  options: { padding?: number; maxScale?: number; minScale?: number } = {},
+): { scale: number; position: Point } | null {
+  const { padding = 80, maxScale = 1, minScale = 0.2 } = options;
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+
+  for (const shape of shapes) {
+    if (hasBounds(shape)) {
+      const bounds = getShapeBounds(shape);
+      left = Math.min(left, bounds.left);
+      top = Math.min(top, bounds.top);
+      right = Math.max(right, bounds.right);
+      bottom = Math.max(bottom, bounds.bottom);
+    } else if (shape.type === 'pen' || shape.type === 'connector') {
+      for (let i = 0; i + 1 < shape.points.length; i += 2) {
+        left = Math.min(left, shape.points[i]);
+        right = Math.max(right, shape.points[i]);
+        top = Math.min(top, shape.points[i + 1]);
+        bottom = Math.max(bottom, shape.points[i + 1]);
+      }
+    }
+  }
+
+  if (!Number.isFinite(left) || !Number.isFinite(top)) return null;
+
+  const contentWidth = Math.max(right - left, 1);
+  const contentHeight = Math.max(bottom - top, 1);
+  const availableWidth = Math.max(viewport.width - padding * 2, 1);
+  const availableHeight = Math.max(viewport.height - padding * 2, 1);
+  const scale = Math.min(maxScale, Math.max(minScale, Math.min(availableWidth / contentWidth, availableHeight / contentHeight)));
+  const centerX = (left + right) / 2;
+  const centerY = (top + bottom) / 2;
+
+  return {
+    scale,
+    position: { x: viewport.width / 2 - centerX * scale, y: viewport.height / 2 - centerY * scale },
+  };
+}

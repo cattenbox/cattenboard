@@ -1,4 +1,5 @@
 import { useAuth } from '@clerk/clerk-react';
+import { DEFAULT_BOARD_STYLE } from '@/features/board/defaultStyle';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Outlet, useNavigate, useRouteContext } from '@tanstack/react-router';
@@ -6,6 +7,7 @@ import { Dialog } from 'radix-ui';
 import { X } from 'lucide-react';
 import { AgentSelect } from '@/features/agents/components/AgentSelect';
 import { ArticleInsertModal } from './components/ArticleInsertModal';
+import { ShareBoardModal } from './components/ShareBoardModal';
 import { BillingModal } from './components/BillingModal';
 import { updateShapeTextAndAutoHeight } from '@/features/board/textSizing';
 import { Button } from '@/components/ui/button';
@@ -43,21 +45,6 @@ import type {
   Tool,
 } from './types';
 
-const initialStyle: BoardStyle = {
-  fill: '#e0f2fe',
-  stroke: '#0284c7',
-  strokeWidth: 3,
-  opacity: 1,
-  textColor: '#334155',
-  fontFamily: 'Inter, ui-sans-serif, system-ui',
-  fontSize: 26,
-  connectorRouting: 'straight',
-  lineStyle: 'solid',
-  connectorArrowHead: 'end',
-  textAlign: 'left',
-  verticalAlign: 'top',
-};
-
 const AUTOSAVE_DELAY_MS = 1400;
 
 export function App() {
@@ -82,11 +69,12 @@ export function App() {
   const [history, setHistory] = useState<BoardShape[][]>([initialShapes]);
   const [historyIndex, setHistoryIndex] = useState(0);
   const [selectedId, setSelectedId] = useState<string>();
-  const [style, setStyle] = useState<BoardStyle>(initialStyle);
+  const [style, setStyle] = useState<BoardStyle>(DEFAULT_BOARD_STYLE);
   const [saveStatus, setSaveStatus] = useState('');
   const [boardChangeVersion, setBoardChangeVersion] = useState(0);
   const [imageInsertOpen, setImageInsertOpen] = useState(false);
   const [articleInsertOpen, setArticleInsertOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [billingModalOpen, setBillingModalOpen] = useState(false);
   const [billingUrgentMode, setBillingUrgentMode] = useState(false);
   const [aiBoardOpen, setAiBoardOpen] = useState(false);
@@ -298,6 +286,23 @@ export function App() {
       t.saving,
     ],
   );
+
+  const ensureBoardSaved = useCallback(async () => {
+    if (!authEnabled || !apiEndpoint || !isSignedIn) {
+      notify(authEnabled ? t.authSetupRequired : t.noDatabase, 'error');
+      return false;
+    }
+    const saveVersion = boardChangeVersionRef.current;
+    try {
+      await saveBoardMutation.mutateAsync({ snapshot, mode: 'manual' });
+      lastSavedBoardVersionRef.current = saveVersion;
+      if (boardChangeVersionRef.current === saveVersion) setSaveStatus(t.saved);
+      return true;
+    } catch {
+      notify(t.saveFailed, 'error');
+      return false;
+    }
+  }, [apiEndpoint, authEnabled, isSignedIn, notify, saveBoardMutation, snapshot, t.authSetupRequired, t.noDatabase, t.saveFailed, t.saved]);
 
   useEffect(() => {
     if (!authEnabled || !apiEndpoint || !isSignedIn) return undefined;
@@ -663,7 +668,7 @@ export function App() {
         text: name,
         fill: '#0f172a',
         textColor: '#0f172a',
-        fontFamily: initialStyle.fontFamily,
+        fontFamily: DEFAULT_BOARD_STYLE.fontFamily,
         fontSize: 34,
       },
       ...connectors,
@@ -914,6 +919,7 @@ export function App() {
       onAIGenerateBoard: () => setAiBoardOpen(true),
       onOpenAssets: () => void navigate({ to: '/assets' }),
       onOpenBilling: () => setBillingModalOpen(true),
+      onOpenShare: () => setShareOpen(true),
       onOpenArticles: () => void navigate({ to: '/app', search: { section: 'articles' } }),
       onLanguageChange: handleLanguageChange,
       onNewBoard: createNewBoard,
@@ -973,6 +979,18 @@ export function App() {
           t={t}
           onClose={() => setArticleInsertOpen(false)}
           onInsert={insertArticleReference}
+        />
+      ) : null}
+      {shareOpen ? (
+        <ShareBoardModal
+          apiEndpoint={apiEndpoint}
+          boardId={boardId}
+          workspaceId={workspaceId}
+          articleCount={new Set(shapes.filter((shape) => shape.type === 'article').map((shape) => shape.articleId)).size}
+          t={t}
+          getToken={getActiveWorkspaceToken}
+          ensureSaved={ensureBoardSaved}
+          onClose={() => setShareOpen(false)}
         />
       ) : null}
       <BillingModal
