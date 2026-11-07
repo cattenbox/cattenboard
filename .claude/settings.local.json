@@ -43,7 +43,9 @@
       "mcp__railway__get_logs",
       "mcp__railway__list_deployments",
       "Bash(railway --version)",
-      "Bash(railway status *)"
+      "Bash(railway status *)",
+      "Bash(railway whoami *)",
+      "Bash(railway list *)"
     ]
   }
 }
