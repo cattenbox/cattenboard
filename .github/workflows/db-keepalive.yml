@@ -27,13 +27,15 @@ jobs:
       - name: Query database (read only)
         shell: bash
         env:
-          # libpq accepts a connection URI in PGDATABASE; no secret in argv.
-          PGDATABASE: ${{ secrets.DATABASE_URL }}
+          # libpq only expands a connection URI passed as the dbname argument;
+          # PGDATABASE is treated as a literal database name and falls back to
+          # the local Unix socket.
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
           PGCONNECT_TIMEOUT: '10'
           PGSSLMODE: require
         run: |
           set -euo pipefail
-          if [[ -z "${PGDATABASE:-}" ]]; then
+          if [[ -z "${DATABASE_URL:-}" ]]; then
             echo '::error::Configure the DATABASE_URL Actions secret with the Supabase connection string.'
             exit 1
           fi
@@ -41,7 +43,7 @@ jobs:
           for attempt in 1 2 3; do
             # One transaction keeps SET LOCAL compatible with transaction poolers.
             # Read a real application table without returning any user content.
-            if timeout 30s psql -X --no-password --set=ON_ERROR_STOP=1 \
+            if timeout 30s psql --dbname="$DATABASE_URL" -X --no-password --set=ON_ERROR_STOP=1 \
               --command="BEGIN READ ONLY; SET LOCAL statement_timeout = '15s'; SELECT EXISTS (SELECT 1 FROM public.boards LIMIT 1); COMMIT;" \
               >/dev/null; then
               echo 'Database keepalive succeeded.'

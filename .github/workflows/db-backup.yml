@@ -9,16 +9,26 @@ jobs:
   backup:
     runs-on: ubuntu-latest
     steps:
-      - name: Install PostgreSQL client
-        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      # pg_dump must be >= the server major version (Supabase runs Postgres 17);
+      # Ubuntu's default postgresql-client is older, so install from PGDG.
+      - name: Install PostgreSQL 17 client
+        run: |
+          sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-client-17
 
       - name: Dump database
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: |
+          set -euo pipefail
+          if [[ -z "${DATABASE_URL:-}" ]]; then
+            echo '::error::DATABASE_URL secret is not configured.'
+            exit 1
+          fi
           TIMESTAMP=$(date +%Y%m%d_%H%M%S)
           FILENAME="whiteboard_backup_${TIMESTAMP}.sql.gz"
-          pg_dump "$DATABASE_URL" --no-owner --no-acl | gzip > "$FILENAME"
+          /usr/lib/postgresql/17/bin/pg_dump "$DATABASE_URL" --no-owner --no-acl | gzip > "$FILENAME"
           echo "FILENAME=$FILENAME" >> "$GITHUB_ENV"
           echo "Backup size: $(du -h "$FILENAME" | cut -f1)"
 
