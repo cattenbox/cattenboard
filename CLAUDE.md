@@ -48,7 +48,11 @@ docker compose up -d
 - Feature modules: `home/`, `board/`, `articles/`, `agents/`, `assets/`
 
 ### Backend (`server/`)
-- **Hono** framework on **Bun** runtime (`server/index.ts` — single large file with all routes)
+- **Hono** framework on **Bun** runtime
+  - `server/index.ts` — process bootstrap only (env, Sentry, `Bun.serve`)
+  - `server/app.ts` — the Hono app: global middleware, router mounting, static frontend
+  - `server/routes/*.ts` — one router per domain (`billing`, `workspaces`, `agents`, `boards`, `articles`, `assets`, `public`); add new endpoints here
+  - `server/lib/*.ts` — helpers shared by routers (auth scope, input validation, AI usage, OpenRouter, article/diagram parsing, shared service instances)
 - **Drizzle ORM** with PostgreSQL (`server/db/schema.ts` for tables, `server/db/client.ts` for connection)
 - Auth middleware verifies Clerk Bearer tokens
 - AI endpoints stream responses via **OpenRouter** (`server/openRouterStream.ts`)

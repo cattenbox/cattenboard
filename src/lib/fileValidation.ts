@@ -4,7 +4,6 @@ export const ALLOWED_IMAGE_MIME_TYPES = [
   'image/jpg',
   'image/gif',
   'image/webp',
-  'image/svg+xml',
 ];
 
 export const ALLOWED_VIDEO_MIME_TYPES = [
@@ -20,12 +19,16 @@ export const MIME_TO_EXTENSIONS: Record<string, string[]> = {
   'image/jpg': ['.jpg', '.jpeg'],
   'image/gif': ['.gif'],
   'image/webp': ['.webp'],
-  'image/svg+xml': ['.svg'],
   'video/mp4': ['.mp4'],
   'video/webm': ['.webm'],
   'video/ogg': ['.ogg'],
   'video/quicktime': ['.mov', '.qt'],
 };
+
+// SVG is deliberately absent: it can carry scripts, and uploads are served
+// from a public URL. Keep these lists in sync with server/assetTypes.ts.
+export const IMAGE_ACCEPT = ALLOWED_IMAGE_MIME_TYPES.join(',');
+export const ASSET_ACCEPT = [...ALLOWED_IMAGE_MIME_TYPES, ...ALLOWED_VIDEO_MIME_TYPES].join(',');
 
 export const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
 

@@ -1,7 +1,7 @@
 import { SignedIn, SignedOut, SignInButton, SignUpButton, useAuth } from '@clerk/clerk-react';
 import { ImagePlus, RefreshCw, Sparkles, Upload, WandSparkles, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { validateFile } from '@/lib/fileValidation';
+import { IMAGE_ACCEPT, validateFile } from '@/lib/fileValidation';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -348,7 +348,7 @@ export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInser
           ref={fileInputRef}
           className="hidden"
           type="file"
-          accept="image/*"
+          accept={IMAGE_ACCEPT}
           onChange={(event) => {
             void uploadFiles(event.target.files);
             event.target.value = '';
