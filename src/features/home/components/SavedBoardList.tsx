@@ -110,14 +110,14 @@ export function SavedBoardList({
       });
       if (!response.ok) throw new Error('Failed to load board');
 
-      const data = (await response.json()) as { snapshot?: unknown };
+      const data = (await response.json()) as { snapshot?: unknown; revision?: unknown };
       if (!isBoardSnapshot(data.snapshot)) {
         setStatus(t.noSavedBoard);
         showToast(t.noSavedBoard, 'error');
         return;
       }
       showToast(t.loaded, 'success');
-      onOpenBoard(boardId, data.snapshot);
+      onOpenBoard(boardId, data.snapshot, typeof data.revision === 'number' ? data.revision : undefined);
     } catch {
       setStatus(t.loadFailed);
       showToast(t.loadFailed, 'error');

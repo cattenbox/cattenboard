@@ -38,6 +38,9 @@ import { isStorageEnabled, storageKeyForAsset, publicUrl, uploadAsset, deleteAss
 import { getCreem, isCreemEnabled, getCreemProducts, getCreemApiBase, moderatePrompt } from './creem';
 import { logger } from './logger';
 import { rateLimit } from './rateLimit';
+import { requestBodyLimit } from './bodyLimits';
+import { createAiUsageRefund } from './aiUsageRefund';
+import { createBoardSaver, parseBaseRevision } from './boardSave';
 import { securityHeaders } from './securityHeaders';
 
 const app = new Hono();
@@ -51,6 +54,11 @@ app.onError((error, context) => {
   return context.json({ error: 'Internal server error' }, 500);
 });
 const billingService = createBillingService(db);
+const saveBoardSnapshot = createBoardSaver(db);
+const aiUsageRefund = createAiUsageRefund(billingService.refundAiUsage, (error) => {
+  logger.error({ err: error }, 'Failed to refund AI usage');
+  Sentry.captureException(error);
+});
 
 type BoardSnapshot = {
   version: 1;
@@ -891,6 +899,7 @@ async function enforceAiUsageLimit(context: Context, userId: string) {
   const claims = auth.ok ? auth.scope.claims : {};
   const isPremium = hasPremiumPlan(claims);
   const usage = await billingService.checkAndIncrementAiUsage(userId, isPremium);
+  if (usage.charged) aiUsageRefund.markCharged(context, userId);
   if (usage.allowed) return undefined;
 
   return context.json({ error: 'usage_limit_exceeded' }, 403);
@@ -927,14 +936,25 @@ app.use(
 // General rate limit: 200 requests per minute
 app.use('*', rateLimit({ windowMs: 60_000, max: 200 }));
 
-// Stricter limit on AI generation endpoints: 20 per minute
-app.use('/boards/generate-content', rateLimit({ windowMs: 60_000, max: 20 }));
-app.use('/articles/generate-document', rateLimit({ windowMs: 60_000, max: 20 }));
-app.use('/articles/generate-content', rateLimit({ windowMs: 60_000, max: 20 }));
-app.use('/assets/generate-image', rateLimit({ windowMs: 60_000, max: 20 }));
-app.use('/agents/optimize-prompt', rateLimit({ windowMs: 60_000, max: 20 }));
-app.use('/articles/optimize-selection', rateLimit({ windowMs: 60_000, max: 20 }));
-app.use('/assets/optimize-prompt', rateLimit({ windowMs: 60_000, max: 20 }));
+// Reject oversized bodies before any handler buffers them.
+app.use('*', requestBodyLimit);
+
+const AI_ENDPOINTS = [
+  '/boards/generate-content',
+  '/articles/generate-document',
+  '/articles/generate-content',
+  '/assets/generate-image',
+  '/agents/optimize-prompt',
+  '/articles/optimize-selection',
+  '/assets/optimize-prompt',
+];
+
+for (const path of AI_ENDPOINTS) {
+  // Stricter limit on AI generation endpoints: 20 per minute
+  app.use(path, rateLimit({ windowMs: 60_000, max: 20 }));
+  // Give the generation back when the request fails after being charged.
+  app.use(path, aiUsageRefund.refundOnFailure);
+}
 app.use('/public-boards/*', rateLimit({ windowMs: 60_000, max: 60 }));
 app.use('/public/boards/*', rateLimit({ windowMs: 60_000, max: 60 }));
 
@@ -1744,7 +1764,10 @@ app.get('/boards/:boardId', async (context) => {
       return context.json({ error: 'No saved board' }, 404);
     }
 
-    return context.json({ snapshot: { ...(board.snapshot as object), workspaceId: board.workspaceId, projectId: board.projectId } });
+    return context.json({
+      snapshot: { ...(board.snapshot as object), workspaceId: board.workspaceId, projectId: board.projectId },
+      revision: board.revision,
+    });
   } catch (error) {
     logger.error(error);
     Sentry.captureException(error);
@@ -1754,12 +1777,17 @@ app.get('/boards/:boardId', async (context) => {
 
 app.put('/boards/:boardId', async (context) => {
   try {
-    const body = (await context.req.json()) as { snapshot?: unknown; workspaceId?: unknown; projectId?: unknown };
+    const body = (await context.req.json()) as { snapshot?: unknown; workspaceId?: unknown; projectId?: unknown; baseRevision?: unknown };
     const snapshot = body.snapshot;
     const boardId = normalizeBoardId(context.req.param('boardId'));
 
     if (!isBoardSnapshot(snapshot)) {
       return context.json({ error: 'Invalid board snapshot' }, 400);
+    }
+
+    const base = parseBaseRevision(body.baseRevision);
+    if (!base.ok) {
+      return context.json({ error: 'Invalid base revision' }, 400);
     }
 
     const auth = await getAuthScope(context.req.header('authorization'), typeof body.workspaceId === 'string' ? body.workspaceId : snapshot.workspaceId);
@@ -1769,29 +1797,24 @@ app.put('/boards/:boardId', async (context) => {
     const workspaceId = auth.scope.workspaceId;
     const projectId = normalizeProjectId(typeof body.projectId === 'string' ? body.projectId : snapshot.projectId);
 
-    await db
-      .insert(boards)
-      .values({
-        userId,
-        workspaceId,
-        projectId,
-        boardId,
-        name: snapshot.name,
-        snapshot: { ...snapshot, boardId, workspaceId, projectId },
-        updatedAt: new Date(),
-      })
-      .onConflictDoUpdate({
-        target: [boards.userId, boards.boardId],
-        set: {
-          name: snapshot.name,
-          workspaceId,
-          projectId,
-          snapshot: { ...snapshot, boardId, workspaceId, projectId },
-          updatedAt: new Date(),
-        },
-      });
+    const result = await saveBoardSnapshot({
+      userId,
+      workspaceId,
+      projectId,
+      boardId,
+      name: snapshot.name,
+      snapshot: { ...snapshot, boardId, workspaceId, projectId },
+      baseRevision: base.baseRevision,
+    });
 
-    return context.json({ ok: true });
+    if (!result.ok) {
+      return context.json(
+        { error: 'board_conflict', revision: result.revision, updatedAt: result.updatedAt.toISOString() },
+        409,
+      );
+    }
+
+    return context.json({ ok: true, revision: result.revision });
   } catch (error) {
     logger.error(error);
     Sentry.captureException(error);

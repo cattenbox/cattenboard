@@ -1,4 +1,4 @@
-import { and, eq, lt, or, sql } from 'drizzle-orm';
+import { and, eq, lt, sql } from 'drizzle-orm';
 import { userBilling } from './db/schema';
 import type { db as appDb } from './db/client';
 
@@ -106,12 +106,13 @@ export function createBillingService(database: BillingDb) {
   const checkAndIncrementAiUsage = async (
     userId: string,
     isPremium: boolean,
-  ): Promise<{ allowed: boolean; status: BillingStatus }> => {
+  ): Promise<{ allowed: boolean; charged: boolean; status: BillingStatus }> => {
     const currentStatus = await getOrCreateStatus(userId, isPremium);
 
-    // Premium users (from Clerk Billing) have unlimited access
-    if (isPremium) {
-      return { allowed: true, status: { ...currentStatus, isPremium: true } };
+    // Premium users have unlimited access. currentStatus merges Clerk Billing
+    // claims with the premium flag stored by Creem checkouts/webhooks.
+    if (currentStatus.isPremium) {
+      return { allowed: true, charged: false, status: currentStatus };
     }
 
     const now = new Date();
@@ -132,18 +133,32 @@ export function createBillingService(database: BillingDb) {
     if (!updatedStatus) {
       return {
         allowed: false,
+        charged: false,
         status: currentStatus,
       };
     }
 
     return {
       allowed: true,
+      charged: true,
       status: normalizeBillingStatus(updatedStatus),
     };
+  };
+
+  /** Gives back one generation charged by checkAndIncrementAiUsage. */
+  const refundAiUsage = async (userId: string): Promise<void> => {
+    await database
+      .update(userBilling)
+      .set({
+        aiCount: sql`GREATEST(${userBilling.aiCount} - 1, 0)`,
+        updatedAt: new Date(),
+      })
+      .where(eq(userBilling.userId, userId));
   };
 
   return {
     getOrCreateStatus,
     checkAndIncrementAiUsage,
+    refundAiUsage,
   };
 }

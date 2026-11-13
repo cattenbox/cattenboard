@@ -106,9 +106,9 @@ export function HomeSearch({
           },
         });
         if (!response.ok) throw new Error('Failed to load board');
-        const data = (await response.json()) as { snapshot?: unknown };
+        const data = (await response.json()) as { snapshot?: unknown; revision?: unknown };
         if (!isBoardSnapshot(data.snapshot)) throw new Error('Invalid board snapshot');
-        onOpenBoard(result.meta?.boardId || result.id, data.snapshot);
+        onOpenBoard(result.meta?.boardId || result.id, data.snapshot, typeof data.revision === 'number' ? data.revision : undefined);
       } else if (result.kind === 'article') {
         onOpenArticle(result.meta?.articleId || result.id);
       } else if (result.kind === 'agent') {
