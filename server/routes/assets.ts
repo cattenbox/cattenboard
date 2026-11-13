@@ -9,6 +9,7 @@ import { isStorageEnabled, storageKeyForAsset, publicUrl, uploadAsset, deleteAss
 import { moderatePrompt } from '../creem';
 import { logger } from '../logger';
 import { normalizeAssetId, isAssetInput } from '../lib/validation';
+import { resolveAssetType } from '../assetTypes';
 import { getUserId } from '../lib/auth';
 import { getOpenRouterModalities, readMessageContent } from '../lib/openRouter';
 import { enforceAiUsageLimit, fetchOpenRouter } from '../lib/aiUsage';
@@ -63,6 +64,13 @@ assetsRoutes.post('/assets', async (context) => {
       return context.json({ error: 'Invalid asset' }, 400);
     }
 
+    // The client's mimeType is not trusted: it becomes the Content-Type the
+    // file is publicly served with, so only allowlisted raster/video types pass.
+    const assetType = resolveAssetType(body.asset.dataUrl, { kind: body.asset.kind, mimeType: body.asset.mimeType });
+    if (!assetType) {
+      return context.json({ error: 'unsupported_asset_type' }, 400);
+    }
+
     const now = new Date();
     const assetId = normalizeAssetId(body.asset.assetId || `asset-${randomUUID()}`);
 
@@ -70,10 +78,10 @@ assetsRoutes.post('/assets', async (context) => {
     let dataUrlToStore = body.asset.dataUrl;
 
     if (isStorageEnabled()) {
-      storageKey = storageKeyForAsset(userId, assetId, body.asset.mimeType);
+      storageKey = storageKeyForAsset(userId, assetId, assetType.extension);
       const base64Data = body.asset.dataUrl.replace(/^data:[^;]+;base64,/, '');
       const buffer = Buffer.from(base64Data, 'base64');
-      await uploadAsset(storageKey, buffer, body.asset.mimeType);
+      await uploadAsset(storageKey, buffer, assetType.mimeType);
       dataUrlToStore = '';
     }
 
@@ -84,7 +92,7 @@ assetsRoutes.post('/assets', async (context) => {
         assetId,
         kind: body.asset.kind,
         name: body.asset.name.trim(),
-        mimeType: body.asset.mimeType,
+        mimeType: assetType.mimeType,
         dataUrl: dataUrlToStore,
         storageKey,
         prompt: body.asset.prompt?.trim() || null,
@@ -95,7 +103,7 @@ assetsRoutes.post('/assets', async (context) => {
         set: {
           kind: body.asset.kind,
           name: body.asset.name.trim(),
-          mimeType: body.asset.mimeType,
+          mimeType: assetType.mimeType,
           dataUrl: dataUrlToStore,
           storageKey,
           prompt: body.asset.prompt?.trim() || null,
@@ -110,7 +118,7 @@ assetsRoutes.post('/assets', async (context) => {
         assetId,
         kind: body.asset.kind,
         name: body.asset.name.trim(),
-        mimeType: body.asset.mimeType,
+        mimeType: assetType.mimeType,
         dataUrl: dataUrlToStore,
         url: storageKey ? publicUrl(storageKey) : body.asset.dataUrl,
         prompt: body.asset.prompt?.trim() || null,
@@ -305,20 +313,21 @@ assetsRoutes.post('/assets/generate-image', async (context) => {
     };
     const dataUrl = data.choices?.[0]?.message?.images?.[0]?.image_url?.url || data.choices?.[0]?.message?.images?.[0]?.imageUrl?.url;
 
-    if (!dataUrl?.startsWith('data:image/')) {
+    const assetType = dataUrl ? resolveAssetType(dataUrl, { kind: 'image' }) : undefined;
+    if (!dataUrl || !assetType) {
       return context.json({ error: 'Image generation returned no image' }, 502);
     }
 
     const now = new Date();
     const assetId = normalizeAssetId(`generated-${randomUUID()}`);
     const name = prompt.slice(0, 60) || 'Generated image';
-    const mimeType = dataUrl.slice(5, dataUrl.indexOf(';')) || 'image/png';
+    const mimeType = assetType.mimeType;
 
     let storageKey: string | null = null;
     let dataUrlToStore = dataUrl;
 
     if (isStorageEnabled()) {
-      storageKey = storageKeyForAsset(userId, assetId, mimeType);
+      storageKey = storageKeyForAsset(userId, assetId, assetType.extension);
       const base64Data = dataUrl.replace(/^data:[^;]+;base64,/, '');
       const buffer = Buffer.from(base64Data, 'base64');
       await uploadAsset(storageKey, buffer, mimeType);

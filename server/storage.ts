@@ -18,9 +18,9 @@ export function isStorageEnabled(): boolean {
   return s3 !== null;
 }
 
-export function storageKeyForAsset(userId: string, assetId: string, mimeType: string): string {
-  const ext = mimeType.split('/')[1] || 'bin';
-  return `${userId}/${assetId}.${ext}`;
+/** `extension` must come from the asset type allowlist, never from client input. */
+export function storageKeyForAsset(userId: string, assetId: string, extension: string): string {
+  return `${userId}/${assetId}.${extension}`;
 }
 
 export function publicUrl(key: string): string {

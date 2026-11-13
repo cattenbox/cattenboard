@@ -2,7 +2,7 @@ import { SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
 import { ArrowLeft, ImagePlus, Plus, RefreshCw, Sparkles, Trash2, Upload, WandSparkles, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Dialog } from 'radix-ui';
-import { validateFile } from '@/lib/fileValidation';
+import { ASSET_ACCEPT, validateFile } from '@/lib/fileValidation';
 import { AuthPanel } from '@/components/AuthPanel';
 import { EmptyListState } from '@/components/EmptyListState';
 import { Button } from '@/components/ui/button';
@@ -368,7 +368,7 @@ function AssetLibraryContent({ apiEndpoint, t, onUsageLimitExceeded }: Pick<Asse
               ref={fileInputRef}
               className="hidden"
               type="file"
-              accept="image/*,video/*"
+              accept={ASSET_ACCEPT}
               multiple
               onChange={(event) => {
                 void uploadFiles(event.target.files);
