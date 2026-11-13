@@ -1,0 +1,60 @@
+import type { BoardShape } from '@/types';
+
+/**
+ * Copies of `shapes`, shifted by `offset`, with fresh ids.
+ *
+ * Connectors keep a binding only when the shape they were attached to is part
+ * of the same copy; otherwise the end is left free where it was drawn, so a
+ * pasted arrow never stays attached to the original.
+ */
+export function cloneShapes(
+  shapes: BoardShape[],
+  offset: { x: number; y: number },
+  createId: (prefix: string) => string,
+): BoardShape[] {
+  const idMap = new Map(shapes.map((shape) => [shape.id, createId(shape.type)]));
+
+  return shapes.map((shape) => {
+    const id = idMap.get(shape.id)!;
+
+    if (shape.type === 'pen') {
+      return { ...shape, id, points: shiftPoints(shape.points, offset) };
+    }
+
+    if (shape.type === 'connector') {
+      const startBindingId = shape.startBindingId ? idMap.get(shape.startBindingId) : undefined;
+      const endBindingId = shape.endBindingId ? idMap.get(shape.endBindingId) : undefined;
+      return {
+        ...shape,
+        id,
+        points: shiftPoints(shape.points, offset),
+        startBindingId,
+        startBindingPoint: startBindingId ? shape.startBindingPoint : undefined,
+        endBindingId,
+        endBindingPoint: endBindingId ? shape.endBindingPoint : undefined,
+      };
+    }
+
+    return { ...shape, id, x: shape.x + offset.x, y: shape.y + offset.y };
+  });
+}
+
+function shiftPoints(points: number[], offset: { x: number; y: number }) {
+  return points.map((value, index) => value + (index % 2 === 0 ? offset.x : offset.y));
+}
+
+/**
+ * The shapes a copy of `selectedIds` should contain: the selection itself plus
+ * any connector whose two ends are both attached to selected shapes.
+ */
+export function collectShapesForCopy(shapes: BoardShape[], selectedIds: string[]): BoardShape[] {
+  const selected = new Set(selectedIds);
+  return shapes.filter(
+    (shape) =>
+      selected.has(shape.id) ||
+      (shape.type === 'connector' &&
+        Boolean(shape.startBindingId && shape.endBindingId) &&
+        selected.has(shape.startBindingId!) &&
+        selected.has(shape.endBindingId!)),
+  );
+}

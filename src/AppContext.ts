@@ -35,6 +35,8 @@ export type AppContextValue = {
   onBoardSave: () => void | Promise<void>;
   onOpenShare: () => void;
   onExport: () => void;
+  onExportPng: () => void;
+  onRegisterPngExporter: (exporter: (() => string | null) | null) => void;
   onArticleInsert: () => void;
   onArticleOpen: (articleId: string) => void;
   onImageInsert: () => void;

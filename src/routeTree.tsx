@@ -207,6 +207,7 @@ const boardRoute = createRoute({
           onBoardNameChange={ctx.onBoardNameChange}
           onLanguageChange={ctx.onLanguageChange}
           onExport={ctx.onExport}
+          onExportPng={ctx.onExportPng}
           onImport={ctx.onImport}
           onAIGenerateBoard={ctx.onAIGenerateBoard}
           onOpenBilling={ctx.onOpenBilling}
@@ -248,6 +249,9 @@ const boardRoute = createRoute({
           onViewportChange={ctx.onViewportChange}
           onArticleOpen={ctx.onArticleOpen}
           onToolChange={ctx.onToolChange}
+          onUndo={ctx.onUndo}
+          onRedo={ctx.onRedo}
+          onRegisterPngExporter={ctx.onRegisterPngExporter}
         />
         <Inspector
           selectedShape={ctx.selectedShape}

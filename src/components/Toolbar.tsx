@@ -15,6 +15,7 @@ import { motion } from 'motion/react';
 import { Button } from '@/components/ui/button';
 import type { Messages } from '../i18n';
 import type { Tool } from '../types';
+import { TOOL_SHORTCUTS } from '@/features/board/canvasShortcuts';
 
 type ToolbarProps = {
   activeTool: Tool;
@@ -63,8 +64,9 @@ export function Toolbar({ activeTool, t, onToolChange, onImageInsert, onArticleI
                 className={`size-full rounded-lg text-slate-700 dark:text-slate-350 hover:bg-transparent hover:text-[color:var(--theme)] ${isActive ? 'text-[color:var(--theme)] dark:text-[color:var(--theme)] bg-transparent hover:bg-transparent hover:text-[color:var(--theme-dark)]' : ''}`}
                 type="button"
                 draggable={tool.id !== 'select' && tool.id !== 'hand'}
-                title={label}
+                title={`${label} (${TOOL_SHORTCUTS[tool.id]})`}
                 aria-label={label}
+                aria-keyshortcuts={TOOL_SHORTCUTS[tool.id]}
                 onClick={() => onToolChange(tool.id)}
                 onDragStart={(event) => {
                   event.dataTransfer.effectAllowed = 'copy';
