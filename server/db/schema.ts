@@ -39,6 +39,9 @@ export const boards = pgTable(
     boardId: text('board_id').notNull().default('default'),
     name: text('name').notNull(),
     snapshot: jsonb('snapshot').notNull(),
+    // Bumped on every save; clients send the revision they loaded so a stale
+    // tab cannot silently overwrite newer work (optimistic locking).
+    revision: integer('revision').notNull().default(1),
     publicShareId: text('public_share_id'),
     sharedAt: timestamp('shared_at', { withTimezone: true }),
     shareIncludesArticles: boolean('share_includes_articles').notNull().default(false),

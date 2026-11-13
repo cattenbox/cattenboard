@@ -13,6 +13,9 @@ import { updateShapeTextAndAutoHeight } from '@/features/board/textSizing';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Toaster } from '@/components/ui/sonner';
+import { toast } from 'sonner';
+import { BoardConflictError, boardSaveClient } from '@/features/board/boardSaveClient';
+import { isBoardSnapshot } from '@/features/home/homeUtils';
 import { Textarea } from '@/components/ui/textarea';
 import { ImageInsertModal } from '@/features/assets/components/ImageInsertModal';
 import {
@@ -46,6 +49,7 @@ import type {
 } from './types';
 
 const AUTOSAVE_DELAY_MS = 1400;
+const BOARD_CONFLICT_TOAST_ID = 'board-save-conflict';
 
 export function App() {
   const ctx = useRouteContext({ strict: false }) as {
@@ -87,6 +91,17 @@ export function App() {
   });
   const boardChangeVersionRef = useRef(0);
   const lastSavedBoardVersionRef = useRef(0);
+  // True while the server holds a newer copy of this board than this tab.
+  // Autosave pauses until the user picks which copy to keep.
+  const boardConflictRef = useRef(false);
+  // The board held in state, updated synchronously (state lags a render behind).
+  const currentBoardIdRef = useRef(boardId);
+  const routeBoardLoadRef = useRef<string | undefined>(undefined);
+  const openBoardByIdRef = useRef<(boardId: string) => void>(() => {});
+  const resolveBoardConflictRef = useRef<{ overwrite: () => void; loadLatest: () => void }>({
+    overwrite: () => {},
+    loadLatest: () => {},
+  });
 
   const getActiveWorkspaceToken = useCallback(() => {
     return workspaceId && workspaceId !== 'default'
@@ -193,6 +208,41 @@ export function App() {
     [],
   );
 
+  // Every board switch goes through here so the ref never lags the state.
+  const applyBoardId = useCallback((nextBoardId: string) => {
+    currentBoardIdRef.current = nextBoardId;
+    setBoardId(nextBoardId);
+  }, []);
+
+  const openBoardByIdStable = useCallback(
+    (targetBoardId: string) => openBoardByIdRef.current(targetBoardId),
+    // A new identity when auth settles makes the board route ask again.
+    [isSignedIn],
+  );
+
+  const clearBoardConflict = useCallback(() => {
+    boardConflictRef.current = false;
+    toast.dismiss(BOARD_CONFLICT_TOAST_ID);
+  }, []);
+
+  const showBoardConflict = useCallback(() => {
+    boardConflictRef.current = true;
+    setSaveStatus(t.saveConflict);
+    toast.warning(t.saveConflict, {
+      id: BOARD_CONFLICT_TOAST_ID,
+      description: t.saveConflictDescription,
+      duration: Infinity,
+      action: {
+        label: t.saveConflictOverwrite,
+        onClick: () => resolveBoardConflictRef.current.overwrite(),
+      },
+      cancel: {
+        label: t.saveConflictLoadLatest,
+        onClick: () => resolveBoardConflictRef.current.loadLatest(),
+      },
+    });
+  }, [t.saveConflict, t.saveConflictDescription, t.saveConflictLoadLatest, t.saveConflictOverwrite]);
+
   const selectedShape = useMemo(
     () => shapes.find((shape) => shape.id === selectedId),
     [selectedId, shapes],
@@ -242,7 +292,7 @@ export function App() {
   }, [aiBoardAgentId, availableAiBoardAgents]);
 
   const saveBoard = useCallback(
-    (mode: 'manual' | 'auto' = 'manual') => {
+    (mode: 'manual' | 'auto' = 'manual', force = false) => {
       if (!authEnabled || !apiEndpoint || !isSignedIn) {
         setSaveStatus(authEnabled ? t.authSetupRequired : t.noDatabase);
         if (mode === 'manual')
@@ -254,16 +304,21 @@ export function App() {
       setSaveStatus(mode === 'auto' ? t.autosaving : t.saving);
 
       saveBoardMutation.mutate(
-        { snapshot, mode },
+        { snapshot, mode, force },
         {
           onSuccess: () => {
+            clearBoardConflict();
             lastSavedBoardVersionRef.current = saveVersion;
             if (boardChangeVersionRef.current === saveVersion) {
               setSaveStatus(mode === 'auto' ? t.autosaved : t.saved);
             }
             if (mode === 'manual') notify(t.saved, 'success');
           },
-          onError: () => {
+          onError: (error) => {
+            if (error instanceof BoardConflictError) {
+              showBoardConflict();
+              return;
+            }
             setSaveStatus(t.saveFailed);
             notify(t.saveFailed, 'error');
           },
@@ -273,6 +328,8 @@ export function App() {
     [
       apiEndpoint,
       authEnabled,
+      clearBoardConflict,
+      showBoardConflict,
       isSignedIn,
       notify,
       saveBoardMutation,
@@ -295,19 +352,26 @@ export function App() {
     const saveVersion = boardChangeVersionRef.current;
     try {
       await saveBoardMutation.mutateAsync({ snapshot, mode: 'manual' });
+      clearBoardConflict();
       lastSavedBoardVersionRef.current = saveVersion;
       if (boardChangeVersionRef.current === saveVersion) setSaveStatus(t.saved);
       return true;
-    } catch {
+    } catch (error) {
+      if (error instanceof BoardConflictError) {
+        showBoardConflict();
+        return false;
+      }
       notify(t.saveFailed, 'error');
       return false;
     }
-  }, [apiEndpoint, authEnabled, isSignedIn, notify, saveBoardMutation, snapshot, t.authSetupRequired, t.noDatabase, t.saveFailed, t.saved]);
+  }, [apiEndpoint, authEnabled, clearBoardConflict, isSignedIn, notify, saveBoardMutation, showBoardConflict, snapshot, t.authSetupRequired, t.noDatabase, t.saveFailed, t.saved]);
 
   useEffect(() => {
     if (!authEnabled || !apiEndpoint || !isSignedIn) return undefined;
     if (boardChangeVersion <= lastSavedBoardVersionRef.current)
       return undefined;
+    // Retrying would only hit the same conflict; wait for the user's choice.
+    if (boardConflictRef.current) return undefined;
 
     const timer = window.setTimeout(() => {
       void saveBoard('auto');
@@ -320,7 +384,7 @@ export function App() {
     nextSnapshot: BoardSnapshot,
     nextBoardId = nextSnapshot.boardId || boardId,
   ) => {
-    setBoardId(nextBoardId);
+    applyBoardId(nextBoardId);
     setWorkspaceId(nextSnapshot.workspaceId || 'default');
     setProjectId(nextSnapshot.projectId || 'default');
     setBoardName(nextSnapshot.name || t.appTitle);
@@ -331,7 +395,107 @@ export function App() {
     setPosition(nextSnapshot.viewport.position);
     setSelectedId(undefined);
     setSaveStatus('');
+    clearBoardConflict();
     markBoardSaved();
+  };
+
+  const fetchSavedBoard = async (targetBoardId: string) => {
+    if (!apiEndpoint) throw new Error('No API endpoint');
+    const token = await getActiveWorkspaceToken();
+    const response = await fetch(
+      `${apiEndpoint.replace(/\/$/, '')}/boards/${encodeURIComponent(targetBoardId)}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (response.status === 404) return undefined;
+    if (!response.ok) throw new Error('Failed to load board');
+
+    const data = (await response.json()) as { snapshot?: unknown; revision?: unknown };
+    if (!isBoardSnapshot(data.snapshot)) throw new Error('Invalid board snapshot');
+    return {
+      snapshot: data.snapshot,
+      revision: typeof data.revision === 'number' ? data.revision : undefined,
+    };
+  };
+
+  const loadLatestBoard = async () => {
+    const targetBoardId = boardId;
+    try {
+      const saved = await fetchSavedBoard(targetBoardId);
+      if (!saved) throw new Error('No saved board');
+
+      boardSaveClient.setRevision(targetBoardId, saved.revision);
+      restoreSnapshot(saved.snapshot, targetBoardId);
+      notify(t.loaded, 'success');
+    } catch {
+      notify(t.loadFailed, 'error');
+      // Keep the choice on screen; the local edits are still unsaved.
+      showBoardConflict();
+    }
+  };
+
+  // The board URL names a board that is not the one in state: a page refresh,
+  // a direct link, browser back/forward, or a board opened from an article.
+  // Load it instead of relabelling whatever is on the canvas with its id.
+  const openBoardById = async (targetBoardId: string) => {
+    if (targetBoardId === currentBoardIdRef.current) return;
+    if (routeBoardLoadRef.current === targetBoardId) return;
+
+    // Clerk is still restoring the session (page refresh). The route asks
+    // again once it settles; taking the id now would skip the load.
+    if (authEnabled && apiEndpoint && isSignedIn === undefined) return;
+
+    if (!authEnabled || !apiEndpoint || !isSignedIn) {
+      // Nothing to load from; local-only boards just take the id.
+      applyBoardId(targetBoardId);
+      return;
+    }
+
+    routeBoardLoadRef.current = targetBoardId;
+    setSaveStatus(t.loading);
+    try {
+      const saved = await fetchSavedBoard(targetBoardId);
+      // A newer navigation took over while this one was loading.
+      if (routeBoardLoadRef.current !== targetBoardId) return;
+
+      if (saved) {
+        boardSaveClient.setRevision(targetBoardId, saved.revision);
+        restoreSnapshot(saved.snapshot, targetBoardId);
+      } else {
+        // Not stored yet: start blank under this id. It is saved on first edit.
+        boardSaveClient.setRevision(targetBoardId, undefined);
+        restoreSnapshot(
+          {
+            version: 1,
+            boardId: targetBoardId,
+            workspaceId,
+            projectId,
+            name: t.appTitle,
+            savedAt: new Date().toISOString(),
+            language,
+            shapes: [],
+            viewport: {
+              scale: 1,
+              position: { x: window.innerWidth / 2 - 60, y: window.innerHeight / 2 + 24 },
+            },
+          },
+          targetBoardId,
+        );
+      }
+      routeBoardLoadRef.current = undefined;
+    } catch {
+      if (routeBoardLoadRef.current !== targetBoardId) return;
+      routeBoardLoadRef.current = undefined;
+      setSaveStatus(t.loadFailed);
+      notify(t.loadFailed, 'error');
+      // The canvas still holds another board; don't leave it under this URL.
+      void navigate({ to: '/app', search: { section: 'boards' } });
+    }
+  };
+  openBoardByIdRef.current = (targetBoardId) => void openBoardById(targetBoardId);
+
+  resolveBoardConflictRef.current = {
+    overwrite: () => saveBoard('manual', true),
+    loadLatest: () => void loadLatestBoard(),
   };
 
   useEffect(() => {
@@ -450,7 +614,7 @@ export function App() {
   }) => {
     const emptyShapes: BoardShape[] = [];
     const emptyBoardId = createBoardId();
-    setBoardId(emptyBoardId);
+    applyBoardId(emptyBoardId);
     setWorkspaceId(scope?.workspaceId || 'default');
     setProjectId(scope?.projectId || 'default');
     setShapes(emptyShapes);
@@ -460,6 +624,7 @@ export function App() {
     setActiveTool('select');
     setBoardName(t.appTitle);
     setSaveStatus('');
+    clearBoardConflict();
     resetView();
     markBoardDirty();
     return emptyBoardId;
@@ -500,11 +665,14 @@ export function App() {
           notify(t.importFailed, 'error');
           return;
         }
-        restoreSnapshot({
-          ...parsed,
-          boardId: parsed.boardId || createBoardId(),
-        });
+        const importedBoardId = parsed.boardId || createBoardId();
+        restoreSnapshot({ ...parsed, boardId: importedBoardId });
         markBoardDirty();
+        // Keep the URL on the imported board; otherwise a refresh would reopen
+        // the board that was on screen before the import.
+        if (window.location.pathname.startsWith('/boards/')) {
+          void navigate({ to: '/boards/$boardId', params: { boardId: importedBoardId } });
+        }
         setSaveStatus(t.imported);
         notify(t.imported, 'success');
       } catch {
@@ -721,7 +889,7 @@ export function App() {
                 generatedName,
                 generatedLayout,
               );
-          setBoardId(nextBoardId);
+          applyBoardId(nextBoardId);
           setWorkspaceId(workspaceId);
           setProjectId(projectId);
           setBoardName(generatedName);
@@ -907,7 +1075,7 @@ export function App() {
       shapes,
       snapshot,
       style,
-      onBoardIdChange: setBoardId,
+      onOpenBoardById: openBoardByIdStable,
       onBoardNameChange: handleBoardNameChange,
       onBoardSave: () => saveBoard('manual'),
       onExport: exportBoard,
@@ -934,8 +1102,11 @@ export function App() {
       onViewportChange: updateViewport,
       resetView,
       clearBoard,
-      onOpenBoard: (nextBoardId: string, nextSnapshot: BoardSnapshot) =>
-        restoreSnapshot(nextSnapshot, nextBoardId),
+      onOpenBoard: (nextBoardId: string, nextSnapshot: BoardSnapshot, revision?: number) => {
+        // Boards loaded from the server carry a revision; generated ones don't yet.
+        boardSaveClient.setRevision(nextBoardId, revision);
+        restoreSnapshot(nextSnapshot, nextBoardId);
+      },
       onUsageLimitExceeded: handleUsageLimitExceeded,
       notify,
     }),

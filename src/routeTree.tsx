@@ -148,8 +148,8 @@ const appRoute = createRoute({
           void navigate({ to: '/boards/$boardId', params: { boardId: id } });
           return id;
         }}
-        onOpenBoard={(boardId, snapshot) => {
-          ctx.onOpenBoard(boardId, snapshot);
+        onOpenBoard={(boardId, snapshot, revision) => {
+          ctx.onOpenBoard(boardId, snapshot, revision);
           void navigate({ to: '/boards/$boardId', params: { boardId } });
         }}
         onImport={ctx.onImport}
@@ -180,11 +180,12 @@ const boardRoute = createRoute({
     const navigate = useNavigate();
     const { boardId: routeBoardId } = boardRoute.useParams();
 
+    // Driven by the URL only. App state can briefly run ahead of the route
+    // (new board, import, AI generation set the board first and navigate
+    // after), and that must not trigger a reload of the board being left.
     useEffect(() => {
-      if (ctx.snapshot.boardId !== routeBoardId) {
-        ctx.onBoardIdChange(routeBoardId);
-      }
-    }, [ctx.onBoardIdChange, routeBoardId, ctx.snapshot.boardId]);
+      ctx.onOpenBoardById(routeBoardId);
+    }, [ctx.onOpenBoardById, routeBoardId]);
 
     return (
       <>

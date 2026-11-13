@@ -29,7 +29,8 @@ export type AppContextValue = {
   style: BoardStyle;
 
   // Board actions
-  onBoardIdChange: (boardId: string) => void;
+  /** Load the board named by the URL when it differs from the one in state. */
+  onOpenBoardById: (boardId: string) => void;
   onBoardNameChange: (name: string) => void;
   onBoardSave: () => void | Promise<void>;
   onOpenShare: () => void;
@@ -57,7 +58,8 @@ export type AppContextValue = {
   clearBoard: () => void;
 
   // Navigation helpers
-  onOpenBoard: (boardId: string, snapshot: BoardSnapshot) => void;
+  /** `revision` is the server revision the snapshot was loaded at, when it came from the server. */
+  onOpenBoard: (boardId: string, snapshot: BoardSnapshot, revision?: number) => void;
   onUsageLimitExceeded: () => void;
   notify: (message: string, kind?: ToastKind) => void;
 };
