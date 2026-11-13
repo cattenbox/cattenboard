@@ -94,6 +94,10 @@ export function App() {
   // True while the server holds a newer copy of this board than this tab.
   // Autosave pauses until the user picks which copy to keep.
   const boardConflictRef = useRef(false);
+  const pngExporterRef = useRef<(() => string | null) | null>(null);
+  const registerPngExporter = useCallback((exporter: (() => string | null) | null) => {
+    pngExporterRef.current = exporter;
+  }, []);
   // The board held in state, updated synchronously (state lags a render behind).
   const currentBoardIdRef = useRef(boardId);
   const routeBoardLoadRef = useRef<string | undefined>(undefined);
@@ -636,6 +640,28 @@ export function App() {
       .replace(/\s+/g, '-')
       .slice(0, 80);
 
+  const downloadFile = (href: string, fileName: string) => {
+    const link = document.createElement('a');
+    link.href = href;
+    link.download = fileName;
+    link.click();
+  };
+
+  const exportBoardPng = () => {
+    try {
+      const dataUrl = pngExporterRef.current?.();
+      if (!dataUrl) {
+        notify(t.exportPngEmpty, 'info');
+        return;
+      }
+      downloadFile(dataUrl, `${sanitizeFileName(boardName)}.png`);
+      notify(t.exported, 'success');
+    } catch {
+      // Images loaded from another origin without CORS headers taint the canvas.
+      notify(t.exportPngFailed, 'error');
+    }
+  };
+
   const exportBoard = () => {
     const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
       type: 'application/json',
@@ -1079,6 +1105,8 @@ export function App() {
       onBoardNameChange: handleBoardNameChange,
       onBoardSave: () => saveBoard('manual'),
       onExport: exportBoard,
+      onExportPng: exportBoardPng,
+      onRegisterPngExporter: registerPngExporter,
       onArticleInsert: () => setArticleInsertOpen(true),
       onArticleOpen: (articleId: string) =>
         void navigate({ to: '/articles/$articleId', params: { articleId } }),

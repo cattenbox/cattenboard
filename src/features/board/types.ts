@@ -18,6 +18,14 @@ export type CanvasBoardProps = {
   onToolChange?: (tool: Tool) => void;
   /** Public viewer mode: pan/zoom only; no selection, editing, drops or shortcuts. */
   readOnly?: boolean;
+  /** Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z. History lives with the parent. */
+  onUndo?: () => void;
+  onRedo?: () => void;
+  /**
+   * Hands the parent a function that renders the board content to a PNG data
+   * URL (null when the board is empty), and `null` again on unmount.
+   */
+  onRegisterPngExporter?: (exporter: (() => string | null) | null) => void;
 };
 
 

@@ -1,6 +1,7 @@
-import { ArrowLeft, CreditCard, Download, FilePlus2, FileText, FileUp, Images, Minus, Plus, Share2, Redo2, Sparkles, Undo2 } from 'lucide-react';
+import { ArrowLeft, CreditCard, Download, FileJson, FilePlus2, FileText, FileUp, Image as ImageIcon, Images, Minus, Plus, Share2, Redo2, Sparkles, Undo2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { brandMarkClassName } from '@/features/home/components/homeStyles';
 import { LanguageToggle } from './LanguageToggle';
@@ -23,6 +24,7 @@ type TopbarProps = {
   onBoardNameChange: (name: string) => void;
   onLanguageChange: (language: Language) => void;
   onExport: () => void;
+  onExportPng: () => void;
   onImport: () => void;
   onAIGenerateBoard: () => void;
   onOpenBilling: () => void;
@@ -51,6 +53,7 @@ export function Topbar({
   onBoardNameChange,
   onLanguageChange,
   onExport,
+  onExportPng,
   onImport,
   onAIGenerateBoard,
   onOpenBilling,
@@ -113,10 +116,10 @@ export function Topbar({
       {/* Island 2: History (Undo/Redo) & Zoom Controls */}
       <div className="flex items-center justify-center gap-2.5 px-3 py-2 rounded-xl glass-panel pointer-events-auto shrink-0 min-h-12">
         <div className="flex items-center gap-1">
-          <Button type="button" variant="ghost" size="icon-sm" className="rounded-lg text-slate-600 dark:text-slate-400 transition-all active:scale-95 disabled:opacity-40" title={t.undo} aria-label={t.undo} onClick={onUndo} disabled={!canUndo}>
+          <Button type="button" variant="ghost" size="icon-sm" className="rounded-lg text-slate-600 dark:text-slate-400 transition-all active:scale-95 disabled:opacity-40" title={`${t.undo} (Ctrl/Cmd+Z)`} aria-label={t.undo} onClick={onUndo} disabled={!canUndo}>
             <Undo2 size={16} />
           </Button>
-          <Button type="button" variant="ghost" size="icon-sm" className="rounded-lg text-slate-600 dark:text-slate-400 transition-all active:scale-95 disabled:opacity-40" title={t.redo} aria-label={t.redo} onClick={onRedo} disabled={!canRedo}>
+          <Button type="button" variant="ghost" size="icon-sm" className="rounded-lg text-slate-600 dark:text-slate-400 transition-all active:scale-95 disabled:opacity-40" title={`${t.redo} (Ctrl/Cmd+Shift+Z)`} aria-label={t.redo} onClick={onRedo} disabled={!canRedo}>
             <Redo2 size={16} />
           </Button>
         </div>
@@ -145,9 +148,23 @@ export function Topbar({
           <Button type="button" variant="outline" size="icon" className="size-8 rounded-lg text-slate-700 dark:text-slate-300 transition-all hover:scale-102" title={t.newBoard} aria-label={t.newBoard} onClick={onNewBoard}>
             <FilePlus2 size={15} />
           </Button>
-          <Button type="button" variant="outline" size="icon" className="size-8 rounded-lg text-slate-700 dark:text-slate-300 transition-all hover:scale-102" title={t.export} aria-label={t.export} onClick={onExport}>
-            <Download size={15} />
-          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button type="button" variant="outline" size="icon" className="size-8 rounded-lg text-slate-700 dark:text-slate-300 transition-all hover:scale-102" title={t.export} aria-label={t.export}>
+                <Download size={15} />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={onExportPng}>
+                <ImageIcon size={15} />
+                {t.exportPng}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={onExport}>
+                <FileJson size={15} />
+                {t.exportJson}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <Button type="button" variant="outline" size="icon" className="size-8 rounded-lg text-slate-700 dark:text-slate-300 transition-all hover:scale-102" title={t.import} aria-label={t.import} onClick={onImport}>
             <FileUp size={15} />
           </Button>

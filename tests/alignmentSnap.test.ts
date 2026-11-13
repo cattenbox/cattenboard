@@ -1,0 +1,62 @@
+import { describe, expect, test } from 'bun:test';
+import { computeAlignmentSnap, type Bounds } from '../src/features/board/alignmentSnap';
+
+const box = (left: number, top: number, width = 100, height = 60): Bounds => ({
+  left, top, right: left + width, bottom: top + height, centerX: left + width / 2, centerY: top + height / 2,
+});
+
+describe('computeAlignmentSnap', () => {
+  test('no other shapes, no snapping', () => {
+    expect(computeAlignmentSnap(box(0, 0), [], 6)).toEqual({ dx: 0, dy: 0, guides: [] });
+  });
+
+  test('snaps a near-aligned left edge and draws a guide spanning both shapes', () => {
+    const snap = computeAlignmentSnap(box(104, 300), [box(100, 0)], 6);
+
+    expect(snap.dx).toBe(-4);
+    expect(snap.dy).toBe(0);
+    // Same width, so left, center and right all line up.
+    expect(snap.guides.filter((guide) => guide.orientation === 'vertical').map((guide) => guide.position)).toEqual([100, 150, 200]);
+    expect(snap.guides[0]).toMatchObject({ start: 0, end: 360 });
+  });
+
+  test('snaps centers of differently sized shapes', () => {
+    // Target center x = 150; moving center x = 153.
+    const snap = computeAlignmentSnap(box(133, 300, 40, 40), [box(100, 0)], 6);
+
+    expect(snap.dx).toBe(-3);
+    expect(snap.guides).toEqual([{ orientation: 'vertical', position: 150, start: 0, end: 340 }]);
+  });
+
+  test('snaps edge to opposite edge', () => {
+    // Moving left edge at 203, target right edge at 200.
+    const snap = computeAlignmentSnap(box(203, 500, 30, 30), [box(100, 0)], 6);
+
+    expect(snap.dx).toBe(-3);
+  });
+
+  test('snaps horizontally and vertically at once', () => {
+    const snap = computeAlignmentSnap(box(302, 5), [box(0, 0), box(300, 400)], 6);
+
+    expect(snap.dx).toBe(-2);
+    expect(snap.dy).toBe(-5);
+    expect(snap.guides.some((guide) => guide.orientation === 'vertical')).toBe(true);
+    expect(snap.guides.some((guide) => guide.orientation === 'horizontal')).toBe(true);
+  });
+
+  test('picks the nearest candidate', () => {
+    const snap = computeAlignmentSnap(box(104, 300), [box(100, 0), box(105, 600)], 6);
+
+    expect(snap.dx).toBe(1);
+  });
+
+  test('leaves the shape alone beyond the threshold', () => {
+    expect(computeAlignmentSnap(box(110, 300), [box(100, 0, 300)], 6)).toEqual({ dx: 0, dy: 0, guides: [] });
+  });
+
+  test('the threshold shrinks as the board is zoomed in', () => {
+    // 6 screen px at 300% zoom is 2 board units.
+    expect(computeAlignmentSnap(box(104, 300), [box(100, 0, 300)], 6 / 3).dx).toBe(0);
+    expect(computeAlignmentSnap(box(101, 300), [box(100, 0, 300)], 6 / 3).dx).toBe(-1);
+  });
+});

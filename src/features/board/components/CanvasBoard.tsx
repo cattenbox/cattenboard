@@ -12,11 +12,25 @@ import type { CanvasBoardProps, EditableShape, SnapPreview, TextEditorState } fr
 import { updateShapeTextAndAutoHeight, estimateMarkdownTextHeight } from '../textSizing';
 import { ShapeNode } from './ShapeNode';
 import type { ShapeNodeCallbacks } from './ShapeNode';
+import { computeAlignmentSnap } from '../alignmentSnap';
+import type { AlignmentGuide } from '../alignmentSnap';
+import { commandForKey, toolForKey } from '../canvasShortcuts';
+import { cloneShapes, collectShapesForCopy } from '../shapeClipboard';
 
 /** Fixed accent for canvas selection handles — intentionally distinct from user
  *  content and the theme accent so handles never blend into drawn shapes. */
 const CANVAS_HANDLE_ACCENT = '#0891b2';
 const CANVAS_HANDLE_FILL = '#ffffff';
+const ALIGNMENT_GUIDE_COLOR = '#f43f5e';
+/** Screen pixels within which a dragged shape snaps to another shape's edge or center. */
+const ALIGNMENT_SNAP_DISTANCE = 6;
+const PASTE_OFFSET = 24;
+const PNG_EXPORT_PADDING = 32;
+const PNG_EXPORT_MAX_SIDE = 8000;
+
+// Shared by every board in this tab, so shapes can be copied from one board
+// and pasted into another.
+const shapeClipboard: { shapes: BoardShape[]; pasteCount: number } = { shapes: [], pasteCount: 0 };
 
 export const textEditorTextareaClassName =
   'fixed z-30 resize-none rounded-none border-0 bg-transparent p-0 text-slate-700 shadow-none outline-none focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent';
@@ -70,16 +84,25 @@ export function CanvasBoard({
   onArticleOpen,
   onToolChange,
   readOnly = false,
+  onUndo,
+  onRedo,
+  onRegisterPngExporter,
 }: CanvasBoardProps) {
   const activeTool: Tool = readOnly ? 'hand' : activeToolProp;
   const stageRef = useRef<Konva.Stage>(null);
   const transformerRef = useRef<Konva.Transformer>(null);
+  const contentLayerRef = useRef<Konva.Layer>(null);
+  const overlayGroupRef = useRef<Konva.Group>(null);
   const shapeRefs = useRef<Record<string, Konva.Node | null>>({});
   const [loadedImages, setLoadedImages] = useState<Record<string, HTMLImageElement>>({});
   const [textEditor, setTextEditor] = useState<TextEditorState | null>(null);
   const [spacePressed, setSpacePressed] = useState(false);
   const [multiSelectedIds, setMultiSelectedIds] = useState<string[]>([]);
   const [snapPreview, setSnapPreview] = useState<SnapPreview | null>(null);
+  const [alignmentGuides, setAlignmentGuides] = useState<AlignmentGuide[]>([]);
+  const alignmentGuidesKeyRef = useRef('');
+  const scaleRef = useRef(scale);
+  scaleRef.current = scale;
   const [stageSize, setStageSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
   const textEditorElementRef = useRef<HTMLTextAreaElement | null>(null);
   const originalTextRef = useRef<string | null>(null);
@@ -98,8 +121,8 @@ export function CanvasBoard({
   const pendingViewportRef = useRef<{ scale: number; position: Point } | null>(null);
   const viewportRafRef = useRef<number | null>(null);
 
-  const propsRef = useRef({ onShapesChange, onShapesPreview, onSelect, onToolChange, onArticleOpen, onViewportChange });
-  propsRef.current = { onShapesChange, onShapesPreview, onSelect, onToolChange, onArticleOpen, onViewportChange };
+  const propsRef = useRef({ onShapesChange, onShapesPreview, onSelect, onToolChange, onArticleOpen, onViewportChange, onUndo, onRedo });
+  propsRef.current = { onShapesChange, onShapesPreview, onSelect, onToolChange, onArticleOpen, onViewportChange, onUndo, onRedo };
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
 
@@ -265,6 +288,75 @@ export function CanvasBoard({
       }
 
       if (isEditingText) return;
+      // A modal owns the keyboard while it is open.
+      if (document.querySelector('[role="dialog"]')) return;
+
+      const command = commandForKey(event);
+      if (command === 'undo' || command === 'redo') {
+        event.preventDefault();
+        setMultiSelectedIds([]);
+        (command === 'undo' ? propsRef.current.onUndo : propsRef.current.onRedo)?.();
+        return;
+      }
+
+      const selectPasted = (pasted: BoardShape[]) => {
+        const selectable = pasted.filter((shape) => shape.type !== 'connector').map((shape) => shape.id);
+        if (selectable.length > 1) {
+          setMultiSelectedIds(selectable);
+          onSelect(selectable[0]);
+        } else {
+          selectSingle(selectable[0] ?? pasted[0]?.id);
+        }
+      };
+
+      if (command === 'copy' || command === 'cut') {
+        if (effectiveSelectedIds.length === 0) return;
+        event.preventDefault();
+        shapeClipboard.shapes = collectShapesForCopy(shapes, effectiveSelectedIds);
+        // A cut pastes back in place; a copy lands offset from the original.
+        shapeClipboard.pasteCount = command === 'cut' ? -1 : 0;
+        if (command === 'cut') {
+          const removed = new Set(effectiveSelectedIds);
+          onShapesChange(shapes.filter((shape) => !removed.has(shape.id)));
+          selectSingle(undefined);
+        }
+        return;
+      }
+
+      if (command === 'paste') {
+        if (shapeClipboard.shapes.length === 0) return;
+        event.preventDefault();
+        shapeClipboard.pasteCount += 1;
+        const distance = PASTE_OFFSET * shapeClipboard.pasteCount;
+        const pasted = cloneShapes(shapeClipboard.shapes, { x: distance, y: distance }, createId);
+        onShapesChange([...shapes, ...pasted]);
+        selectPasted(pasted);
+        return;
+      }
+
+      if (command === 'duplicate') {
+        // Always claimed: the browser default (bookmark this page) is never wanted here.
+        event.preventDefault();
+        if (effectiveSelectedIds.length === 0) return;
+        const duplicated = cloneShapes(collectShapesForCopy(shapes, effectiveSelectedIds), { x: PASTE_OFFSET, y: PASTE_OFFSET }, createId);
+        onShapesChange([...shapes, ...duplicated]);
+        selectPasted(duplicated);
+        return;
+      }
+
+      if (!event.metaKey && !event.ctrlKey && !event.altKey) {
+        if (event.key === 'Escape') {
+          selectSingle(undefined);
+          propsRef.current.onToolChange?.('select');
+          return;
+        }
+        const tool = event.key.length === 1 ? toolForKey(event.key) : undefined;
+        if (tool) {
+          event.preventDefault();
+          propsRef.current.onToolChange?.(tool);
+          return;
+        }
+      }
 
       // Cmd/Ctrl+A: select all shapes
       if ((event.metaKey || event.ctrlKey) && event.key === 'a') {
@@ -680,15 +772,44 @@ export function CanvasBoard({
     setTextEditor(null);
   };
 
+  const showAlignmentGuides = useCallback((guides: AlignmentGuide[]) => {
+    // Drag events fire far more often than the guides change.
+    const key = guides.map((guide) => `${guide.orientation}:${guide.position}:${guide.start}:${guide.end}`).join('|');
+    if (key === alignmentGuidesKeyRef.current) return;
+    alignmentGuidesKeyRef.current = key;
+    setAlignmentGuides(guides);
+  }, []);
+
   const handleShapeDragMove = useCallback((shape: BoardShape, event: Konva.KonvaEventObject<DragEvent>) => {
     if (!hasPosition(shape)) return;
-    const nextPosition = { x: event.target.x(), y: event.target.y() };
+    let nextPosition = { x: event.target.x(), y: event.target.y() };
+
+    // Snap edges and centers to other shapes; hold Alt to place freely.
+    if (hasBounds(shape) && !event.evt?.altKey) {
+      const others = latestShapes()
+        .filter((other): other is Extract<BoardShape, { width: number }> => other.id !== shape.id && hasBounds(other))
+        .map(getShapeBounds);
+      const snap = computeAlignmentSnap(
+        getShapeBounds({ ...shape, ...nextPosition }),
+        others,
+        ALIGNMENT_SNAP_DISTANCE / scaleRef.current,
+      );
+      if (snap.dx !== 0 || snap.dy !== 0) {
+        nextPosition = { x: nextPosition.x + snap.dx, y: nextPosition.y + snap.dy };
+        event.target.position(nextPosition);
+      }
+      showAlignmentGuides(snap.guides);
+    } else {
+      showAlignmentGuides([]);
+    }
+
     schedulePreview(() => {
       previewShapes(movePositionedShapeInShapes(latestShapes(), shape.id, nextPosition));
     });
-  }, [latestShapes, previewShapes, schedulePreview]);
+  }, [latestShapes, previewShapes, schedulePreview, showAlignmentGuides]);
 
   const handleShapeDragEnd = useCallback((shape: BoardShape, event: Konva.KonvaEventObject<DragEvent>) => {
+    showAlignmentGuides([]);
     if (shape.type === 'pen') {
       const node = event.target;
       const dx = node.x();
@@ -705,7 +826,7 @@ export function CanvasBoard({
 
     if (!hasPosition(shape)) return;
     commitShapes(movePositionedShapeInShapes(latestShapes(), shape.id, { x: event.target.x(), y: event.target.y() }));
-  }, [commitShapes, latestShapes]);
+  }, [commitShapes, latestShapes, showAlignmentGuides]);
 
   const handleShapeTransformEnd = useCallback((shape: BoardShape, event: Konva.KonvaEventObject<Event>) => {
     const node = event.target;
@@ -974,6 +1095,67 @@ export function CanvasBoard({
     );
   };
 
+  const renderAlignmentGuides = () =>
+    alignmentGuides.map((guide) => (
+      <Line
+        key={`${guide.orientation}-${guide.position}`}
+        points={
+          guide.orientation === 'vertical'
+            ? [guide.position, guide.start, guide.position, guide.end]
+            : [guide.start, guide.position, guide.end, guide.position]
+        }
+        stroke={ALIGNMENT_GUIDE_COLOR}
+        strokeWidth={1 / scale}
+        listening={false}
+      />
+    ));
+
+  // Renders the shapes (without selection handles or guides) on a white
+  // background, cropped to the content and independent of the current zoom.
+  const exportPng = (): string | null => {
+    const layer = contentLayerRef.current;
+    const overlay = overlayGroupRef.current;
+    if (!layer) return null;
+
+    const rects = latestShapes()
+      .map((shape) => shapeRefs.current[shape.id])
+      .filter((node): node is Konva.Node => node != null)
+      .map((node) => node.getClientRect());
+    if (rects.length === 0) return null;
+
+    const padding = PNG_EXPORT_PADDING * scale;
+    const x = Math.min(...rects.map((rect) => rect.x)) - padding;
+    const y = Math.min(...rects.map((rect) => rect.y)) - padding;
+    const width = Math.max(...rects.map((rect) => rect.x + rect.width)) + padding - x;
+    const height = Math.max(...rects.map((rect) => rect.y + rect.height)) + padding - y;
+    // 2x of the board's natural size, capped so huge boards stay exportable.
+    const pixelRatio = Math.min(2 / scale, PNG_EXPORT_MAX_SIDE / Math.max(width, height));
+
+    overlay?.visible(false);
+    try {
+      const content = layer.toCanvas({ x, y, width, height, pixelRatio });
+      const output = document.createElement('canvas');
+      output.width = content.width;
+      output.height = content.height;
+      const context = output.getContext('2d');
+      if (!context) return null;
+      context.fillStyle = '#ffffff';
+      context.fillRect(0, 0, output.width, output.height);
+      context.drawImage(content, 0, 0);
+      return output.toDataURL('image/png');
+    } finally {
+      overlay?.visible(true);
+    }
+  };
+  const exportPngRef = useRef(exportPng);
+  exportPngRef.current = exportPng;
+
+  useEffect(() => {
+    if (!onRegisterPngExporter) return undefined;
+    onRegisterPngExporter(() => exportPngRef.current());
+    return () => onRegisterPngExporter(null);
+  }, [onRegisterPngExporter]);
+
   // The grid is a plain CSS background tracking the viewport — far cheaper
   // than re-rendering hundreds of Konva lines while panning or zooming.
   const baseGridCell = GRID_SIZE * scale;
@@ -1014,7 +1196,7 @@ export function CanvasBoard({
         onDragMove={handleStageDragMove}
         onDragEnd={handleStageDragEnd}
       >
-        <Layer>
+        <Layer ref={contentLayerRef}>
           {shapes.map((shape) => (
             <ShapeNode
               key={shape.id}
@@ -1028,9 +1210,13 @@ export function CanvasBoard({
               callbacks={shapeCallbacks}
             />
           ))}
-          {renderSnapPreview()}
-          {renderConnectorHandles()}
-          {readOnly ? null : <Transformer ref={transformerRef} rotateEnabled={false} borderStroke={CANVAS_HANDLE_ACCENT} anchorFill={CANVAS_HANDLE_FILL} anchorStroke={CANVAS_HANDLE_ACCENT} anchorSize={9} />}
+          {/* Editing chrome: hidden while exporting an image. */}
+          <Group ref={overlayGroupRef}>
+            {renderAlignmentGuides()}
+            {renderSnapPreview()}
+            {renderConnectorHandles()}
+            {readOnly ? null : <Transformer ref={transformerRef} rotateEnabled={false} borderStroke={CANVAS_HANDLE_ACCENT} anchorFill={CANVAS_HANDLE_FILL} anchorStroke={CANVAS_HANDLE_ACCENT} anchorSize={9} />}
+          </Group>
         </Layer>
       </Stage>
       {/* Empty canvas hint — shown when no shapes exist and no tool is active */}
