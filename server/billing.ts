@@ -1,8 +1,9 @@
 import { and, eq, lt, sql } from 'drizzle-orm';
-import { userBilling } from './db/schema';
+import { billingCheckouts, userBilling } from './db/schema';
 import type { db as appDb } from './db/client';
 
 export const FREE_AI_GENERATION_LIMIT = 10;
+export const CREDITS_PER_PACK = 20;
 
 export type BillingStatus = {
   userId: string;
@@ -76,31 +77,27 @@ export function serializeBillingStatus(status: BillingStatus) {
 }
 
 export function createBillingService(database: BillingDb) {
-  const getOrCreateStatus = async (userId: string, isPremium = false): Promise<BillingStatus> => {
+  /**
+   * `hasClerkPremium` is the live Clerk Billing claim for this request. It is
+   * never written to the database: the stored flag belongs to Creem (set by
+   * verified checkouts and webhooks, cleared by webhooks), so a lapsed Clerk
+   * plan cannot leave a permanent entitlement behind.
+   */
+  const getOrCreateStatus = async (userId: string, hasClerkPremium = false): Promise<BillingStatus> => {
     const now = new Date();
 
     await database
       .insert(userBilling)
-      .values({
-        userId,
-        isPremium,
-        updatedAt: now,
-      })
+      .values({ userId, updatedAt: now })
       .onConflictDoNothing();
-
-    // Update premium status from Clerk claims
-    if (isPremium) {
-      await database
-        .update(userBilling)
-        .set({ isPremium: true, updatedAt: now })
-        .where(eq(userBilling.userId, userId));
-    }
 
     const [status] = await database.select().from(userBilling).where(eq(userBilling.userId, userId)).limit(1);
 
-    // Merge: isPremium is true if EITHER Clerk claims say so OR the DB already has it
-    const dbIsPremium = status?.isPremium ?? false;
-    return normalizeBillingStatus({ ...(status ?? { userId, updatedAt: now }), isPremium: isPremium || dbIsPremium });
+    const hasCreemPremium = status?.isPremium ?? false;
+    return normalizeBillingStatus({
+      ...(status ?? { userId, updatedAt: now }),
+      isPremium: hasClerkPremium || hasCreemPremium,
+    });
   };
 
   const checkAndIncrementAiUsage = async (
@@ -156,9 +153,34 @@ export function createBillingService(database: BillingDb) {
       .where(eq(userBilling.userId, userId));
   };
 
+  /**
+   * Adds one credit pack for a Creem checkout, at most once per checkout id.
+   * Returns false when the checkout was already applied.
+   */
+  const grantCreditsOnce = async (userId: string, checkoutId: string): Promise<boolean> => {
+    return database.transaction(async (tx) => {
+      const [claimed] = await tx
+        .insert(billingCheckouts)
+        .values({ checkoutId, userId, plan: 'credits' })
+        .onConflictDoNothing()
+        .returning({ checkoutId: billingCheckouts.checkoutId });
+      if (!claimed) return false;
+
+      await tx
+        .update(userBilling)
+        .set({
+          extraCredits: sql`${userBilling.extraCredits} + ${CREDITS_PER_PACK}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(userBilling.userId, userId));
+      return true;
+    });
+  };
+
   return {
     getOrCreateStatus,
     checkAndIncrementAiUsage,
     refundAiUsage,
+    grantCreditsOnce,
   };
 }

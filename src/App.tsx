@@ -132,9 +132,8 @@ export function App() {
     const params = new URLSearchParams(window.location.search);
     const checkout = params.get('checkout');
     const plan = params.get('plan');
-    const customerId = params.get('customer_id');
-    const subscriptionId = params.get('subscription_id');
-    if (checkout === 'success' && plan && apiEndpoint) {
+    const checkoutId = params.get('checkout_id');
+    if (checkout === 'success' && plan && checkoutId && apiEndpoint) {
       // Remove query params from URL without reload
       const url = new URL(window.location.href);
       url.searchParams.delete('checkout');
@@ -157,7 +156,8 @@ export function App() {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${token}`,
             },
-            body: JSON.stringify({ plan, customerId, subscriptionId }),
+            // The server looks the checkout up at Creem; nothing else is trusted.
+            body: JSON.stringify({ checkoutId }),
           });
           if (res.ok) {
             showToast(t.checkoutSuccess, 'success');
