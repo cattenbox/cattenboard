@@ -154,17 +154,28 @@ export function createBillingService(database: BillingDb) {
   };
 
   /**
-   * Adds one credit pack for a Creem checkout, at most once per checkout id.
-   * Returns false when the checkout was already applied.
+   * Records that a Creem checkout has been applied. Returns false when it was
+   * already recorded, so each checkout can grant something at most once no
+   * matter how often it is replayed or which path (webhook, redirect) sees it.
    */
+  const claimCheckout = async (
+    executor: Pick<BillingDb, 'insert'>,
+    userId: string,
+    checkoutId: string,
+    plan: 'premium' | 'credits',
+  ): Promise<boolean> => {
+    const [claimed] = await executor
+      .insert(billingCheckouts)
+      .values({ checkoutId, userId, plan })
+      .onConflictDoNothing()
+      .returning({ checkoutId: billingCheckouts.checkoutId });
+    return Boolean(claimed);
+  };
+
+  /** Adds one credit pack for a Creem checkout, at most once per checkout id. */
   const grantCreditsOnce = async (userId: string, checkoutId: string): Promise<boolean> => {
     return database.transaction(async (tx) => {
-      const [claimed] = await tx
-        .insert(billingCheckouts)
-        .values({ checkoutId, userId, plan: 'credits' })
-        .onConflictDoNothing()
-        .returning({ checkoutId: billingCheckouts.checkoutId });
-      if (!claimed) return false;
+      if (!(await claimCheckout(tx, userId, checkoutId, 'credits'))) return false;
 
       await tx
         .update(userBilling)
@@ -177,10 +188,44 @@ export function createBillingService(database: BillingDb) {
     });
   };
 
+  /**
+   * Activates premium from the post-redirect verification, at most once per
+   * checkout. A checkout that was already applied (here or by the webhook)
+   * cannot switch premium back on after a later refund or cancellation
+   * revoked it; from then on only Creem's webhooks grant access.
+   */
+  const grantPremiumOnce = async (
+    userId: string,
+    checkoutId: string,
+    ids: { customerId?: string; subscriptionId: string },
+  ): Promise<boolean> => {
+    return database.transaction(async (tx) => {
+      if (!(await claimCheckout(tx, userId, checkoutId, 'premium'))) return false;
+
+      await tx
+        .update(userBilling)
+        .set({
+          isPremium: true,
+          creemSubscriptionId: ids.subscriptionId,
+          ...(ids.customerId ? { creemCustomerId: ids.customerId } : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(userBilling.userId, userId));
+      return true;
+    });
+  };
+
+  /** Webhook side of the same record, so a later replay of the checkout is a no-op. */
+  const recordCheckoutSeen = async (userId: string, checkoutId: string, plan: 'premium' | 'credits') => {
+    await claimCheckout(database, userId, checkoutId, plan);
+  };
+
   return {
     getOrCreateStatus,
     checkAndIncrementAiUsage,
     refundAiUsage,
     grantCreditsOnce,
+    grantPremiumOnce,
+    recordCheckoutSeen,
   };
 }

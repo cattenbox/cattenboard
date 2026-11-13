@@ -1049,8 +1049,9 @@ app.post('/billing/verify-checkout', async (context) => {
 
     const body = (await context.req.json()) as { checkoutId?: unknown };
     const checkoutId = typeof body.checkoutId === 'string' ? body.checkoutId.trim() : '';
-    if (!checkoutId || checkoutId.length > 200) {
-      return context.json({ error: 'Missing checkout id' }, 400);
+    // Strict format: the id goes into a Creem API path and is the dedupe key.
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(checkoutId)) {
+      return context.json({ error: 'Invalid checkout id' }, 400);
     }
 
     // Nothing the client says about the purchase is trusted: the plan, the
@@ -1066,6 +1067,12 @@ app.post('/billing/verify-checkout', async (context) => {
     const plan = checkout.metadata?.plan;
     if (checkout.metadata?.userId !== userAuth.userId || (plan !== 'premium' && plan !== 'credits')) {
       logger.warn({ userId: userAuth.userId, checkoutId }, 'Creem verify: checkout does not belong to this user');
+      return context.json({ error: 'Checkout not found' }, 404);
+    }
+    // Dedupe on the id Creem reports, and refuse lookups that resolved to a
+    // differently spelled id, so one purchase cannot be claimed under variants.
+    if (checkout.id !== checkoutId) {
+      logger.warn({ userId: userAuth.userId, checkoutId }, 'Creem verify: checkout id mismatch');
       return context.json({ error: 'Checkout not found' }, 404);
     }
     if (checkout.status !== 'completed') {
@@ -1090,13 +1097,8 @@ app.post('/billing/verify-checkout', async (context) => {
         return context.json({ error: 'Subscription not active', status: subscription.status }, 409);
       }
 
-      const updates: Record<string, unknown> = { isPremium: true, creemSubscriptionId: subscriptionId, updatedAt: new Date() };
-      if (customerId) updates.creemCustomerId = customerId;
-      await db
-        .update(userBilling)
-        .set(updates)
-        .where(eq(userBilling.userId, userAuth.userId));
-      logger.info({ userId: userAuth.userId, plan, customerId, subscriptionId }, 'Creem verify: premium activated');
+      const granted = await billingService.grantPremiumOnce(userAuth.userId, checkoutId, { customerId, subscriptionId });
+      logger.info({ userId: userAuth.userId, plan, customerId, subscriptionId, granted }, 'Creem verify: premium checkout processed');
     } else {
       const granted = await billingService.grantCreditsOnce(userAuth.userId, checkoutId);
       if (customerId) {
@@ -1172,6 +1174,11 @@ app.post('/billing/webhook', async (context) => {
           .set({ isPremium: true, updatedAt: now })
           .where(eq(userBilling.userId, userId));
         logger.info({ userId, eventType }, 'Creem webhook: premium granted');
+        // Mark the checkout as applied so replaying it through verify-checkout
+        // after a refund or cancellation cannot switch premium back on.
+        if (eventType === 'checkout.completed' && event.object?.id) {
+          await billingService.recordCheckoutSeen(userId, event.object.id, 'premium');
+        }
       } else if (plan === 'credits') {
         // Keyed by checkout id so the post-redirect verification and webhook
         // retries cannot grant the same purchase twice.
