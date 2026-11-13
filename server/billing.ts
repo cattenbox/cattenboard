@@ -1,8 +1,9 @@
 import { and, eq, lt, sql } from 'drizzle-orm';
-import { userBilling } from './db/schema';
+import { billingCheckouts, userBilling } from './db/schema';
 import type { db as appDb } from './db/client';
 
 export const FREE_AI_GENERATION_LIMIT = 10;
+export const CREDITS_PER_PACK = 20;
 
 export type BillingStatus = {
   userId: string;
@@ -76,31 +77,27 @@ export function serializeBillingStatus(status: BillingStatus) {
 }
 
 export function createBillingService(database: BillingDb) {
-  const getOrCreateStatus = async (userId: string, isPremium = false): Promise<BillingStatus> => {
+  /**
+   * `hasClerkPremium` is the live Clerk Billing claim for this request. It is
+   * never written to the database: the stored flag belongs to Creem (set by
+   * verified checkouts and webhooks, cleared by webhooks), so a lapsed Clerk
+   * plan cannot leave a permanent entitlement behind.
+   */
+  const getOrCreateStatus = async (userId: string, hasClerkPremium = false): Promise<BillingStatus> => {
     const now = new Date();
 
     await database
       .insert(userBilling)
-      .values({
-        userId,
-        isPremium,
-        updatedAt: now,
-      })
+      .values({ userId, updatedAt: now })
       .onConflictDoNothing();
-
-    // Update premium status from Clerk claims
-    if (isPremium) {
-      await database
-        .update(userBilling)
-        .set({ isPremium: true, updatedAt: now })
-        .where(eq(userBilling.userId, userId));
-    }
 
     const [status] = await database.select().from(userBilling).where(eq(userBilling.userId, userId)).limit(1);
 
-    // Merge: isPremium is true if EITHER Clerk claims say so OR the DB already has it
-    const dbIsPremium = status?.isPremium ?? false;
-    return normalizeBillingStatus({ ...(status ?? { userId, updatedAt: now }), isPremium: isPremium || dbIsPremium });
+    const hasCreemPremium = status?.isPremium ?? false;
+    return normalizeBillingStatus({
+      ...(status ?? { userId, updatedAt: now }),
+      isPremium: hasClerkPremium || hasCreemPremium,
+    });
   };
 
   const checkAndIncrementAiUsage = async (
@@ -156,9 +153,79 @@ export function createBillingService(database: BillingDb) {
       .where(eq(userBilling.userId, userId));
   };
 
+  /**
+   * Records that a Creem checkout has been applied. Returns false when it was
+   * already recorded, so each checkout can grant something at most once no
+   * matter how often it is replayed or which path (webhook, redirect) sees it.
+   */
+  const claimCheckout = async (
+    executor: Pick<BillingDb, 'insert'>,
+    userId: string,
+    checkoutId: string,
+    plan: 'premium' | 'credits',
+  ): Promise<boolean> => {
+    const [claimed] = await executor
+      .insert(billingCheckouts)
+      .values({ checkoutId, userId, plan })
+      .onConflictDoNothing()
+      .returning({ checkoutId: billingCheckouts.checkoutId });
+    return Boolean(claimed);
+  };
+
+  /** Adds one credit pack for a Creem checkout, at most once per checkout id. */
+  const grantCreditsOnce = async (userId: string, checkoutId: string): Promise<boolean> => {
+    return database.transaction(async (tx) => {
+      if (!(await claimCheckout(tx, userId, checkoutId, 'credits'))) return false;
+
+      await tx
+        .update(userBilling)
+        .set({
+          extraCredits: sql`${userBilling.extraCredits} + ${CREDITS_PER_PACK}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(userBilling.userId, userId));
+      return true;
+    });
+  };
+
+  /**
+   * Activates premium from the post-redirect verification, at most once per
+   * checkout. A checkout that was already applied (here or by the webhook)
+   * cannot switch premium back on after a later refund or cancellation
+   * revoked it; from then on only Creem's webhooks grant access.
+   */
+  const grantPremiumOnce = async (
+    userId: string,
+    checkoutId: string,
+    ids: { customerId?: string; subscriptionId: string },
+  ): Promise<boolean> => {
+    return database.transaction(async (tx) => {
+      if (!(await claimCheckout(tx, userId, checkoutId, 'premium'))) return false;
+
+      await tx
+        .update(userBilling)
+        .set({
+          isPremium: true,
+          creemSubscriptionId: ids.subscriptionId,
+          ...(ids.customerId ? { creemCustomerId: ids.customerId } : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(userBilling.userId, userId));
+      return true;
+    });
+  };
+
+  /** Webhook side of the same record, so a later replay of the checkout is a no-op. */
+  const recordCheckoutSeen = async (userId: string, checkoutId: string, plan: 'premium' | 'credits') => {
+    await claimCheckout(database, userId, checkoutId, plan);
+  };
+
   return {
     getOrCreateStatus,
     checkAndIncrementAiUsage,
     refundAiUsage,
+    grantCreditsOnce,
+    grantPremiumOnce,
+    recordCheckoutSeen,
   };
 }

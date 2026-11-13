@@ -905,6 +905,20 @@ async function enforceAiUsageLimit(context: Context, userId: string) {
   return context.json({ error: 'usage_limit_exceeded' }, 403);
 }
 
+// Calls the model provider and flags the request as refundable when the
+// provider itself fails, so the user is not charged for a generation that
+// never happened.
+async function fetchOpenRouter(context: Context, init: RequestInit) {
+  try {
+    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', init);
+    if (!response.ok) aiUsageRefund.markUpstreamFailed(context);
+    return response;
+  } catch (error) {
+    aiUsageRefund.markUpstreamFailed(context);
+    throw error;
+  }
+}
+
 app.use('*', securityHeaders);
 
 // Block automated scanner probes before they hit CORS, rate-limit, or auth.
@@ -1027,35 +1041,73 @@ app.post('/billing/create-checkout-session', async (context) => {
 // Creem redirects to success_url with ?checkout_id=...&product_id=...
 app.post('/billing/verify-checkout', async (context) => {
   try {
+    const creem = getCreem();
+    if (!creem) return context.json({ error: 'Creem not configured' }, 503);
+
     const userAuth = await getUserAuth(context.req.header('authorization'));
     if (!userAuth) return context.json({ error: 'Unauthorized' }, 401);
 
-    const body = (await context.req.json()) as { plan?: string; customerId?: string; subscriptionId?: string };
-    const plan = body.plan;
-    if (plan !== 'premium' && plan !== 'credits') {
-      return context.json({ error: 'Invalid plan' }, 400);
+    const body = (await context.req.json()) as { checkoutId?: unknown };
+    const checkoutId = typeof body.checkoutId === 'string' ? body.checkoutId.trim() : '';
+    // Strict format: the id goes into a Creem API path and is the dedupe key.
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(checkoutId)) {
+      return context.json({ error: 'Invalid checkout id' }, 400);
+    }
+
+    // Nothing the client says about the purchase is trusted: the plan, the
+    // buyer and the payment status all come from Creem.
+    let checkout: Awaited<ReturnType<typeof creem.checkouts.get>>;
+    try {
+      checkout = await creem.checkouts.get({ checkoutId });
+    } catch (error) {
+      logger.warn({ err: error, userId: userAuth.userId }, 'Creem verify: checkout lookup failed');
+      return context.json({ error: 'Checkout not found' }, 404);
+    }
+
+    const plan = checkout.metadata?.plan;
+    if (checkout.metadata?.userId !== userAuth.userId || (plan !== 'premium' && plan !== 'credits')) {
+      logger.warn({ userId: userAuth.userId, checkoutId }, 'Creem verify: checkout does not belong to this user');
+      return context.json({ error: 'Checkout not found' }, 404);
+    }
+    // Dedupe on the id Creem reports, and refuse lookups that resolved to a
+    // differently spelled id, so one purchase cannot be claimed under variants.
+    if (checkout.id !== checkoutId) {
+      logger.warn({ userId: userAuth.userId, checkoutId }, 'Creem verify: checkout id mismatch');
+      return context.json({ error: 'Checkout not found' }, 404);
+    }
+    if (checkout.status !== 'completed') {
+      return context.json({ error: 'Checkout not completed', status: checkout.status }, 409);
     }
 
     await billingService.getOrCreateStatus(userAuth.userId);
-    const now = new Date();
+    const customerId = typeof checkout.customer === 'string' ? checkout.customer : checkout.customer?.id;
+    const subscriptionId = typeof checkout.subscription === 'string' ? checkout.subscription : checkout.subscription?.id;
 
     if (plan === 'premium') {
-      const updates: Record<string, unknown> = { isPremium: true, updatedAt: now };
-      if (body.customerId) updates.creemCustomerId = body.customerId;
-      if (body.subscriptionId) updates.creemSubscriptionId = body.subscriptionId;
-      await db
-        .update(userBilling)
-        .set(updates)
-        .where(eq(userBilling.userId, userAuth.userId));
-      logger.info({ userId: userAuth.userId, plan, customerId: body.customerId, subscriptionId: body.subscriptionId }, 'Creem verify: premium activated');
-    } else if (plan === 'credits') {
-      const updates: Record<string, unknown> = { extraCredits: sql`${userBilling.extraCredits} + 20`, updatedAt: now };
-      if (body.customerId) updates.creemCustomerId = body.customerId;
-      await db
-        .update(userBilling)
-        .set(updates)
-        .where(eq(userBilling.userId, userAuth.userId));
-      logger.info({ userId: userAuth.userId, plan, added: 20 }, 'Creem verify: credits added');
+      // A completed checkout stays "completed" forever, so on its own it could
+      // be replayed after the subscription was cancelled and revoked by the
+      // webhook. Premium is granted only while Creem says the subscription
+      // behind this checkout is still running.
+      if (!subscriptionId) {
+        return context.json({ error: 'Checkout has no subscription' }, 409);
+      }
+      const subscription = await creem.subscriptions.get({ subscriptionId });
+      if (!['active', 'trialing', 'scheduled_cancel'].includes(subscription.status)) {
+        logger.info({ userId: userAuth.userId, subscriptionId, status: subscription.status }, 'Creem verify: subscription not active');
+        return context.json({ error: 'Subscription not active', status: subscription.status }, 409);
+      }
+
+      const granted = await billingService.grantPremiumOnce(userAuth.userId, checkoutId, { customerId, subscriptionId });
+      logger.info({ userId: userAuth.userId, plan, customerId, subscriptionId, granted }, 'Creem verify: premium checkout processed');
+    } else {
+      const granted = await billingService.grantCreditsOnce(userAuth.userId, checkoutId);
+      if (customerId) {
+        await db
+          .update(userBilling)
+          .set({ creemCustomerId: customerId, updatedAt: new Date() })
+          .where(eq(userBilling.userId, userAuth.userId));
+      }
+      logger.info({ userId: userAuth.userId, plan, granted }, 'Creem verify: credits checkout processed');
     }
 
     const status = await billingService.getOrCreateStatus(userAuth.userId);
@@ -1122,15 +1174,21 @@ app.post('/billing/webhook', async (context) => {
           .set({ isPremium: true, updatedAt: now })
           .where(eq(userBilling.userId, userId));
         logger.info({ userId, eventType }, 'Creem webhook: premium granted');
+        // Mark the checkout as applied so replaying it through verify-checkout
+        // after a refund or cancellation cannot switch premium back on.
+        if (eventType === 'checkout.completed' && event.object?.id) {
+          await billingService.recordCheckoutSeen(userId, event.object.id, 'premium');
+        }
       } else if (plan === 'credits') {
-        await db
-          .update(userBilling)
-          .set({
-            extraCredits: sql`${userBilling.extraCredits} + 20`,
-            updatedAt: now,
-          })
-          .where(eq(userBilling.userId, userId));
-        logger.info({ userId, eventType, added: 20 }, 'Creem webhook: credits added');
+        // Keyed by checkout id so the post-redirect verification and webhook
+        // retries cannot grant the same purchase twice.
+        const checkoutId = eventType === 'checkout.completed' ? event.object?.id : undefined;
+        if (checkoutId) {
+          const granted = await billingService.grantCreditsOnce(userId, checkoutId);
+          logger.info({ userId, eventType, granted }, 'Creem webhook: credits checkout processed');
+        } else {
+          logger.warn({ userId, eventType }, 'Creem webhook: credits event without a checkout id, ignored');
+        }
       }
 
       // Persist Creem customer and subscription IDs for subscription management
@@ -1548,7 +1606,7 @@ app.post('/agents/optimize-prompt', async (context) => {
     const usageLimitResponse = await enforceAiUsageLimit(context, userId);
     if (usageLimitResponse) return usageLimitResponse;
 
-    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    const response = await fetchOpenRouter(context, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1965,7 +2023,7 @@ app.post('/boards/generate-content', async (context) => {
     const usageLimitResponse = await enforceAiUsageLimit(context, userId);
     if (usageLimitResponse) return usageLimitResponse;
 
-    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    const response = await fetchOpenRouter(context, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -2343,7 +2401,7 @@ app.post('/articles/optimize-selection', async (context) => {
     const usageLimitResponse = await enforceAiUsageLimit(context, userId);
     if (usageLimitResponse) return usageLimitResponse;
 
-    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    const response = await fetchOpenRouter(context, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -2421,7 +2479,7 @@ app.post('/articles/generate-document', async (context) => {
     const usageLimitResponse = await enforceAiUsageLimit(context, userId);
     if (usageLimitResponse) return usageLimitResponse;
 
-    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    const response = await fetchOpenRouter(context, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -2516,7 +2574,7 @@ app.post('/articles/generate-content', async (context) => {
     const usageLimitResponse = await enforceAiUsageLimit(context, userId);
     if (usageLimitResponse) return usageLimitResponse;
 
-    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    const response = await fetchOpenRouter(context, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -2732,7 +2790,7 @@ app.post('/assets/optimize-prompt', async (context) => {
     const usageLimitResponse = await enforceAiUsageLimit(context, userId);
     if (usageLimitResponse) return usageLimitResponse;
 
-    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    const response = await fetchOpenRouter(context, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -2808,7 +2866,7 @@ app.post('/assets/generate-image', async (context) => {
     const usageLimitResponse = await enforceAiUsageLimit(context, userId);
     if (usageLimitResponse) return usageLimitResponse;
 
-    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    const response = await fetchOpenRouter(context, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

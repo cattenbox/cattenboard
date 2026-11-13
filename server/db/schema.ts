@@ -129,3 +129,13 @@ export const userBilling = pgTable('user_billing', {
   creemSubscriptionId: text('creem_subscription_id'),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+// One row per Creem checkout that has already been applied, so a checkout
+// seen by both the webhook and the post-redirect verification (or replayed by
+// a client) grants its credits exactly once.
+export const billingCheckouts = pgTable('billing_checkouts', {
+  checkoutId: text('checkout_id').primaryKey(),
+  userId: text('user_id').notNull(),
+  plan: text('plan').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
