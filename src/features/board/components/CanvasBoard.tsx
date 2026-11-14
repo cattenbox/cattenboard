@@ -16,6 +16,8 @@ import { computeAlignmentSnap } from '../alignmentSnap';
 import type { AlignmentGuide } from '../alignmentSnap';
 import { commandForKey, toolForKey } from '../canvasShortcuts';
 import { cloneShapes, collectShapesForCopy } from '../shapeClipboard';
+import { idsInMarquee, mergeSelection, rectFromPoints, toggleId, translateShapes } from '../selectionGeometry';
+import type { Rect as MarqueeRect } from '../selectionGeometry';
 
 /** Fixed accent for canvas selection handles — intentionally distinct from user
  *  content and the theme accent so handles never blend into drawn shapes. */
@@ -25,6 +27,8 @@ const ALIGNMENT_GUIDE_COLOR = '#f43f5e';
 /** Screen pixels within which a dragged shape snaps to another shape's edge or center. */
 const ALIGNMENT_SNAP_DISTANCE = 6;
 const PASTE_OFFSET = 24;
+/** Screen pixels the pointer must travel before a press on the canvas becomes a marquee. */
+const MARQUEE_MIN_DRAG = 4;
 const PNG_EXPORT_PADDING = 32;
 const PNG_EXPORT_MAX_SIDE = 8000;
 
@@ -100,6 +104,24 @@ export function CanvasBoard({
   const [multiSelectedIds, setMultiSelectedIds] = useState<string[]>([]);
   const [snapPreview, setSnapPreview] = useState<SnapPreview | null>(null);
   const [alignmentGuides, setAlignmentGuides] = useState<AlignmentGuide[]>([]);
+  const [marquee, setMarquee] = useState<MarqueeRect | null>(null);
+  // A press on empty canvas: becomes a marquee once the pointer moves far enough.
+  // Shape bounds are measured once when the drag starts; `appliedKey` is the
+  // selection last pushed, so it is only updated when the hit set changes.
+  const marqueeRef = useRef<{
+    start: Point;
+    current: Point;
+    baseIds: string[];
+    active: boolean;
+    rects: Array<{ id: string; rect: MarqueeRect }>;
+    appliedKey: string;
+  } | null>(null);
+  const marqueeRafRef = useRef<number | null>(null);
+  // Set while several selected shapes are dragged together.
+  // The transformer drags every attached node along with the one under the
+  // pointer, so each selected shape reports its own drag events; only the
+  // leader's are acted on.
+  const groupDragRef = useRef<{ draggedId: string; ids: Set<string>; previewIds: Set<string>; origin: BoardShape[]; start: Point; finished: boolean } | null>(null);
   const alignmentGuidesKeyRef = useRef('');
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
@@ -137,6 +159,11 @@ export function CanvasBoard({
   const selectSingle = useCallback((id?: string) => {
     setMultiSelectedIds([]);
     onSelect(id);
+  }, [onSelect]);
+
+  const setSelection = useCallback((ids: string[]) => {
+    setMultiSelectedIds(ids.length > 1 ? ids : []);
+    onSelect(ids[0]);
   }, [onSelect]);
 
   // During a gesture the props.shapes can lag one frame behind the last
@@ -215,6 +242,7 @@ export function CanvasBoard({
   useEffect(() => () => {
     if (previewRafRef.current !== null) cancelAnimationFrame(previewRafRef.current);
     if (viewportRafRef.current !== null) cancelAnimationFrame(viewportRafRef.current);
+    if (marqueeRafRef.current !== null) cancelAnimationFrame(marqueeRafRef.current);
   }, []);
 
   useEffect(() => {
@@ -235,23 +263,26 @@ export function CanvasBoard({
   }, [textEditor?.shapeId]);
 
   useEffect(() => {
-    if (!transformerRef.current) return;
+    const transformer = transformerRef.current;
+    if (!transformer) return;
 
     // Multi-select: show transformer around all selected nodes
+    const typeById = new Map(shapes.map((shape) => [shape.id, shape.type]));
     const nodes = effectiveSelectedIds
       .map((id) => {
-        const shape = shapes.find((s) => s.id === id);
-        if (!shape || !shouldShowTransformerForShape(id, shape.type, textEditor)) return null;
+        const type = typeById.get(id);
+        if (!type || !shouldShowTransformerForShape(id, type, textEditor)) return null;
         return shapeRefs.current[id];
       })
       .filter((n): n is Konva.Node => n != null);
 
-    if (nodes.length > 0) {
-      transformerRef.current.nodes(nodes);
-      transformerRef.current.getLayer()?.batchDraw();
-    } else {
-      transformerRef.current.nodes([]);
-    }
+    // This runs on every preview frame of a drag; re-attaching the same nodes
+    // would rebind all of the transformer's listeners each time.
+    const attached = transformer.nodes();
+    const unchanged = attached.length === nodes.length && nodes.every((node, index) => node === attached[index]);
+    if (!unchanged) transformer.nodes(nodes);
+    else if (nodes.length > 0) transformer.forceUpdate();
+    transformer.getLayer()?.batchDraw();
   }, [effectiveSelectedIds, shapes, textEditor]);
 
   useEffect(() => {
@@ -301,12 +332,7 @@ export function CanvasBoard({
 
       const selectPasted = (pasted: BoardShape[]) => {
         const selectable = pasted.filter((shape) => shape.type !== 'connector').map((shape) => shape.id);
-        if (selectable.length > 1) {
-          setMultiSelectedIds(selectable);
-          onSelect(selectable[0]);
-        } else {
-          selectSingle(selectable[0] ?? pasted[0]?.id);
-        }
+        setSelection(selectable.length > 0 ? selectable : pasted.slice(0, 1).map((shape) => shape.id));
       };
 
       if (command === 'copy' || command === 'cut') {
@@ -363,8 +389,7 @@ export function CanvasBoard({
         event.preventDefault();
         const allIds = shapes.filter((s) => s.type !== 'connector').map((s) => s.id);
         if (allIds.length === 0) return;
-        setMultiSelectedIds(allIds);
-        onSelect(allIds[0]);
+        setSelection(allIds);
         return;
       }
 
@@ -390,14 +415,7 @@ export function CanvasBoard({
         const step = event.shiftKey ? 10 : 1;
         const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0;
         const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
-        onShapesChange(
-          shapes.map((s) => {
-            if (!idSet.has(s.id)) return s;
-            if (hasPosition(s)) return { ...s, x: s.x + dx, y: s.y + dy } as BoardShape;
-            if ('points' in s) return { ...s, points: translateConnectorPoints(s.points, dx, dy) } as BoardShape;
-            return s;
-          }),
-        );
+        onShapesChange(translateShapes(shapes, idSet, dx, dy));
         return;
       }
 
@@ -423,7 +441,7 @@ export function CanvasBoard({
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [effectiveSelectedIds, onSelect, onShapesChange, readOnly, selectSingle, selectedId, shapes, t.shapeDeleted]);
+  }, [effectiveSelectedIds, onShapesChange, readOnly, selectSingle, selectedId, setSelection, shapes, t.shapeDeleted]);
 
   const findConnector = (connectorId: string) =>
     latestShapes().find((shape): shape is ConnectorShape => shape.id === connectorId && shape.type === 'connector');
@@ -564,16 +582,46 @@ export function CanvasBoard({
     });
   };
 
+  // Shapes are rendered as groups, so the node under the pointer is usually a child.
+  const findShapeIdForNode = (node: Konva.Node | null): string | undefined => {
+    for (let current: Konva.Node | null = node; current; current = current.getParent()) {
+      const id = current.id().replace(/-hit$/, '');
+      if (id && shapeRefs.current[id]) return id;
+    }
+    return undefined;
+  };
+
+  const isTransformerNode = (node: Konva.Node | null) => {
+    const transformer = transformerRef.current;
+    for (let current: Konva.Node | null = node; current && transformer; current = current.getParent()) {
+      if (current === transformer) return true;
+    }
+    return false;
+  };
+
   const handlePointerDown = (event: Konva.KonvaEventObject<PointerEvent>) => {
     const stage = stageRef.current;
     if (!stage) return;
 
-    // Any pointer interaction clears multi-select (Cmd+A)
-    if (multiSelectedIds.length > 0) setMultiSelectedIds([]);
-
+    const native = event.evt as Partial<PointerEvent> | undefined;
+    const additive = Boolean(native?.shiftKey || native?.metaKey || native?.ctrlKey);
     const clickedCanvas = event.target === stage;
+
+    // A press outside the multi-selection drops it, except for Shift/Cmd
+    // presses (which extend it) and presses on the selection's own frame.
+    if (multiSelectedIds.length > 0 && !additive) {
+      const pressedId = findShapeIdForNode(event.target);
+      const onTransformer = isTransformerNode(event.target);
+      if (!onTransformer && !(pressedId && multiSelectedIds.includes(pressedId))) setMultiSelectedIds([]);
+    }
+
     if (activeTool === 'select' && !spacePressed && clickedCanvas) {
-      onSelect(undefined);
+      // A plain press on empty canvas deselects right away; Shift/Cmd keeps
+      // the selection so a marquee can add to it.
+      if (!additive) selectSingle(undefined);
+      const baseIds = additive ? effectiveSelectedIds : [];
+      const point = getPointer(stage);
+      marqueeRef.current = { start: point, current: point, baseIds, active: false, rects: [], appliedKey: baseIds.join('|') };
       return;
     }
 
@@ -589,6 +637,32 @@ export function CanvasBoard({
   };
 
   const handlePointerMove = () => {
+    const pendingMarquee = marqueeRef.current;
+    if (pendingMarquee) {
+      const stage = stageRef.current;
+      if (!stage) return;
+      const point = getPointer(stage);
+      pendingMarquee.current = point;
+      if (!pendingMarquee.active) {
+        const travelled = Math.max(Math.abs(point.x - pendingMarquee.start.x), Math.abs(point.y - pendingMarquee.start.y)) * scale;
+        const layer = contentLayerRef.current;
+        if (travelled < MARQUEE_MIN_DRAG || !layer) return;
+        pendingMarquee.active = true;
+        pendingMarquee.rects = latestShapes().flatMap((shape) => {
+          const node = shapeRefs.current[shape.id];
+          return node ? [{ id: shape.id, rect: node.getClientRect({ relativeTo: layer }) }] : [];
+        });
+      }
+      // One marquee/selection update per frame, however fast the pointer moves.
+      if (marqueeRafRef.current === null) {
+        marqueeRafRef.current = requestAnimationFrame(() => {
+          marqueeRafRef.current = null;
+          applyMarqueeRef.current();
+        });
+      }
+      return;
+    }
+
     const draftId = draftIdRef.current;
     if (!draftId) return;
     const stage = stageRef.current;
@@ -641,7 +715,49 @@ export function CanvasBoard({
     }
   };
 
+  // Draws the marquee and selects what it currently touches, live while dragging.
+  const applyMarquee = () => {
+    const pending = marqueeRef.current;
+    if (!pending?.active) return;
+    const area = rectFromPoints(pending.start, pending.current);
+    setMarquee(area);
+    const ids = mergeSelection(pending.baseIds, idsInMarquee(area, pending.rects));
+    const key = ids.join('|');
+    if (key === pending.appliedKey) return;
+    pending.appliedKey = key;
+    setSelection(ids);
+  };
+  const applyMarqueeRef = useRef(applyMarquee);
+  applyMarqueeRef.current = applyMarquee;
+
+  const finishMarquee = () => {
+    if (!marqueeRef.current) return;
+    if (marqueeRafRef.current !== null) {
+      cancelAnimationFrame(marqueeRafRef.current);
+      marqueeRafRef.current = null;
+    }
+    // Pick up any movement since the last frame before letting go.
+    applyMarquee();
+    marqueeRef.current = null;
+    setMarquee(null);
+  };
+  const finishMarqueeRef = useRef(finishMarquee);
+  finishMarqueeRef.current = finishMarquee;
+
+  // The pointer can be released outside the canvas (over a panel, or outside
+  // the window); the stage never hears about that.
+  useEffect(() => {
+    const handleWindowPointerUp = () => finishMarqueeRef.current();
+    window.addEventListener('pointerup', handleWindowPointerUp);
+    window.addEventListener('pointercancel', handleWindowPointerUp);
+    return () => {
+      window.removeEventListener('pointerup', handleWindowPointerUp);
+      window.removeEventListener('pointercancel', handleWindowPointerUp);
+    };
+  }, []);
+
   const handlePointerUp = () => {
+    finishMarquee();
     stageRef.current?.draggable(activeTool === 'hand' || spacePressed);
     if (draftIdRef.current) {
       flushScheduledPreview();
@@ -780,7 +896,40 @@ export function CanvasBoard({
     setAlignmentGuides(guides);
   }, []);
 
+  const multiSelectedIdsRef = useRef(multiSelectedIds);
+  multiSelectedIdsRef.current = multiSelectedIds;
+
+  const handleShapeDragStart = useCallback((shape: BoardShape, event: Konva.KonvaEventObject<DragEvent>) => {
+    const current = groupDragRef.current;
+    if (current && !current.finished) return;
+
+    const selected = multiSelectedIdsRef.current;
+    groupDragRef.current = selected.length > 1 && selected.includes(shape.id)
+      ? (() => {
+          const origin = latestShapes();
+          const ids = new Set(selected);
+          // Pen strokes are moved by their node offset while dragging, so
+          // their points wait for the drop.
+          const previewIds = new Set(origin.filter((item) => ids.has(item.id) && item.type !== 'pen').map((item) => item.id));
+          return { draggedId: shape.id, ids, previewIds, origin, start: { x: event.target.x(), y: event.target.y() }, finished: false };
+        })()
+      : null;
+  }, [latestShapes]);
+
   const handleShapeDragMove = useCallback((shape: BoardShape, event: Konva.KonvaEventObject<DragEvent>) => {
+    const groupDrag = groupDragRef.current;
+    if (groupDrag) {
+      if (shape.id !== groupDrag.draggedId) return;
+      // The whole selection follows the dragged shape.
+      const dx = event.target.x() - groupDrag.start.x;
+      const dy = event.target.y() - groupDrag.start.y;
+      showAlignmentGuides([]);
+      schedulePreview(() => {
+        previewShapes(translateShapes(groupDrag.origin, groupDrag.previewIds, dx, dy));
+      });
+      return;
+    }
+
     if (!hasPosition(shape)) return;
     let nextPosition = { x: event.target.x(), y: event.target.y() };
 
@@ -810,6 +959,24 @@ export function CanvasBoard({
 
   const handleShapeDragEnd = useCallback((shape: BoardShape, event: Konva.KonvaEventObject<DragEvent>) => {
     showAlignmentGuides([]);
+    const groupDrag = groupDragRef.current;
+    if (groupDrag) {
+      if (shape.id !== groupDrag.draggedId || groupDrag.finished) return;
+      // Followers report their own drag end in this same event; keep the
+      // group around until they have, so each is not committed separately.
+      groupDrag.finished = true;
+      setTimeout(() => {
+        if (groupDragRef.current === groupDrag) groupDragRef.current = null;
+      }, 0);
+
+      const dx = event.target.x() - groupDrag.start.x;
+      const dy = event.target.y() - groupDrag.start.y;
+      for (const item of groupDrag.origin) {
+        if (item.type === 'pen' && groupDrag.ids.has(item.id)) shapeRefs.current[item.id]?.position({ x: 0, y: 0 });
+      }
+      commitShapes(translateShapes(groupDrag.origin, groupDrag.ids, dx, dy));
+      return;
+    }
     if (shape.type === 'pen') {
       const node = event.target;
       const dx = node.x();
@@ -903,18 +1070,25 @@ export function CanvasBoard({
   // Stable callbacks so memoized ShapeNodes skip re-rendering untouched shapes.
   const selectSingleRef = useRef(selectSingle);
   selectSingleRef.current = selectSingle;
+  const toggleSelectionRef = useRef((_id: string) => {});
+  toggleSelectionRef.current = (id: string) => setSelection(toggleId(effectiveSelectedIds, id));
   const shapeCallbacks = useMemo<ShapeNodeCallbacks>(() => ({
     registerNode: (id, node) => {
       shapeRefs.current[id] = node;
     },
-    onSelectShape: (id) => { if (!readOnlyRef.current) selectSingleRef.current(id); },
+    onSelectShape: (id, additive) => {
+      if (readOnlyRef.current) return;
+      if (additive) toggleSelectionRef.current(id);
+      else selectSingleRef.current(id);
+    },
+    onShapeDragStart: handleShapeDragStart,
     onShapeDragMove: handleShapeDragMove,
     onShapeDragEnd: handleShapeDragEnd,
     onShapeTransformEnd: handleShapeTransformEnd,
     onConnectorTranslateEnd: handleConnectorTranslateEnd,
     onOpenTextEditor: (shape) => { if (!readOnlyRef.current) openTextEditorRef.current(shape); },
     onOpenArticle: (articleId) => propsRef.current.onArticleOpen?.(articleId),
-  }), [handleConnectorTranslateEnd, handleShapeDragEnd, handleShapeDragMove, handleShapeTransformEnd]);
+  }), [handleConnectorTranslateEnd, handleShapeDragEnd, handleShapeDragMove, handleShapeDragStart, handleShapeTransformEnd]);
 
   const connectorPointsById = useMemo(() => {
     const map = new Map<string, number[]>();
@@ -1213,9 +1387,21 @@ export function CanvasBoard({
           {/* Editing chrome: hidden while exporting an image. */}
           <Group ref={overlayGroupRef}>
             {renderAlignmentGuides()}
+            {marquee ? (
+              <Rect
+                x={marquee.x}
+                y={marquee.y}
+                width={marquee.width}
+                height={marquee.height}
+                fill="rgba(8, 145, 178, 0.08)"
+                stroke={CANVAS_HANDLE_ACCENT}
+                strokeWidth={1 / scale}
+                listening={false}
+              />
+            ) : null}
             {renderSnapPreview()}
             {renderConnectorHandles()}
-            {readOnly ? null : <Transformer ref={transformerRef} rotateEnabled={false} borderStroke={CANVAS_HANDLE_ACCENT} anchorFill={CANVAS_HANDLE_FILL} anchorStroke={CANVAS_HANDLE_ACCENT} anchorSize={9} />}
+            {readOnly ? null : <Transformer ref={transformerRef} rotateEnabled={false} resizeEnabled={effectiveSelectedIds.length <= 1} borderStroke={CANVAS_HANDLE_ACCENT} anchorFill={CANVAS_HANDLE_FILL} anchorStroke={CANVAS_HANDLE_ACCENT} anchorSize={9} />}
           </Group>
         </Layer>
       </Stage>

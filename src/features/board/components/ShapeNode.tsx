@@ -9,7 +9,9 @@ import { MarkdownText } from './MarkdownText';
 
 export type ShapeNodeCallbacks = {
   registerNode: (id: string, node: Konva.Node | null) => void;
-  onSelectShape: (id: string) => void;
+  /** `additive` is true for Shift/Cmd/Ctrl clicks, which add to or remove from the selection. */
+  onSelectShape: (id: string, additive?: boolean) => void;
+  onShapeDragStart: (shape: BoardShape, event: Konva.KonvaEventObject<DragEvent>) => void;
   onShapeDragMove: (shape: BoardShape, event: Konva.KonvaEventObject<DragEvent>) => void;
   onShapeDragEnd: (shape: BoardShape, event: Konva.KonvaEventObject<DragEvent>) => void;
   onShapeTransformEnd: (shape: BoardShape, event: Konva.KonvaEventObject<Event>) => void;
@@ -29,6 +31,13 @@ type ShapeNodeProps = {
   callbacks: ShapeNodeCallbacks;
 };
 
+type PointerLikeEvent = Konva.KonvaEventObject<MouseEvent | TouchEvent>;
+
+function isAdditiveClick(event: PointerLikeEvent) {
+  const native = event.evt as Partial<MouseEvent> | undefined;
+  return Boolean(native?.shiftKey || native?.metaKey || native?.ctrlKey);
+}
+
 export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, image, connectorPoints, emptyArticleText, openArticleText, callbacks }: ShapeNodeProps) {
   const common = {
     id: shape.id,
@@ -36,8 +45,9 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
       callbacks.registerNode(shape.id, node);
     },
     draggable,
-    onClick: () => callbacks.onSelectShape(shape.id),
-    onTap: () => callbacks.onSelectShape(shape.id),
+    onClick: (event: PointerLikeEvent) => callbacks.onSelectShape(shape.id, isAdditiveClick(event)),
+    onTap: (event: PointerLikeEvent) => callbacks.onSelectShape(shape.id, isAdditiveClick(event)),
+    onDragStart: (event: Konva.KonvaEventObject<DragEvent>) => callbacks.onShapeDragStart(shape, event),
     onDragMove: (event: Konva.KonvaEventObject<DragEvent>) => callbacks.onShapeDragMove(shape, event),
     onDragEnd: (event: Konva.KonvaEventObject<DragEvent>) => callbacks.onShapeDragEnd(shape, event),
     onTransformEnd: (event: Konva.KonvaEventObject<Event>) => callbacks.onShapeTransformEnd(shape, event),
@@ -85,8 +95,8 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
           lineJoin="round"
           bezier={isCurve}
           perfectDrawEnabled={false}
-          onClick={() => callbacks.onSelectShape(shape.id)}
-          onTap={() => callbacks.onSelectShape(shape.id)}
+          onClick={(event) => callbacks.onSelectShape(shape.id, isAdditiveClick(event))}
+          onTap={(event) => callbacks.onSelectShape(shape.id, isAdditiveClick(event))}
         />
         {shape.arrowHead === 'none' ? (
           <Line {...visualProps} />
