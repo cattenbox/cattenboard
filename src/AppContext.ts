@@ -43,6 +43,8 @@ export type AppContextValue = {
   onArticleInsert: () => void;
   onArticleOpen: (articleId: string) => void;
   onImageInsert: () => void;
+  /** Inserts an image file centred on a board-coordinate point. */
+  onInsertImageFile: (file: File, at: Point) => void;
   onImport: () => void;
   onAIGenerateBoard: () => void;
   onOpenAssets: () => void;

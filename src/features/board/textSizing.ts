@@ -118,12 +118,14 @@ export function estimateMarkdownTextHeight(text: string, width: number, baseFont
     .reduce((sum, value) => sum + value, 0);
 }
 
-function getTextContentWidth(shape: Extract<BoardShape, { type: 'rectangle' | 'ellipse' | 'sticky' }>) {
+function getTextContentWidth(shape: Extract<BoardShape, { type: 'rectangle' | 'ellipse' | 'diamond' | 'sticky' }>) {
+  // A diamond's text sits in the middle half of its width.
+  if (shape.type === 'diamond') return Math.max(40, Math.abs(shape.width) / 2);
   const horizontalPadding = shape.type === 'ellipse' ? 44 : shape.type === 'sticky' ? 36 : 32;
   return Math.max(40, Math.abs(shape.width) - horizontalPadding);
 }
 
-function getTextVerticalPadding(shape: Extract<BoardShape, { type: 'rectangle' | 'ellipse' | 'sticky' }>) {
+function getTextVerticalPadding(shape: Extract<BoardShape, { type: 'rectangle' | 'ellipse' | 'diamond' | 'sticky' }>) {
   return shape.type === 'sticky' ? 36 : 32;
 }
 
@@ -132,10 +134,12 @@ function expandSignedDimension(current: number, required: number) {
   return sign * Math.max(Math.abs(current), required);
 }
 
-export function getAutoExpandedTextHeight(shape: Extract<BoardShape, { type: 'rectangle' | 'ellipse' | 'sticky' }>, text: string) {
+export function getAutoExpandedTextHeight(shape: Extract<BoardShape, { type: 'rectangle' | 'ellipse' | 'diamond' | 'sticky' }>, text: string) {
   const fontSize = shape.fontSize ?? 18;
   const textColor = shape.textColor ?? '#334155';
   const contentHeight = estimateMarkdownTextHeight(text, getTextContentWidth(shape), fontSize, textColor);
+  // ...and in the middle half of its height.
+  if (shape.type === 'diamond') return Math.ceil(contentHeight * 2);
   return Math.ceil(contentHeight + getTextVerticalPadding(shape));
 }
 
@@ -144,7 +148,7 @@ export function updateShapeTextAndAutoHeight(shape: BoardShape, text: string, mi
     return { ...shape, text };
   }
 
-  if (shape.type === 'rectangle' || shape.type === 'ellipse' || shape.type === 'sticky') {
+  if (shape.type === 'rectangle' || shape.type === 'ellipse' || shape.type === 'diamond' || shape.type === 'sticky') {
     const requiredHeight = getAutoExpandedTextHeight(shape, text);
     const resolvedMin = minHeight !== undefined ? Math.abs(minHeight) : Math.abs(shape.height);
     const sign = shape.height < 0 ? -1 : 1;

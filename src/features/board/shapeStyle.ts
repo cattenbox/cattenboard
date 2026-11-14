@@ -3,24 +3,26 @@ import type { BoardShape, BoardStyle } from '@/types';
 type StyleKey = keyof BoardStyle;
 type StyleValue = BoardStyle[StyleKey];
 
-const TEXT_TYPES: ReadonlySet<BoardShape['type']> = new Set(['rectangle', 'ellipse', 'sticky', 'text']);
+const BOX_TYPES: ReadonlySet<BoardShape['type']> = new Set(['rectangle', 'ellipse', 'diamond']);
+const TEXT_TYPES: ReadonlySet<BoardShape['type']> = new Set(['rectangle', 'ellipse', 'diamond', 'sticky', 'text']);
 
 /**
  * Which shape field a style setting lives in for a given shape type, or
  * undefined when the setting does not apply to that type.
  */
 function fieldFor(type: BoardShape['type'], key: StyleKey): string | undefined {
+  const box = BOX_TYPES.has(type);
   switch (key) {
     case 'fill':
-      return type === 'rectangle' || type === 'ellipse' || type === 'sticky' ? 'fill' : undefined;
+      return box || type === 'sticky' ? 'fill' : undefined;
     case 'stroke':
       // A text shape keeps its base colour in `fill`.
       if (type === 'text') return 'fill';
-      return type === 'rectangle' || type === 'ellipse' || type === 'pen' || type === 'connector' ? 'stroke' : undefined;
+      return box || type === 'pen' || type === 'connector' ? 'stroke' : undefined;
     case 'strokeWidth':
-      return type === 'rectangle' || type === 'ellipse' || type === 'pen' || type === 'connector' ? 'strokeWidth' : undefined;
+      return box || type === 'pen' || type === 'connector' ? 'strokeWidth' : undefined;
     case 'opacity':
-      return type === 'rectangle' || type === 'ellipse' || type === 'image' ? 'opacity' : undefined;
+      return type === 'article' ? undefined : 'opacity';
     case 'textColor':
     case 'fontFamily':
     case 'fontSize':
@@ -30,9 +32,12 @@ function fieldFor(type: BoardShape['type'], key: StyleKey): string | undefined {
     case 'connectorRouting':
       return type === 'connector' ? 'routing' : undefined;
     case 'lineStyle':
-      return type === 'connector' ? 'lineStyle' : undefined;
+      if (type === 'connector') return 'lineStyle';
+      return box ? 'strokeStyle' : undefined;
     case 'connectorArrowHead':
       return type === 'connector' ? 'arrowHead' : undefined;
+    case 'sharpCorners':
+      return type === 'rectangle' ? 'sharpCorners' : undefined;
     default:
       return undefined;
   }

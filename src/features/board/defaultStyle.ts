@@ -13,4 +13,5 @@ export const DEFAULT_BOARD_STYLE: BoardStyle = {
   connectorArrowHead: 'end',
   textAlign: 'left',
   verticalAlign: 'top',
+  sharpCorners: false,
 };

@@ -26,6 +26,10 @@ import {
   Lock,
   LockOpen,
   Spline,
+  GripHorizontal,
+  Square,
+  SquareRoundCorner,
+  Ban,
   Ungroup,
 } from 'lucide-react';
 import type { ComponentType } from 'react';
@@ -37,6 +41,7 @@ import type { Messages } from '../i18n';
 import type { BoardShape, BoardStyle } from '../types';
 import type { BoardCommand } from '@/features/board/canvasShortcuts';
 import { selectionStyle } from '@/features/board/shapeStyle';
+import { isBoxShape, isTextBearingShape } from '@/features/board/shapeKinds';
 
 type InspectorProps = {
   selectedShapes: BoardShape[];
@@ -84,7 +89,10 @@ export function Inspector({ selectedShapes, style: defaultStyle, t, shapeCount, 
   const hasGroup = selectedShapes.some((shape) => shape.groupId !== undefined);
   const selectedLabel =
     selectedShapes.length === 0 ? t.defaults : selectedShape ? t.shapeLabels[selectedShape.type] : t.selectedCount(selectedShapes.length);
-  const canEditText = selectedShapes.some((shape) => shape.type === 'sticky' || shape.type === 'text' || shape.type === 'rectangle' || shape.type === 'ellipse');
+  const canEditText = selectedShapes.some(isTextBearingShape);
+  const hasBox = selectedShapes.some(isBoxShape);
+  const hasRectangle = selectedShapes.some((shape) => shape.type === 'rectangle');
+  const isCustomFill = style.fill !== 'transparent' && !colors.includes(style.fill);
   const isConnector = selectedShapes.some((shape) => shape.type === 'connector');
   const currentTextColor = style.textColor;
   const currentFontFamily = style.fontFamily;
@@ -163,6 +171,32 @@ export function Inspector({ selectedShapes, style: defaultStyle, t, shapeCount, 
                   </Button>
                 ))}
               </div>
+              <div className="mt-1 flex items-center gap-2">
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className={`size-7 shrink-0 rounded-full border border-slate-200 dark:border-slate-800 p-0 text-slate-400 ${
+                    style.fill === 'transparent' ? 'ring-2 ring-offset-2 ring-[color:var(--theme)]' : ''
+                  }`}
+                  type="button"
+                  title={t.fillTransparent}
+                  aria-label={t.fillTransparent}
+                  aria-pressed={style.fill === 'transparent'}
+                  onClick={() => patchStyle({ fill: 'transparent' })}
+                >
+                  <Ban size={14} />
+                </Button>
+                <div className={`flex h-7 flex-1 items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 ${isCustomFill ? 'ring-2 ring-[color:var(--theme)]' : ''}`}>
+                  <input
+                    type="color"
+                    className="size-4 border-0 p-0 rounded cursor-pointer bg-transparent"
+                    aria-label={t.customColor}
+                    value={style.fill === 'transparent' ? '#ffffff' : style.fill}
+                    onChange={(event) => patchStyle({ fill: event.target.value })}
+                  />
+                  <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">{t.customColor}</span>
+                </div>
+              </div>
             </label>
 
             <div className="grid grid-cols-2 gap-3">
@@ -223,8 +257,35 @@ export function Inspector({ selectedShapes, style: defaultStyle, t, shapeCount, 
               />
             </label>
 
-            {isConnector && (
+            {(isConnector || hasBox) && (
               <div className="grid gap-3 border-t border-slate-100 dark:border-slate-800/80 pt-3">
+                {hasRectangle && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-500 dark:text-slate-400">{t.corners}</span>
+                    <div className={segmentedClassName}>
+                      {([[false, t.cornersRound, SquareRoundCorner], [true, t.cornersSharp, Square]] as const).map(([sharp, label, Icon]) => (
+                        <Button
+                          key={label}
+                          type="button"
+                          variant="ghost"
+                          className={`h-6.5 px-2.5 text-xs rounded-md font-medium transition-all ${
+                            style.sharpCorners === sharp
+                              ? 'bg-white dark:bg-slate-850 shadow-sm border border-slate-200/40 dark:border-slate-700/50 text-slate-900 dark:text-slate-100 font-bold'
+                              : 'text-slate-500 hover:text-slate-700'
+                          }`}
+                          title={label}
+                          aria-label={label}
+                          aria-pressed={style.sharpCorners === sharp}
+                          onClick={() => patchStyle({ sharpCorners: sharp })}
+                        >
+                          <Icon size={iconSize} />
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {isConnector && (
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-500 dark:text-slate-400">{t.connectorRoutingLabel}</span>
                   <div className={segmentedClassName}>
@@ -248,6 +309,7 @@ export function Inspector({ selectedShapes, style: defaultStyle, t, shapeCount, 
                     ))}
                   </div>
                 </div>
+                )}
 
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-500 dark:text-slate-400">{t.lineStyle}</span>
@@ -280,9 +342,24 @@ export function Inspector({ selectedShapes, style: defaultStyle, t, shapeCount, 
                     >
                       <Ellipsis size={iconSize} />
                     </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className={`h-6.5 px-2.5 text-xs rounded-md font-medium transition-all ${
+                        currentLineStyle === 'dotted'
+                          ? 'bg-white dark:bg-slate-850 shadow-sm border border-slate-200/40 dark:border-slate-700/50 text-slate-900 dark:text-slate-100 font-bold'
+                          : 'text-slate-500 hover:text-slate-700'
+                      }`}
+                      title={t.lineDotted}
+                      aria-label={t.lineDotted}
+                      onClick={() => patchStyle({ lineStyle: 'dotted' })}
+                    >
+                      <GripHorizontal size={iconSize} />
+                    </Button>
                   </div>
                 </div>
 
+                {isConnector && (
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-500 dark:text-slate-400">{t.arrowHead}</span>
                   <div className={segmentedClassName}>
@@ -330,6 +407,7 @@ export function Inspector({ selectedShapes, style: defaultStyle, t, shapeCount, 
                     </Button>
                   </div>
                 </div>
+                )}
               </div>
             )}
           </div>
