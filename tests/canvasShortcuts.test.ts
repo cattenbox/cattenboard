@@ -58,4 +58,16 @@ describe('commandForKey', () => {
     expect(commandForKey({ ...key('@', { shiftKey: true }), code: 'Digit2' })).toBe('zoomToSelection');
     expect(commandForKey({ ...key('1'), code: 'Digit1' })).toBeUndefined();
   });
+
+  test('arrange commands', () => {
+    expect(commandForKey(key('a', { metaKey: true }))).toBe('selectAll');
+    expect(commandForKey({ ...key(']', { metaKey: true }), code: 'BracketRight' })).toBe('bringForward');
+    expect(commandForKey({ ...key('}', { metaKey: true, shiftKey: true }), code: 'BracketRight' })).toBe('bringToFront');
+    expect(commandForKey({ ...key('[', { ctrlKey: true }), code: 'BracketLeft' })).toBe('sendBackward');
+    expect(commandForKey({ ...key('{', { ctrlKey: true, shiftKey: true }), code: 'BracketLeft' })).toBe('sendToBack');
+    expect(commandForKey(key('g', { metaKey: true }))).toBe('group');
+    expect(commandForKey(key('G', { metaKey: true, shiftKey: true }))).toBe('ungroup');
+    expect(commandForKey(key('L', { metaKey: true, shiftKey: true }))).toBe('toggleLock');
+    expect(commandForKey(key('l', { metaKey: true }))).toBeUndefined();
+  });
 });

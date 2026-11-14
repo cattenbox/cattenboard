@@ -23,7 +23,10 @@ export type AppContextValue = {
   position: Point;
   saveStatus: string;
   scale: number;
+  selectedIds: string[];
+  /** The first selected shape. */
   selectedShape?: BoardShape;
+  selectedShapes: BoardShape[];
   shapes: BoardShape[];
   snapshot: BoardSnapshot;
   style: BoardStyle;
@@ -40,6 +43,8 @@ export type AppContextValue = {
   onArticleInsert: () => void;
   onArticleOpen: (articleId: string) => void;
   onImageInsert: () => void;
+  /** Inserts an image file centred on a board-coordinate point. */
+  onInsertImageFile: (file: File, at: Point) => void;
   onImport: () => void;
   onAIGenerateBoard: () => void;
   onOpenAssets: () => void;
@@ -49,9 +54,11 @@ export type AppContextValue = {
   onNewBoard: (scope?: { workspaceId: string; projectId: string }) => string;
   onRedo: () => void;
   onSelect: (id?: string) => void;
+  onSelectionChange: (ids: string[]) => void;
   onShapesChange: (shapes: BoardShape[]) => void;
   onShapesPreview: (shapes: BoardShape[]) => void;
-  onStyleChange: (style: BoardStyle) => void;
+  /** Applies the changed settings to the selection and makes them the default for new shapes. */
+  onStyleChange: (patch: Partial<BoardStyle>) => void;
   onTextChange: (text: string) => void;
   onToolChange: (tool: Tool) => void;
   onUndo: () => void;

@@ -33,14 +33,16 @@ export function toggleId(ids: string[], id: string): string[] {
   return ids.includes(id) ? ids.filter((current) => current !== id) : [...ids, id];
 }
 
+export function translateShape(shape: BoardShape, dx: number, dy: number): BoardShape {
+  if (dx === 0 && dy === 0) return shape;
+  if (shape.type === 'pen' || shape.type === 'connector') {
+    return { ...shape, points: shape.points.map((value, index) => value + (index % 2 === 0 ? dx : dy)) };
+  }
+  return { ...shape, x: shape.x + dx, y: shape.y + dy };
+}
+
 /** Moves the given shapes by the same offset; everything else is returned as is. */
 export function translateShapes(shapes: BoardShape[], ids: ReadonlySet<string>, dx: number, dy: number): BoardShape[] {
   if (dx === 0 && dy === 0) return shapes;
-  return shapes.map((shape) => {
-    if (!ids.has(shape.id)) return shape;
-    if (shape.type === 'pen' || shape.type === 'connector') {
-      return { ...shape, points: shape.points.map((value, index) => value + (index % 2 === 0 ? dx : dy)) };
-    }
-    return { ...shape, x: shape.x + dx, y: shape.y + dy };
-  });
+  return shapes.map((shape) => (ids.has(shape.id) ? translateShape(shape, dx, dy) : shape));
 }

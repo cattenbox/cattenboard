@@ -19,6 +19,7 @@ type PublicArticle = { title: string; html: string; updatedAt: string };
 type PublicBoardViewProps = { apiEndpoint?: string; shareId?: string; t: Messages };
 
 const noop = () => {};
+const NO_SELECTION: string[] = [];
 
 export function PublicBoardView({ apiEndpoint, shareId, t }: PublicBoardViewProps) {
   const endpoint = apiEndpoint?.replace(/\/$/, '');
@@ -116,7 +117,8 @@ export function PublicBoardView({ apiEndpoint, shareId, t }: PublicBoardViewProp
             style={DEFAULT_BOARD_STYLE}
             t={t}
             onShapesChange={noop}
-            onSelect={noop}
+            selectedIds={NO_SELECTION}
+            onSelectionChange={noop}
             scale={viewport.scale}
             position={viewport.position}
             onViewportChange={(next) => setViewport((current) => ({ scale: next.scale ?? current.scale, position: next.position ?? current.position }))}

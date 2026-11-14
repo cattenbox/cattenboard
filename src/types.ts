@@ -4,9 +4,13 @@ export type Tool =
   | 'pen'
   | 'rectangle'
   | 'ellipse'
+  | 'diamond'
   | 'sticky'
   | 'text'
-  | 'connector';
+  | 'connector'
+  /** A plain line: a connector without arrowheads that does not attach to shapes. */
+  | 'line'
+  | 'eraser';
 
 export type ThemeColor = 'purple' | 'cyan' | 'emerald' | 'rose' | 'amber' | 'slate';
 
@@ -16,30 +20,49 @@ export type Point = {
 };
 
 export type ConnectorRouting = 'straight' | 'curve';
-export type LineStyle = 'solid' | 'dashed';
+export type LineStyle = 'solid' | 'dashed' | 'dotted';
 export type ConnectorArrowHead = 'none' | 'end' | 'both';
 export type TextHorizontalAlign = 'left' | 'center' | 'right';
 export type TextVerticalAlign = 'top' | 'middle' | 'bottom';
 
-export type BoardShape =
+/** Fields every shape can carry, whatever its type. */
+type ShapeMeta = {
+  /** Locked shapes cannot be selected by click or marquee, moved or edited. */
+  locked?: boolean;
+  /** Shapes sharing a group id are selected and moved together. */
+  groupId?: string;
+  /**
+   * Clockwise rotation in degrees around the shape's own origin (its x/y),
+   * as Konva applies it. Not used by pen strokes and connectors.
+   */
+  rotation?: number;
+};
+
+export type BoardShape = ShapeMeta & (
   | {
       id: string;
       type: 'pen';
       points: number[];
       stroke: string;
       strokeWidth: number;
+      opacity?: number;
     }
   | {
       id: string;
-      type: 'rectangle' | 'ellipse';
+      type: 'rectangle' | 'ellipse' | 'diamond';
       x: number;
       y: number;
       width: number;
       height: number;
+      /** A colour, or 'transparent' for outline-only shapes. */
       fill: string;
       stroke: string;
       strokeWidth: number;
       opacity: number;
+      /** Outline style; solid when absent. */
+      strokeStyle?: LineStyle;
+      /** Rectangles have rounded corners unless this is set. */
+      sharpCorners?: boolean;
       text?: string;
       textColor?: string;
       fontFamily?: string;
@@ -55,6 +78,7 @@ export type BoardShape =
       width: number;
       height: number;
       fill: string;
+      opacity?: number;
       text: string;
       textColor?: string;
       fontFamily?: string;
@@ -69,6 +93,7 @@ export type BoardShape =
       y: number;
       text: string;
       fill: string;
+      opacity?: number;
       textColor?: string;
       fontSize: number;
       fontFamily?: string;
@@ -81,6 +106,7 @@ export type BoardShape =
       points: number[];
       stroke: string;
       strokeWidth: number;
+      opacity?: number;
       routing?: ConnectorRouting;
       lineStyle?: LineStyle;
       arrowHead?: ConnectorArrowHead;
@@ -110,7 +136,8 @@ export type BoardShape =
       articleId: string;
       title: string;
       excerpt: string;
-    };
+    }
+);
 
 export type BoardStyle = {
   fill: string;
@@ -125,6 +152,7 @@ export type BoardStyle = {
   connectorArrowHead: ConnectorArrowHead;
   textAlign: TextHorizontalAlign;
   verticalAlign: TextVerticalAlign;
+  sharpCorners: boolean;
 };
 
 export type Language = 'en' | 'zh';
