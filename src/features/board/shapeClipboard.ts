@@ -58,3 +58,23 @@ export function collectShapesForCopy(shapes: BoardShape[], selectedIds: string[]
         selected.has(shape.endBindingId!)),
   );
 }
+
+/**
+ * `shapes` with a copy of the selection (see `collectShapesForCopy`) placed
+ * directly beneath each original, at the same position. Used when a drag
+ * duplicates: the originals move away and the copies stay behind.
+ */
+export function insertCopiesBehind(
+  shapes: BoardShape[],
+  selectedIds: string[],
+  createId: (prefix: string) => string,
+): BoardShape[] {
+  const sources = collectShapesForCopy(shapes, selectedIds);
+  if (sources.length === 0) return shapes;
+  const copies = cloneShapes(sources, { x: 0, y: 0 }, createId);
+  const copyBySourceId = new Map(sources.map((source, index) => [source.id, copies[index]]));
+  return shapes.flatMap((shape) => {
+    const copy = copyBySourceId.get(shape.id);
+    return copy ? [copy, shape] : [shape];
+  });
+}

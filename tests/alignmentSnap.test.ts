@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { computeAlignmentSnap, type Bounds } from '../src/features/board/alignmentSnap';
+import { computeAlignmentSnap, type Bounds, translateBounds, unionBounds } from '../src/features/board/alignmentSnap';
 
 const box = (left: number, top: number, width = 100, height = 60): Bounds => ({
   left, top, right: left + width, bottom: top + height, centerX: left + width / 2, centerY: top + height / 2,
@@ -58,5 +58,19 @@ describe('computeAlignmentSnap', () => {
     // 6 screen px at 300% zoom is 2 board units.
     expect(computeAlignmentSnap(box(104, 300), [box(100, 0, 300)], 6 / 3).dx).toBe(0);
     expect(computeAlignmentSnap(box(101, 300), [box(100, 0, 300)], 6 / 3).dx).toBe(-1);
+  });
+});
+
+describe('unionBounds and translateBounds', () => {
+  const a = { left: 0, right: 10, top: 0, bottom: 10, centerX: 5, centerY: 5 };
+  const b = { left: 20, right: 60, top: -10, bottom: 30, centerX: 40, centerY: 10 };
+
+  test('union covers every item and recomputes the center', () => {
+    expect(unionBounds([a, b])).toEqual({ left: 0, right: 60, top: -10, bottom: 30, centerX: 30, centerY: 10 });
+    expect(unionBounds([])).toBeUndefined();
+  });
+
+  test('translate shifts every edge', () => {
+    expect(translateBounds(a, 5, -2)).toEqual({ left: 5, right: 15, top: -2, bottom: 8, centerX: 10, centerY: 3 });
   });
 });

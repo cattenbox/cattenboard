@@ -549,18 +549,27 @@ export function App() {
     setShapes(nextShapes);
   }, []);
 
+  // Mirrors historyIndex but advances synchronously, so several commits in
+  // one event (before React re-renders) each append after the previous one
+  // instead of all branching from the same stale index.
+  const historyIndexRef = useRef(historyIndex);
+  historyIndexRef.current = historyIndex;
+
   const commitShapes = useCallback(
     (nextShapes: BoardShape[]) => {
+      const baseIndex = historyIndexRef.current;
+      const nextIndex = Math.min(baseIndex + 1, 79);
+      historyIndexRef.current = nextIndex;
       setShapes(nextShapes);
       setHistory((current) => {
-        const next = current.slice(0, historyIndex + 1);
+        const next = current.slice(0, baseIndex + 1);
         next.push(nextShapes);
         return next.slice(-80);
       });
-      setHistoryIndex((index) => Math.min(index + 1, 79));
+      setHistoryIndex(nextIndex);
       markBoardDirty();
     },
-    [historyIndex, markBoardDirty],
+    [markBoardDirty],
   );
 
   const handleUndo = () => {
