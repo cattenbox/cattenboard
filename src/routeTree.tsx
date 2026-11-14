@@ -19,8 +19,9 @@ import { Topbar } from './components/Topbar';
 import { CanvasBoard } from '@/features/board/components/CanvasBoard';
 import { ShortcutsDialog } from '@/features/board/components/ShortcutsDialog';
 import { ZOOM_STEP, zoomAroundPoint } from '@/features/board/viewportMath';
+import type { BoardCommand } from '@/features/board/canvasShortcuts';
 import { authRoutePageClassName } from '@/features/home/components/homeStyles';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import type { Language } from './types';
 import type { Messages } from './i18n';
@@ -183,6 +184,12 @@ const boardRoute = createRoute({
     const { boardId: routeBoardId } = boardRoute.useParams();
     const [toolLocked, setToolLocked] = useState(false);
     const [shortcutsOpen, setShortcutsOpen] = useState(false);
+    // The canvas owns command execution (it measures what is drawn); the
+    // style panel reaches it through this.
+    const commandRunnerRef = useRef<((command: BoardCommand) => void) | null>(null);
+    const registerCommandRunner = useCallback((run: ((command: BoardCommand) => void) | null) => {
+      commandRunnerRef.current = run;
+    }, []);
 
     // The zoom buttons keep the middle of the screen in place.
     const zoomBy = (factor: number) =>
@@ -253,12 +260,12 @@ const boardRoute = createRoute({
         <CanvasBoard
           activeTool={ctx.activeTool}
           shapes={ctx.shapes}
-          selectedId={ctx.selectedShape?.id}
+          selectedIds={ctx.selectedIds}
           style={ctx.style}
           t={ctx.t}
           onShapesChange={ctx.onShapesChange}
           onShapesPreview={ctx.onShapesPreview}
-          onSelect={ctx.onSelect}
+          onSelectionChange={ctx.onSelectionChange}
           scale={ctx.scale}
           position={ctx.position}
           onViewportChange={ctx.onViewportChange}
@@ -270,14 +277,17 @@ const boardRoute = createRoute({
           toolLocked={toolLocked}
           onToolLockChange={setToolLocked}
           onOpenShortcuts={() => setShortcutsOpen(true)}
+          onRegisterCommandRunner={registerCommandRunner}
+          onInsertImageFile={ctx.onInsertImageFile}
         />
         <ShortcutsDialog open={shortcutsOpen} t={ctx.t} onOpenChange={setShortcutsOpen} />
         <Inspector
-          selectedShape={ctx.selectedShape}
+          selectedShapes={ctx.selectedShapes}
           style={ctx.style}
           t={ctx.t}
           shapeCount={ctx.shapes.length}
           onStyleChange={ctx.onStyleChange}
+          onCommand={(command) => commandRunnerRef.current?.(command)}
           onTextChange={ctx.onTextChange}
           onClear={ctx.clearBoard}
         />

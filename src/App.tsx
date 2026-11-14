@@ -1,5 +1,8 @@
 import { useAuth } from '@clerk/clerk-react';
 import { DEFAULT_BOARD_STYLE } from '@/features/board/defaultStyle';
+import { applyStylePatch } from '@/features/board/shapeStyle';
+import { isTextBearingShape } from '@/features/board/shapeKinds';
+import { validateFile } from '@/lib/fileValidation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Outlet, useNavigate, useRouteContext } from '@tanstack/react-router';
@@ -72,7 +75,8 @@ export function App() {
   const [shapes, setShapes] = useState<BoardShape[]>(initialShapes);
   const [history, setHistory] = useState<BoardShape[][]>([initialShapes]);
   const [historyIndex, setHistoryIndex] = useState(0);
-  const [selectedId, setSelectedId] = useState<string>();
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const setSelectedId = useCallback((id?: string) => setSelectedIds(id ? [id] : []), []);
   const [style, setStyle] = useState<BoardStyle>(DEFAULT_BOARD_STYLE);
   const [saveStatus, setSaveStatus] = useState('');
   const [boardChangeVersion, setBoardChangeVersion] = useState(0);
@@ -247,9 +251,15 @@ export function App() {
     });
   }, [t.saveConflict, t.saveConflictDescription, t.saveConflictLoadLatest, t.saveConflictOverwrite]);
 
+  const selectedShapes = useMemo(() => {
+    if (selectedIds.length === 0) return [];
+    const selected = new Set(selectedIds);
+    return shapes.filter((shape) => selected.has(shape.id));
+  }, [selectedIds, shapes]);
+  // The first shape picked: what single-shape panels (text content) act on.
   const selectedShape = useMemo(
-    () => shapes.find((shape) => shape.id === selectedId),
-    [selectedId, shapes],
+    () => selectedShapes.find((shape) => shape.id === selectedIds[0]) ?? selectedShapes[0],
+    [selectedIds, selectedShapes],
   );
   const availableAiBoardAgents = useMemo(
     () => getGenerationAgents(aiBoardAgents),
@@ -727,7 +737,9 @@ export function App() {
     event.target.value = '';
   };
 
-  const insertImageFromSource = (src: string, name: string) => {
+  // `at` is where to centre the image, in board coordinates; the middle of
+  // the view when omitted.
+  const insertImageFromSource = (src: string, name: string, at?: Point) => {
     const image = new Image();
 
     image.onload = () => {
@@ -739,7 +751,7 @@ export function App() {
       );
       const width = Math.max(80, image.naturalWidth * ratio);
       const height = Math.max(80, image.naturalHeight * ratio);
-      const center = {
+      const center = at ?? {
         x: (window.innerWidth / 2 - position.x) / scale,
         y: (window.innerHeight / 2 - position.y) / scale,
       };
@@ -764,6 +776,21 @@ export function App() {
     };
 
     image.src = src;
+  };
+
+  // An image pasted from the clipboard or dropped on the canvas: same checks
+  // and same storage (a data URL in the board) as the insert-image dialog.
+  const insertImageFile = (file: File, at: Point) => {
+    const validation = validateFile(file, ['image']);
+    if (!validation.isValid) {
+      const message = validation.errorKey ? (t as unknown as Record<string, string>)[validation.errorKey] : undefined;
+      notify(message || t.unsupportedAsset, 'warning');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => insertImageFromSource(String(reader.result), file.name || 'image', at);
+    reader.onerror = () => notify(t.unsupportedAsset, 'warning');
+    reader.readAsDataURL(file);
   };
 
   const insertArticleReference = (article: ArticleSummary) => {
@@ -950,142 +977,22 @@ export function App() {
     );
   };
 
-  const handleStyleChange = (nextStyle: BoardStyle) => {
-    setStyle(nextStyle);
-
-    if (!selectedShape) return;
-
-    if (
-      selectedShape.type === 'rectangle' ||
-      selectedShape.type === 'ellipse'
-    ) {
-      commitShapes(
-        shapes.map((shape) =>
-          shape.id === selectedShape.id
-            ? {
-                ...shape,
-                fill: nextStyle.fill,
-                stroke: nextStyle.stroke,
-                strokeWidth: nextStyle.strokeWidth,
-                opacity: nextStyle.opacity,
-                textColor: nextStyle.textColor,
-                fontFamily: nextStyle.fontFamily,
-                fontSize: nextStyle.fontSize,
-              }
-            : shape,
-        ),
-      );
-    }
-
-    if (selectedShape.type === 'pen' || selectedShape.type === 'connector') {
-      commitShapes(
-        shapes.map((shape) =>
-          shape.id === selectedShape.id
-            ? {
-                ...shape,
-                stroke: nextStyle.stroke,
-                strokeWidth: nextStyle.strokeWidth,
-                ...(shape.type === 'connector'
-                  ? {
-                      routing: nextStyle.connectorRouting,
-                      lineStyle: nextStyle.lineStyle,
-                      arrowHead: nextStyle.connectorArrowHead,
-                    }
-                  : {}),
-              }
-            : shape,
-        ),
-      );
-    }
-
-    if (selectedShape.type === 'sticky') {
-      commitShapes(
-        shapes.map((shape) =>
-          shape.id === selectedShape.id
-            ? {
-                ...shape,
-                fill: nextStyle.fill,
-                textColor: nextStyle.textColor,
-                fontFamily: nextStyle.fontFamily,
-                fontSize: nextStyle.fontSize,
-              }
-            : shape,
-        ),
-      );
-    }
-
-    if (selectedShape.type === 'text') {
-      commitShapes(
-        shapes.map((shape) =>
-          shape.id === selectedShape.id
-            ? {
-                ...shape,
-                fill: nextStyle.stroke,
-                textColor: nextStyle.textColor,
-                fontFamily: nextStyle.fontFamily,
-                fontSize: nextStyle.fontSize,
-                textAlign: nextStyle.textAlign,
-                verticalAlign: nextStyle.verticalAlign,
-              }
-            : shape,
-        ),
-      );
-    }
-
-    if (
-      selectedShape.type === 'rectangle' ||
-      selectedShape.type === 'ellipse' ||
-      selectedShape.type === 'sticky'
-    ) {
-      commitShapes(
-        shapes.map((shape) =>
-          shape.id === selectedShape.id &&
-          (shape.type === 'rectangle' ||
-            shape.type === 'ellipse' ||
-            shape.type === 'sticky')
-            ? {
-                ...shape,
-                textAlign: nextStyle.textAlign,
-                verticalAlign: nextStyle.verticalAlign,
-              }
-            : shape,
-        ),
-      );
-    }
-
-    if (selectedShape.type === 'image') {
-      commitShapes(
-        shapes.map((shape) =>
-          shape.id === selectedShape.id
-            ? {
-                ...shape,
-                opacity: nextStyle.opacity,
-              }
-            : shape,
-        ),
-      );
-    }
+  // A change in the style panel becomes the default for new shapes and is
+  // applied to everything selected. Only the changed settings are touched, so
+  // the rest of each shape's style stays as it was.
+  const handleStyleChange = (patch: Partial<BoardStyle>) => {
+    setStyle((current) => ({ ...current, ...patch }));
+    if (selectedShapes.length === 0) return;
+    const next = applyStylePatch(shapes, new Set(selectedShapes.map((shape) => shape.id)), patch);
+    if (next.some((shape, index) => shape !== shapes[index])) commitShapes(next);
   };
 
   const handleTextChange = (text: string) => {
-    if (
-      !selectedShape ||
-      (selectedShape.type !== 'sticky' &&
-        selectedShape.type !== 'text' &&
-        selectedShape.type !== 'rectangle' &&
-        selectedShape.type !== 'ellipse')
-    )
-      return;
+    if (!selectedShape || selectedShapes.length !== 1 || !isTextBearingShape(selectedShape)) return;
 
     commitShapes(
       shapes.map((shape) =>
-        shape.id === selectedShape.id &&
-        (shape.type === 'sticky' ||
-          shape.type === 'text' ||
-          shape.type === 'rectangle' ||
-          shape.type === 'ellipse')
-          ? updateShapeTextAndAutoHeight(shape, text)
-          : shape,
+        shape.id === selectedShape.id && isTextBearingShape(shape) ? updateShapeTextAndAutoHeight(shape, text) : shape,
       ),
     );
   };
@@ -1106,7 +1013,9 @@ export function App() {
       position,
       saveStatus,
       scale,
+      selectedIds,
       selectedShape,
+      selectedShapes,
       shapes,
       snapshot,
       style,
@@ -1120,6 +1029,7 @@ export function App() {
       onArticleOpen: (articleId: string) =>
         void navigate({ to: '/articles/$articleId', params: { articleId } }),
       onImageInsert: () => setImageInsertOpen(true),
+      onInsertImageFile: insertImageFile,
       onImport: () => importInputRef.current?.click(),
       onAIGenerateBoard: () => setAiBoardOpen(true),
       onOpenAssets: () => void navigate({ to: '/assets' }),
@@ -1130,6 +1040,7 @@ export function App() {
       onNewBoard: createNewBoard,
       onRedo: handleRedo,
       onSelect: setSelectedId,
+      onSelectionChange: setSelectedIds,
       onShapesChange: commitShapes,
       onShapesPreview: previewShapes,
       onStyleChange: handleStyleChange,
@@ -1153,7 +1064,7 @@ export function App() {
       handleLanguageChange, handleRedo, handleStyleChange, handleTextChange,
       handleUndo, handleUsageLimitExceeded, history.length, historyIndex,
       language, navigate, notify, position, previewShapes, projectId, resetView,
-      saveBoard, saveStatus, scale, selectedShape, shapes, snapshot, style, t,
+      saveBoard, saveStatus, scale, selectedIds, selectedShape, selectedShapes, setSelectedId, shapes, snapshot, style, t,
       updateViewport, workspaceId,
     ],
   );

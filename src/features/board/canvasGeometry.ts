@@ -49,12 +49,54 @@ export function getRenderedBounds(shape: BoundedShape) {
   };
 }
 
+/** A point in the shape's own frame (origin at its x/y, before rotation) on the board. */
+export function shapeLocalToBoard(shape: PositionedShape, local: Point): Point {
+  const degrees = shape.rotation ?? 0;
+  if (degrees === 0) return { x: shape.x + local.x, y: shape.y + local.y };
+  const angle = (degrees * Math.PI) / 180;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  return { x: shape.x + local.x * cos - local.y * sin, y: shape.y + local.x * sin + local.y * cos };
+}
+
+/** The inverse of `shapeLocalToBoard`. */
+export function boardToShapeLocal(shape: PositionedShape, point: Point): Point {
+  const dx = point.x - shape.x;
+  const dy = point.y - shape.y;
+  const degrees = shape.rotation ?? 0;
+  if (degrees === 0) return { x: dx, y: dy };
+  const angle = (degrees * Math.PI) / 180;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  return { x: dx * cos + dy * sin, y: -dx * sin + dy * cos };
+}
+
+/** The shape's box in its own frame, with left <= right and top <= bottom. */
+function getLocalBounds(shape: BoundedShape) {
+  const { width, height } = getRenderedBounds(shape);
+  return {
+    left: Math.min(0, width),
+    right: Math.max(0, width),
+    top: Math.min(0, height),
+    bottom: Math.max(0, height),
+    centerX: width / 2,
+    centerY: height / 2,
+  };
+}
+
+/** The axis-aligned box on the board that contains the shape, rotation included. */
 export function getShapeBounds(shape: BoundedShape) {
-  const bounds = getRenderedBounds(shape);
-  const left = Math.min(shape.x, shape.x + bounds.width);
-  const right = Math.max(shape.x, shape.x + bounds.width);
-  const top = Math.min(shape.y, shape.y + bounds.height);
-  const bottom = Math.max(shape.y, shape.y + bounds.height);
+  const local = getLocalBounds(shape);
+  const corners = [
+    shapeLocalToBoard(shape, { x: local.left, y: local.top }),
+    shapeLocalToBoard(shape, { x: local.right, y: local.top }),
+    shapeLocalToBoard(shape, { x: local.right, y: local.bottom }),
+    shapeLocalToBoard(shape, { x: local.left, y: local.bottom }),
+  ];
+  const left = Math.min(...corners.map((corner) => corner.x));
+  const right = Math.max(...corners.map((corner) => corner.x));
+  const top = Math.min(...corners.map((corner) => corner.y));
+  const bottom = Math.max(...corners.map((corner) => corner.y));
 
   return {
     left,
@@ -67,18 +109,18 @@ export function getShapeBounds(shape: BoundedShape) {
 }
 
 export function getShapeCenter(shape: BoundedShape): Point {
-  const bounds = getShapeBounds(shape);
-
-  return {
-    x: bounds.centerX,
-    y: bounds.centerY,
-  };
+  const local = getLocalBounds(shape);
+  return shapeLocalToBoard(shape, { x: local.centerX, y: local.centerY });
 }
 
+// Sides are named in the shape's own frame: a rotated shape's "top" is the
+// edge that was on top before it was rotated, so attached connectors turn
+// with the shape.
 export function getCardinalSide(shape: BoundedShape, point: Point): 'top' | 'bottom' | 'left' | 'right' {
-  const bounds = getShapeBounds(shape);
-  const dx = point.x - bounds.centerX;
-  const dy = point.y - bounds.centerY;
+  const local = getLocalBounds(shape);
+  const localPoint = boardToShapeLocal(shape, point);
+  const dx = localPoint.x - local.centerX;
+  const dy = localPoint.y - local.centerY;
 
   if (Math.abs(dx) >= Math.abs(dy)) {
     return dx >= 0 ? 'right' : 'left';
@@ -88,16 +130,16 @@ export function getCardinalSide(shape: BoundedShape, point: Point): 'top' | 'bot
 }
 
 export function getCardinalPointForSide(shape: BoundedShape, side: 'top' | 'bottom' | 'left' | 'right'): Point {
-  const bounds = getShapeBounds(shape);
+  const local = getLocalBounds(shape);
   switch (side) {
     case 'top':
-      return { x: bounds.centerX, y: bounds.top };
+      return shapeLocalToBoard(shape, { x: local.centerX, y: local.top });
     case 'bottom':
-      return { x: bounds.centerX, y: bounds.bottom };
+      return shapeLocalToBoard(shape, { x: local.centerX, y: local.bottom });
     case 'left':
-      return { x: bounds.left, y: bounds.centerY };
+      return shapeLocalToBoard(shape, { x: local.left, y: local.centerY });
     case 'right':
-      return { x: bounds.right, y: bounds.centerY };
+      return shapeLocalToBoard(shape, { x: local.right, y: local.centerY });
   }
 }
 

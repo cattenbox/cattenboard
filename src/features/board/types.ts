@@ -1,16 +1,19 @@
 import type { Messages } from '@/i18n';
 import type { BoardShape, BoardStyle, Point, Tool } from '@/types';
+import type { BoardCommand } from './canvasShortcuts';
+import type { TextBearingShape } from './shapeKinds';
 
 export type CanvasBoardProps = {
   activeTool: Tool;
   shapes: BoardShape[];
-  selectedId?: string;
+  /** Ids of the selected shapes, in the order they were picked. */
+  selectedIds: string[];
   style: BoardStyle;
   t: Messages;
   onShapesChange: (shapes: BoardShape[]) => void;
   /** Live gesture updates (drag/draw/typing) that should not create undo history. Falls back to onShapesChange when omitted. */
   onShapesPreview?: (shapes: BoardShape[]) => void;
-  onSelect: (id?: string) => void;
+  onSelectionChange: (ids: string[]) => void;
   scale: number;
   position: Point;
   onViewportChange: (viewport: { scale?: number; position?: Point }) => void;
@@ -31,6 +34,16 @@ export type CanvasBoardProps = {
   onToolLockChange?: (locked: boolean) => void;
   /** "?" was pressed: show the keyboard shortcut reference. */
   onOpenShortcuts?: () => void;
+  /**
+   * Hands the parent a function that runs a board command (arrange, group,
+   * lock, clipboard...) on the current selection, and `null` again on unmount.
+   */
+  onRegisterCommandRunner?: (run: ((command: BoardCommand) => void) | null) => void;
+  /**
+   * An image file was pasted or dropped on the canvas. `point` is where it
+   * should be centred, in board coordinates.
+   */
+  onInsertImageFile?: (file: File, point: Point) => void;
 };
 
 
@@ -45,7 +58,7 @@ export type MarkdownBlock = {
   code?: boolean;
 };
 
-export type EditableShape = Extract<BoardShape, { type: 'sticky' | 'text' | 'rectangle' | 'ellipse' }>;
+export type EditableShape = TextBearingShape;
 
 export type TextEditorState = {
   shapeId: string;

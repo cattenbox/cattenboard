@@ -6,7 +6,7 @@ import { MousePointer2 } from 'lucide-react';
 import { Textarea } from '@/components/ui/textarea';
 import { showToast } from '@/lib/notifications';
 import type { BoardShape, Point, Tool } from '@/types';
-import { GRID_SIZE, MAX_SCALE, createId, getFitViewport, getConnectorEndpointsForShapes, getPointer, getRenderedBounds, getShapeBounds, hasPosition, hasBounds, movePositionedShapeInShapes, translateConnectorPoints, getCardinalSide, getCardinalPointForSide, getConnectorPointsForShapes } from '../canvasGeometry';
+import { GRID_SIZE, MAX_SCALE, createId, getFitViewport, getConnectorEndpointsForShapes, getPointer, getRenderedBounds, getShapeBounds, hasPosition, hasBounds, movePositionedShapeInShapes, translateConnectorPoints, getCardinalSide, getCardinalPointForSide, getConnectorPointsForShapes, getShapeCenter } from '../canvasGeometry';
 import type { ConnectorShape } from '../canvasGeometry';
 import type { CanvasBoardProps, EditableShape, SnapPreview, TextEditorState } from '../types';
 import { updateShapeTextAndAutoHeight, estimateMarkdownTextHeight } from '../textSizing';
@@ -14,17 +14,33 @@ import { ShapeNode } from './ShapeNode';
 import type { ShapeNodeCallbacks } from './ShapeNode';
 import { computeAlignmentSnap, translateBounds, unionBounds } from '../alignmentSnap';
 import type { AlignmentGuide, Bounds } from '../alignmentSnap';
-import { TOOL_LOCK_SHORTCUT, commandForKey, toolForKey } from '../canvasShortcuts';
-import type { CanvasCommand } from '../canvasShortcuts';
+import { TOOL_LOCK_SHORTCUT, commandForKey, isViewCommand, toolForKey } from '../canvasShortcuts';
+import type { BoardCommand, ViewCommand } from '../canvasShortcuts';
+import { alignShapes, distributeShapes } from '../alignDistribute';
+import type { AlignMode, ArrangeUnit } from '../alignDistribute';
+import { expandIdsToGroups, groupShapes, hasGroupedShape, ungroupShapes } from '../groups';
+import { reorderShapes } from '../zOrder';
+import { isBoxShape, isBoxTool, isTextBearingShape } from '../shapeKinds';
+import { simplifyPoints } from '../simplifyPoints';
+import { CanvasContextMenu } from './CanvasContextMenu';
 import { boxFromDrag, isClickSizedDrag, snapPointToAngle } from '../drawGesture';
 import { ZOOM_STEP, zoomAroundPoint } from '../viewportMath';
 import type { Viewport } from '../viewportMath';
 import { cloneShapes, collectShapesForCopy, insertCopiesBehind } from '../shapeClipboard';
-import { idsInMarquee, mergeSelection, rectFromPoints, toggleId, translateShapes } from '../selectionGeometry';
+import { idsInMarquee, mergeSelection, rectFromPoints, translateShapes } from '../selectionGeometry';
 import type { Rect as MarqueeRect } from '../selectionGeometry';
 
 // Konva lets the middle button drag shapes by default; here it pans the canvas.
 Konva.dragButtons = [0];
+
+const ALIGN_MODES: Partial<Record<BoardCommand, AlignMode>> = {
+  alignLeft: 'left',
+  alignCenterX: 'centerX',
+  alignRight: 'right',
+  alignTop: 'top',
+  alignCenterY: 'centerY',
+  alignBottom: 'bottom',
+};
 
 /** Fixed accent for canvas selection handles — intentionally distinct from user
  *  content and the theme accent so handles never blend into drawn shapes. */
@@ -34,6 +50,33 @@ const ALIGNMENT_GUIDE_COLOR = '#f43f5e';
 /** Screen pixels within which a dragged shape snaps to another shape's edge or center. */
 const ALIGNMENT_SNAP_DISTANCE = 6;
 const PASTE_OFFSET = 24;
+/** Written to the system clipboard on copy, so a later paste can tell "our shapes" from text copied elsewhere. */
+const CLIPBOARD_MARKER = 'cattenbox:shapes';
+/** Freehand points closer than this (screen px) to the line through their neighbours are dropped on release. */
+const PEN_SIMPLIFY_TOLERANCE = 0.6;
+/** The eraser samples the pointer path at least this often (screen px), so fast strokes do not skip shapes. */
+const ERASER_SAMPLE_DISTANCE = 6;
+const NO_IDS: ReadonlySet<string> = new Set();
+/** Angles the rotate handle is drawn to: the right angles normally, every 15° with Shift. */
+const ROTATION_SNAPS = [0, 90, 180, 270];
+const ROTATION_SNAPS_SHIFT = Array.from({ length: 24 }, (_, index) => index * 15);
+
+/** Degrees in [0, 360) to one decimal; whole turns and near-zero become 0. */
+function normalizeRotation(degrees: number): number {
+  const rounded = Math.round((((degrees % 360) + 360) % 360) * 10) / 10;
+  return rounded === 360 ? 0 : rounded;
+}
+
+/** `shape` with its rotation set, dropping the field when it is zero. */
+function withRotation<T extends BoardShape>(shape: T, degrees: number): T {
+  const rotation = normalizeRotation(degrees);
+  if (rotation === 0) {
+    const { rotation: _rotation, ...rest } = shape;
+    return rest as T;
+  }
+  return { ...shape, rotation };
+}
+const NON_TEXT_INPUT_TYPES: ReadonlySet<string> = new Set(['range', 'color', 'checkbox', 'radio', 'button', 'submit', 'reset', 'file']);
 /** Screen pixels the pointer must travel before a press on the canvas becomes a marquee. */
 const MARQUEE_MIN_DRAG = 4;
 /** Two plain clicks on empty canvas this close in time (ms) and space (screen px) add a text. */
@@ -88,12 +131,12 @@ export function getWheelZoomFactor(deltaY: number) {
 export function CanvasBoard({
   activeTool: activeToolProp,
   shapes,
-  selectedId,
+  selectedIds,
   style,
   t,
   onShapesChange,
   onShapesPreview,
-  onSelect,
+  onSelectionChange,
   scale,
   position,
   onViewportChange,
@@ -106,6 +149,8 @@ export function CanvasBoard({
   toolLocked = false,
   onToolLockChange,
   onOpenShortcuts,
+  onRegisterCommandRunner,
+  onInsertImageFile,
 }: CanvasBoardProps) {
   const activeTool: Tool = readOnly ? 'hand' : activeToolProp;
   const stageRef = useRef<Konva.Stage>(null);
@@ -116,11 +161,14 @@ export function CanvasBoard({
   const [loadedImages, setLoadedImages] = useState<Record<string, HTMLImageElement>>({});
   const [textEditor, setTextEditor] = useState<TextEditorState | null>(null);
   const [spacePressed, setSpacePressed] = useState(false);
-  const [multiSelectedIds, setMultiSelectedIds] = useState<string[]>([]);
+  const [shiftHeld, setShiftHeld] = useState(false);
   const [snapPreview, setSnapPreview] = useState<SnapPreview | null>(null);
   const [alignmentGuides, setAlignmentGuides] = useState<AlignmentGuide[]>([]);
   const [marquee, setMarquee] = useState<MarqueeRect | null>(null);
   const [hoveredId, setHoveredId] = useState<string | undefined>(undefined);
+  // Shapes the eraser has passed over in the current stroke; removed on release.
+  const [erasingIds, setErasingIds] = useState<ReadonlySet<string>>(NO_IDS);
+  const eraseRef = useRef<{ ids: Set<string>; last: Point | null } | null>(null);
   // A press on empty canvas: becomes a marquee once the pointer moves far enough.
   // Shape bounds are measured once when the drag starts; `appliedKey` is the
   // selection last pushed, so it is only updated when the hit set changes.
@@ -172,6 +220,9 @@ export function CanvasBoard({
   // on React render timing.
   const draftIdRef = useRef<string | null>(null);
   const draftStartRef = useRef<Point | null>(null);
+  const selectPlaceholderRef = useRef(false);
+  // The line tool draws connectors that do not attach to shapes.
+  const draftFreeRef = useRef(false);
   const penDraftPointsRef = useRef<number[] | null>(null);
   const shapesRef = useRef(shapes);
   shapesRef.current = shapes;
@@ -181,41 +232,39 @@ export function CanvasBoard({
   const pendingViewportRef = useRef<{ scale: number; position: Point } | null>(null);
   const viewportRafRef = useRef<number | null>(null);
 
-  const propsRef = useRef({ onShapesChange, onShapesPreview, onSelect, onToolChange, onArticleOpen, onViewportChange, onUndo, onRedo, toolLocked, onToolLockChange, onOpenShortcuts });
-  propsRef.current = { onShapesChange, onShapesPreview, onSelect, onToolChange, onArticleOpen, onViewportChange, onUndo, onRedo, toolLocked, onToolLockChange, onOpenShortcuts };
+  const propsRef = useRef({ onShapesChange, onShapesPreview, onSelectionChange, onToolChange, onArticleOpen, onViewportChange, onUndo, onRedo, toolLocked, onToolLockChange, onOpenShortcuts, onInsertImageFile });
+  propsRef.current = { onShapesChange, onShapesPreview, onSelectionChange, onToolChange, onArticleOpen, onViewportChange, onUndo, onRedo, toolLocked, onToolLockChange, onOpenShortcuts, onInsertImageFile };
   const activeToolRef = useRef(activeTool);
   activeToolRef.current = activeTool;
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
 
-  // Multi-select: effective IDs are either the explicit multi-selection (Cmd+A)
-  // or the single parent-managed selection.
-  const effectiveSelectedIds = useMemo(
-    () => multiSelectedIds.length > 0 ? multiSelectedIds : (selectedId ? [selectedId] : []),
-    [multiSelectedIds, selectedId],
-  );
+  // The selection lives with the parent so panels outside the canvas can act on it.
+  const effectiveSelectedIds = selectedIds;
   const effectiveSelectedIdsRef = useRef(effectiveSelectedIds);
   effectiveSelectedIdsRef.current = effectiveSelectedIds;
+  // Single-shape affordances (connector handles) only show for a lone selection.
+  const selectedId = selectedIds.length === 1 ? selectedIds[0] : undefined;
+  const lockedIds = useMemo(() => new Set(shapes.filter((shape) => shape.locked).map((shape) => shape.id)), [shapes]);
+  const lockedIdsRef = useRef(lockedIds);
+  lockedIdsRef.current = lockedIds;
 
   // Back to the select tool after placing something, unless the tool is locked.
   const finishTool = () => {
     if (!toolLocked) onToolChange?.('select');
   };
 
-  // Clear multi-select on any single-click selection.
-  const selectSingle = useCallback((id?: string) => {
-    setMultiSelectedIds([]);
-    onSelect(id);
-  }, [onSelect]);
-
-  const setSelection = useCallback((ids: string[]) => {
-    setMultiSelectedIds(ids.length > 1 ? ids : []);
-    onSelect(ids[0]);
-  }, [onSelect]);
-
   // During a gesture the props.shapes can lag one frame behind the last
   // preview, so event handlers always read through here.
   const latestShapes = useCallback(() => previewShapesRef.current ?? shapesRef.current, []);
+
+  // Every selection made on the canvas goes through here: picking one member
+  // of a group picks the whole group.
+  const setSelection = useCallback((ids: string[]) => {
+    onSelectionChange(expandIdsToGroups(latestShapes(), ids));
+  }, [latestShapes, onSelectionChange]);
+  const selectSingle = useCallback((id?: string) => setSelection(id ? [id] : []), [setSelection]);
+  const onSelect = selectSingle;
 
   const cancelScheduledPreview = useCallback(() => {
     if (previewRafRef.current !== null) {
@@ -286,7 +335,7 @@ export function CanvasBoard({
     pendingViewportRef.current = null;
   }, []);
 
-  const runViewCommand = (command: CanvasCommand) => {
+  const runViewCommand = (command: ViewCommand) => {
     const current: Viewport = pendingViewportRef.current ?? { scale, position };
     const center = { x: stageSize.width / 2, y: stageSize.height / 2 };
     let next: Viewport | null = null;
@@ -327,7 +376,10 @@ export function CanvasBoard({
 
     const selectionEnd = getTextEditorSelectionEnd(textEditor.value);
     element.focus();
-    element.setSelectionRange(selectionEnd, selectionEnd);
+    // A text that was just created holds placeholder words: select them so
+    // typing replaces them. Existing text gets the caret at its end.
+    element.setSelectionRange(selectPlaceholderRef.current ? 0 : selectionEnd, selectionEnd);
+    selectPlaceholderRef.current = false;
   }, [textEditor?.shapeId]);
 
   useEffect(() => {
@@ -372,13 +424,20 @@ export function CanvasBoard({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (readOnly) return;
+      if (event.key === 'Shift') setShiftHeld(true);
+      // Already handled elsewhere, e.g. Escape closing a menu or dialog.
+      if (readOnly || event.defaultPrevented) return;
       const target = event.target;
+      // Sliders, colour pickers and the like keep focus after use but take no
+      // typing, so canvas shortcuts stay live there (except the keys such a
+      // control uses itself).
+      const onControl = target instanceof HTMLInputElement && NON_TEXT_INPUT_TYPES.has(target.type);
       const isEditingText =
-        target instanceof HTMLInputElement ||
+        (target instanceof HTMLInputElement && !onControl) ||
         target instanceof HTMLTextAreaElement ||
         target instanceof HTMLSelectElement ||
         (target instanceof HTMLElement && target.isContentEditable);
+      if (onControl && (event.key.startsWith('Arrow') || event.key === 'Tab' || event.key === 'Enter' || event.code === 'Space' || event.key === 'Home' || event.key === 'End')) return;
 
       if (!isEditingText && event.code === 'Space') {
         event.preventDefault();
@@ -387,60 +446,30 @@ export function CanvasBoard({
       }
 
       if (isEditingText) return;
-      // A modal owns the keyboard while it is open.
-      if (document.querySelector('[role="dialog"]')) return;
+      // A modal or an open menu owns the keyboard.
+      if (document.querySelector('[role="dialog"], [role="menu"]')) return;
 
       const command = commandForKey(event);
       if (command === 'undo' || command === 'redo') {
         event.preventDefault();
-        setMultiSelectedIds([]);
         (command === 'undo' ? propsRef.current.onUndo : propsRef.current.onRedo)?.();
         return;
       }
 
-      if (command === 'zoomIn' || command === 'zoomOut' || command === 'zoomReset' || command === 'zoomToFit' || command === 'zoomToSelection') {
+      if (command && isViewCommand(command)) {
         event.preventDefault();
         runViewCommandRef.current(command);
         return;
       }
 
-      const selectPasted = (pasted: BoardShape[]) => {
-        const selectable = pasted.filter((shape) => shape.type !== 'connector').map((shape) => shape.id);
-        setSelection(selectable.length > 0 ? selectable : pasted.slice(0, 1).map((shape) => shape.id));
-      };
+      // Copy, cut and paste are handled on the clipboard events these keys
+      // trigger, where the system clipboard can be read and written.
+      if (command === 'copy' || command === 'cut' || command === 'paste') return;
 
-      if (command === 'copy' || command === 'cut') {
-        if (effectiveSelectedIds.length === 0) return;
+      if (command) {
+        // Always claimed: the browser defaults (bookmark, select page text, ...) are never wanted here.
         event.preventDefault();
-        shapeClipboard.shapes = collectShapesForCopy(shapes, effectiveSelectedIds);
-        // A cut pastes back in place; a copy lands offset from the original.
-        shapeClipboard.pasteCount = command === 'cut' ? -1 : 0;
-        if (command === 'cut') {
-          const removed = new Set(effectiveSelectedIds);
-          onShapesChange(shapes.filter((shape) => !removed.has(shape.id)));
-          selectSingle(undefined);
-        }
-        return;
-      }
-
-      if (command === 'paste') {
-        if (shapeClipboard.shapes.length === 0) return;
-        event.preventDefault();
-        shapeClipboard.pasteCount += 1;
-        const distance = PASTE_OFFSET * shapeClipboard.pasteCount;
-        const pasted = cloneShapes(shapeClipboard.shapes, { x: distance, y: distance }, createId);
-        onShapesChange([...shapes, ...pasted]);
-        selectPasted(pasted);
-        return;
-      }
-
-      if (command === 'duplicate') {
-        // Always claimed: the browser default (bookmark this page) is never wanted here.
-        event.preventDefault();
-        if (effectiveSelectedIds.length === 0) return;
-        const duplicated = cloneShapes(collectShapesForCopy(shapes, effectiveSelectedIds), { x: PASTE_OFFSET, y: PASTE_OFFSET }, createId);
-        onShapesChange([...shapes, ...duplicated]);
-        selectPasted(duplicated);
+        runBoardCommandRef.current(command);
         return;
       }
 
@@ -468,21 +497,13 @@ export function CanvasBoard({
         }
       }
 
-      // Cmd/Ctrl+A: select all shapes
-      if ((event.metaKey || event.ctrlKey) && event.key === 'a') {
-        event.preventDefault();
-        const allIds = shapes.filter((s) => s.type !== 'connector').map((s) => s.id);
-        if (allIds.length === 0) return;
-        setSelection(allIds);
-        return;
-      }
-
       // Tab / Shift+Tab: cycle selection through shapes
       if (event.key === 'Tab' && shapes.length > 0) {
         event.preventDefault();
-        const selectableShapes = shapes.filter((s) => s.type !== 'connector');
+        const selectableShapes = shapes.filter((s) => s.type !== 'connector' && !s.locked);
         if (selectableShapes.length === 0) return;
-        const currentIndex = selectedId ? selectableShapes.findIndex((s) => s.id === selectedId) : -1;
+        const currentId = effectiveSelectedIds[0];
+        const currentIndex = currentId ? selectableShapes.findIndex((s) => s.id === currentId) : -1;
         const nextIndex = event.shiftKey
           ? (currentIndex <= 0 ? selectableShapes.length - 1 : currentIndex - 1)
           : (currentIndex + 1) % selectableShapes.length;
@@ -490,42 +511,45 @@ export function CanvasBoard({
         return;
       }
 
-      const ids = effectiveSelectedIds;
-      const idSet = new Set(ids);
-
       // Arrow keys: nudge all selected shapes (1px, or 10px with Shift)
-      if (ids.length > 0 && (event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      if (event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        const movable = new Set(effectiveSelectedIds.filter((id) => !lockedIds.has(id)));
+        if (movable.size === 0) return;
         event.preventDefault();
         const step = event.shiftKey ? 10 : 1;
         const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0;
         const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
-        onShapesChange(translateShapes(shapes, idSet, dx, dy));
+        onShapesChange(translateShapes(shapes, movable, dx, dy));
         return;
       }
 
-      // Delete / Backspace: remove all selected shapes with undo hint
-      if (ids.length > 0 && (event.key === 'Delete' || event.key === 'Backspace')) {
-        event.preventDefault();
-        onShapesChange(shapes.filter((shape) => !idSet.has(shape.id)));
-        selectSingle(undefined);
-        showToast(t.shapeDeleted, 'info');
+      if (event.key === 'Delete' || event.key === 'Backspace') {
+        if (runBoardCommandRef.current('delete')) event.preventDefault();
         return;
       }
     };
 
     const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.key === 'Shift') setShiftHeld(false);
       if (event.code === 'Space') {
         setSpacePressed(false);
       }
     };
+    // Key-up events are lost when the window loses focus mid-press.
+    const handleBlur = () => {
+      setShiftHeld(false);
+      setSpacePressed(false);
+    };
 
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleBlur);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleBlur);
     };
-  }, [effectiveSelectedIds, onShapesChange, readOnly, selectSingle, selectedId, setSelection, shapes, t.shapeDeleted]);
+  }, [effectiveSelectedIds, lockedIds, onShapesChange, readOnly, selectSingle, shapes]);
 
   const findConnector = (connectorId: string) =>
     latestShapes().find((shape): shape is ConnectorShape => shape.id === connectorId && shape.type === 'connector');
@@ -564,9 +588,10 @@ export function CanvasBoard({
       return;
     }
 
-    if (tool === 'connector') {
+    if (tool === 'connector' || tool === 'line') {
       const id = createId('connector');
-      const snapTarget = findSnapTarget(point);
+      const free = tool === 'line';
+      const snapTarget = free ? undefined : findSnapTarget(point);
       const startBindingId = snapTarget?.id;
       const startBindingPoint = snapTarget && hasBounds(snapTarget) ? getCardinalSide(snapTarget, point) : undefined;
       const shape: BoardShape = {
@@ -577,13 +602,14 @@ export function CanvasBoard({
         strokeWidth: style.strokeWidth,
         routing: style.connectorRouting,
         lineStyle: style.lineStyle,
-        arrowHead: style.connectorArrowHead,
+        arrowHead: free ? 'none' : style.connectorArrowHead,
         startBindingId,
         startBindingPoint,
       };
       if (mode === 'draw') {
         draftIdRef.current = id;
         draftStartRef.current = point;
+        draftFreeRef.current = free;
         previewShapes([...current, shape]);
       } else {
         commitShapes([...current, shape]);
@@ -592,11 +618,11 @@ export function CanvasBoard({
       return;
     }
 
-    if (tool === 'rectangle' || tool === 'ellipse') {
+    if (isBoxTool(tool)) {
       const id = createId(tool);
       const width = mode === 'drop' ? DEFAULT_SHAPE_SIZE.width : 1;
       const height = mode === 'drop' ? DEFAULT_SHAPE_SIZE.height : 1;
-      const shape: BoardShape = { id, type: tool, x: point.x - (mode === 'drop' ? width / 2 : 0), y: point.y - (mode === 'drop' ? height / 2 : 0), width, height, textColor: style.textColor, fontFamily: style.fontFamily, fontSize: style.fontSize, textAlign: style.textAlign, verticalAlign: style.verticalAlign, ...common };
+      const shape: BoardShape = { id, type: tool, x: point.x - (mode === 'drop' ? width / 2 : 0), y: point.y - (mode === 'drop' ? height / 2 : 0), width, height, textColor: style.textColor, fontFamily: style.fontFamily, fontSize: style.fontSize, textAlign: style.textAlign, verticalAlign: style.verticalAlign, ...common, ...(style.lineStyle !== 'solid' ? { strokeStyle: style.lineStyle } : {}), ...(tool === 'rectangle' && style.sharpCorners ? { sharpCorners: true } : {}), ...(tool === 'diamond' ? { textAlign: 'center' as const, verticalAlign: 'middle' as const } : {}) };
       if (mode === 'draw') {
         draftIdRef.current = id;
         draftStartRef.current = point;
@@ -622,6 +648,7 @@ export function CanvasBoard({
       const newTextShape = { id, type: 'text' as const, x: point.x, y: point.y, text: t.newText, fill: style.stroke, textColor: style.textColor, fontFamily: style.fontFamily, fontSize: style.fontSize, textAlign: style.textAlign, verticalAlign: style.verticalAlign };
       commitShapes([...current, newTextShape]);
       onSelect(id);
+      selectPlaceholderRef.current = true;
       setTimeout(() => openTextEditor(newTextShape), 0);
       finishTool();
       return;
@@ -706,15 +733,9 @@ export function CanvasBoard({
     if (button !== 0) return;
 
     const additive = Boolean(native?.shiftKey || native?.metaKey || native?.ctrlKey);
-    const clickedCanvas = event.target === stage;
-
-    // A press outside the multi-selection drops it, except for Shift/Cmd
-    // presses (which extend it) and presses on the selection's own frame.
-    if (multiSelectedIds.length > 0 && !additive) {
-      const pressedId = findShapeIdForNode(event.target);
-      const onOverlay = isOverlayNode(event.target);
-      if (!onOverlay && !(pressedId && multiSelectedIds.includes(pressedId))) setMultiSelectedIds([]);
-    }
+    // A locked shape is part of the background as far as pressing goes.
+    const pressedId = findShapeIdForNode(event.target);
+    const clickedCanvas = event.target === stage || (pressedId !== undefined && lockedIds.has(pressedId));
 
     if (activeTool === 'select' && !spacePressed && clickedCanvas) {
       // A plain press on empty canvas deselects right away; Shift/Cmd keeps
@@ -746,10 +767,37 @@ export function CanvasBoard({
       return;
     }
 
+    if (activeTool === 'eraser') {
+      eraseRef.current = { ids: new Set(), last: null };
+      eraseAlongPointer(stage);
+      return;
+    }
+
     // Drawing tools start anywhere, including on top of existing shapes.
     if (activeTool !== 'select' && !isOverlayNode(event.target)) {
       addShape(getPointer(stage));
     }
+  };
+
+  // Marks every unlocked shape under the pointer's path since the last sample.
+  const eraseAlongPointer = (stage: Konva.Stage) => {
+    const erase = eraseRef.current;
+    const position = stage.getPointerPosition();
+    if (!erase || !position) return;
+
+    const from = erase.last ?? position;
+    const steps = Math.max(1, Math.ceil(Math.hypot(position.x - from.x, position.y - from.y) / ERASER_SAMPLE_DISTANCE));
+    let changed = false;
+    for (let step = 1; step <= steps; step += 1) {
+      const sample = { x: from.x + ((position.x - from.x) * step) / steps, y: from.y + ((position.y - from.y) * step) / steps };
+      const id = findShapeIdForNode(stage.getIntersection(sample));
+      if (id && !lockedIds.has(id) && !erase.ids.has(id)) {
+        erase.ids.add(id);
+        changed = true;
+      }
+    }
+    erase.last = position;
+    if (changed) setErasingIds(new Set(erase.ids));
   };
 
   const handlePointerMove = (event: Konva.KonvaEventObject<PointerEvent>) => {
@@ -764,7 +812,7 @@ export function CanvasBoard({
         if (isClickSizedDrag(pendingMarquee.start, point, scale, MARQUEE_MIN_DRAG) || !layer) return;
         pendingMarquee.active = true;
         pendingMarquee.rects = latestShapes().flatMap((shape) => {
-          const node = shapeRefs.current[shape.id];
+          const node = shape.locked ? null : shapeRefs.current[shape.id];
           return node ? [{ id: shape.id, rect: node.getClientRect({ relativeTo: layer }) }] : [];
         });
       }
@@ -775,6 +823,11 @@ export function CanvasBoard({
           applyMarqueeRef.current();
         });
       }
+      return;
+    }
+
+    if (eraseRef.current) {
+      if (stageRef.current) eraseAlongPointer(stageRef.current);
       return;
     }
 
@@ -800,7 +853,7 @@ export function CanvasBoard({
     }
 
     if (draft.type === 'connector') {
-      const snapTarget = findSnapTarget(point, draft.startBindingId);
+      const snapTarget = draftFreeRef.current ? undefined : findSnapTarget(point, draft.startBindingId);
       const bounded = snapTarget && hasBounds(snapTarget) ? snapTarget : undefined;
       const side = bounded ? getCardinalSide(bounded, point) : undefined;
       // Shift keeps a free end on 15° steps.
@@ -819,7 +872,7 @@ export function CanvasBoard({
       return;
     }
 
-    if (draft.type === 'rectangle' || draft.type === 'ellipse') {
+    if (isBoxShape(draft)) {
       // Shift: square / circle. Alt: grow from the centre.
       const box = boxFromDrag(draftStartRef.current ?? { x: draft.x, y: draft.y }, point, {
         square: Boolean(event.evt?.shiftKey),
@@ -828,7 +881,7 @@ export function CanvasBoard({
       schedulePreview(() => {
         previewShapes(
           latestShapes().map((shape) =>
-            shape.id === draftId && (shape.type === 'rectangle' || shape.type === 'ellipse') ? { ...shape, ...box } : shape,
+            shape.id === draftId && isBoxShape(shape) ? { ...shape, ...box } : shape,
           ),
         );
       });
@@ -868,6 +921,17 @@ export function CanvasBoard({
   const handlePointerUp = () => {
     finishMarquee();
     stageRef.current?.draggable(activeTool === 'hand' || spacePressed);
+
+    const erase = eraseRef.current;
+    if (erase) {
+      eraseRef.current = null;
+      setErasingIds(NO_IDS);
+      if (erase.ids.size > 0) {
+        commitShapes(latestShapes().filter((shape) => !erase.ids.has(shape.id)));
+        if (effectiveSelectedIds.some((id) => erase.ids.has(id))) onSelectionChange(effectiveSelectedIds.filter((id) => !erase.ids.has(id)));
+      }
+    }
+
     const draftId = draftIdRef.current;
     if (draftId) {
       flushScheduledPreview();
@@ -876,7 +940,7 @@ export function CanvasBoard({
       const origin = { x: 0, y: 0 };
       let discarded = false;
 
-      if (draft && (draft.type === 'rectangle' || draft.type === 'ellipse') && isClickSizedDrag(origin, { x: draft.width, y: draft.height }, scale)) {
+      if (draft && isBoxShape(draft) && isClickSizedDrag(origin, { x: draft.width, y: draft.height }, scale)) {
         // A click rather than a drag: place a default-sized shape there.
         const center = draftStartRef.current ?? { x: draft.x, y: draft.y };
         commitShapes(
@@ -896,6 +960,10 @@ export function CanvasBoard({
         cancelScheduledPreview();
         previewShapes(current.filter((shape) => shape.id !== draftId));
         previewShapesRef.current = null;
+      } else if (draft?.type === 'pen') {
+        // Pointer events arrive far denser than the stroke needs.
+        const points = simplifyPoints(draft.points, PEN_SIMPLIFY_TOLERANCE / scale);
+        commitShapes(points === draft.points ? current : current.map((shape) => (shape.id === draftId ? { ...draft, points } : shape)));
       } else if (previewShapesRef.current) {
         commitShapes(previewShapesRef.current);
       }
@@ -905,6 +973,7 @@ export function CanvasBoard({
     setSnapPreview(null);
     draftIdRef.current = null;
     draftStartRef.current = null;
+    draftFreeRef.current = false;
     penDraftPointsRef.current = null;
   };
   const handlePointerUpRef = useRef(handlePointerUp);
@@ -969,10 +1038,18 @@ export function CanvasBoard({
   const handleDrop = (event: React.DragEvent<HTMLElement>) => {
     event.preventDefault();
     if (readOnly) return;
-    const tool = event.dataTransfer.getData('application/x-whiteboard-tool') as Tool;
-    if (!tool || tool === 'select' || tool === 'hand') return;
+    const point = getCanvasPointFromClient(event.clientX, event.clientY);
 
-    addShape(getCanvasPointFromClient(event.clientX, event.clientY), tool, 'drop');
+    const imageFile = Array.from(event.dataTransfer.files).find((file) => file.type.startsWith('image/'));
+    if (imageFile) {
+      onInsertImageFile?.(imageFile, point);
+      return;
+    }
+
+    const tool = event.dataTransfer.getData('application/x-whiteboard-tool') as Tool;
+    if (!tool || tool === 'select' || tool === 'hand' || tool === 'eraser') return;
+
+    addShape(point, tool, 'drop');
   };
 
   const openTextEditor = (shape: EditableShape) => {
@@ -980,8 +1057,17 @@ export function CanvasBoard({
     originalHeightRef.current = 'height' in shape ? shape.height : null;
     const width = shape.type === 'text' ? 420 : Math.max(120, Math.abs(shape.width) - 28);
     const height = shape.type === 'text' ? 120 : Math.max(72, Math.abs(shape.height) - 28);
-    const x = (shape.x + (shape.type === 'text' ? 0 : 14)) * scale + position.x;
-    const y = (shape.y + (shape.type === 'text' ? 0 : 14)) * scale + position.y;
+    // The editor itself is never rotated; for a rotated shape it sits upright
+    // over the shape's centre instead of at its (turned) corner.
+    const origin =
+      shape.type !== 'text' && shape.rotation
+        ? (() => {
+            const center = getShapeCenter(shape);
+            return { x: center.x - Math.abs(shape.width) / 2, y: center.y - Math.abs(shape.height) / 2 };
+          })()
+        : { x: shape.x, y: shape.y };
+    const x = (origin.x + (shape.type === 'text' ? 0 : 14)) * scale + position.x;
+    const y = (origin.y + (shape.type === 'text' ? 0 : 14)) * scale + position.y;
 
     setTextEditor({
       shapeId: shape.id,
@@ -1002,7 +1088,7 @@ export function CanvasBoard({
 
   const applyTextToShapes = (shapesList: BoardShape[], shapeId: string, text: string) =>
     shapesList.map((shape) =>
-      shape.id === shapeId && (shape.type === 'sticky' || shape.type === 'text' || shape.type === 'rectangle' || shape.type === 'ellipse')
+      shape.id === shapeId && isTextBearingShape(shape)
         ? updateShapeTextAndAutoHeight(shape, text, originalHeightRef.current ?? undefined)
         : shape,
     );
@@ -1032,20 +1118,17 @@ export function CanvasBoard({
     setAlignmentGuides(guides);
   }, []);
 
-  const multiSelectedIdsRef = useRef(multiSelectedIds);
-  multiSelectedIdsRef.current = multiSelectedIds;
-
   const handleShapeDragStart = useCallback((shape: BoardShape, event: Konva.KonvaEventObject<DragEvent>) => {
     // The transformer starts a drag on every other selected node too; those
     // follow the leader set up below.
     const current = groupDragRef.current;
     if (current && !current.finished) return;
 
-    // Dragging a shape that is not selected selects it first.
+    // Dragging a shape that is not selected selects it (and its group) first.
     let selected = effectiveSelectedIdsRef.current;
     if (!selected.includes(shape.id)) {
-      selectSingleRef.current(shape.id);
-      selected = [shape.id];
+      selected = expandIdsToGroups(latestShapes(), [shape.id]);
+      propsRef.current.onSelectionChange(selected);
     }
 
     // Alt-drag duplicates: copies stay where the shapes were. They are only
@@ -1066,10 +1149,13 @@ export function CanvasBoard({
     // Pen strokes are moved by their node offset while dragging, so their
     // points wait for the drop.
     const previewIds = new Set(origin.filter((item) => ids.has(item.id) && item.type !== 'pen').map((item) => item.id));
+    // Connectors are left out: they are drawn from their points, which the
+    // preview already moves.
     const nodeOrigins = new Map<string, Point>();
-    for (const id of ids) {
-      const node = shapeRefs.current[id];
-      if (node) nodeOrigins.set(id, node.position());
+    for (const item of origin) {
+      if (!ids.has(item.id) || item.type === 'connector') continue;
+      const node = shapeRefs.current[item.id];
+      if (node) nodeOrigins.set(item.id, node.position());
     }
     groupDragRef.current = {
       draggedId: shape.id,
@@ -1110,6 +1196,12 @@ export function CanvasBoard({
         showAlignmentGuides([]);
       }
       groupDrag.delta = delta;
+      // Move the other nodes right away. The transformer only drags along
+      // nodes it was already attached to, which a selection made by this very
+      // drag is not yet; and pen strokes have no previewed position at all.
+      for (const [id, nodeOrigin] of groupDrag.nodeOrigins) {
+        if (id !== groupDrag.draggedId) shapeRefs.current[id]?.position({ x: nodeOrigin.x + delta.x, y: nodeOrigin.y + delta.y });
+      }
       schedulePreview(() => {
         previewShapes(translateShapes(groupDrag.origin, groupDrag.previewIds, delta.x, delta.y));
       });
@@ -1182,20 +1274,38 @@ export function CanvasBoard({
     commitShapes(movePositionedShapeInShapes(latestShapes(), shape.id, { x: event.target.x(), y: event.target.y() }));
   }, [commitShapes, latestShapes, showAlignmentGuides]);
 
+  // Resizing a multi-selection ends with one transformend per shape, all in
+  // the same tick; they are folded into a single commit (one undo step).
+  const pendingTransformRef = useRef<BoardShape[] | null>(null);
+  const queueTransformCommit = useCallback((apply: (list: BoardShape[]) => BoardShape[]) => {
+    const first = pendingTransformRef.current === null;
+    pendingTransformRef.current = apply(pendingTransformRef.current ?? latestShapes());
+    if (!first) return;
+    queueMicrotask(() => {
+      const next = pendingTransformRef.current;
+      pendingTransformRef.current = null;
+      if (next) commitShapes(next);
+    });
+  }, [commitShapes, latestShapes]);
+
   const handleShapeTransformEnd = useCallback((shape: BoardShape, event: Konva.KonvaEventObject<Event>) => {
     const node = event.target;
     const scaleX = node.scaleX();
     const scaleY = node.scaleY();
-    if (Math.abs(scaleX - 1) < 0.001 && Math.abs(scaleY - 1) < 0.001) return;
-    node.scaleX(1);
-    node.scaleY(1);
-    const x = node.x();
-    const y = node.y();
+    const rotation = node.rotation();
+    const scaled = Math.abs(scaleX - 1) >= 0.001 || Math.abs(scaleY - 1) >= 0.001;
 
     if (shape.type === 'pen') {
+      // Strokes are not rotated (the handle is hidden for them); keep the node clean regardless.
+      node.rotation(0);
+      if (!scaled) return;
+      const x = node.x();
+      const y = node.y();
+      node.scaleX(1);
+      node.scaleY(1);
       node.position({ x: 0, y: 0 });
-      commitShapes(
-        latestShapes().map((current) =>
+      queueTransformCommit((list) =>
+        list.map((current) =>
           current.id === shape.id && current.type === 'pen'
             ? { ...current, points: current.points.map((value, index) => (index % 2 === 0 ? x + value * scaleX : y + value * scaleY)) }
             : current,
@@ -1204,33 +1314,45 @@ export function CanvasBoard({
       return;
     }
 
+    const rotated = Math.abs(normalizeRotation(rotation) - normalizeRotation(shape.rotation ?? 0)) >= 0.05;
+    if (!scaled && !rotated) return;
+    node.scaleX(1);
+    node.scaleY(1);
+    // Rotating turns the shape around its centre, which moves its origin too.
+    const x = node.x();
+    const y = node.y();
+
     if (shape.type === 'text') {
-      commitShapes(
-        latestShapes().map((current) =>
+      queueTransformCommit((list) =>
+        list.map((current) =>
           current.id === shape.id && current.type === 'text'
-            ? { ...current, x, y, fontSize: Math.max(8, Math.round((current.fontSize ?? 18) * scaleY)) }
+            ? withRotation({ ...current, x, y, fontSize: scaled ? Math.max(8, Math.round((current.fontSize ?? 18) * scaleY)) : current.fontSize }, rotation)
             : current,
         ),
       );
       return;
     }
 
-    commitShapes(
-      latestShapes().map((current) => {
+    queueTransformCommit((list) =>
+      list.map((current) => {
         if (current.id !== shape.id || !hasBounds(current)) return current;
+        if (!scaled) return withRotation({ ...current, x, y }, rotation);
         const minSize = current.type === 'image' ? 40 : 20;
         const signWidth = current.width < 0 ? -1 : 1;
         const signHeight = current.height < 0 ? -1 : 1;
-        return {
-          ...current,
-          x,
-          y,
-          width: signWidth * Math.max(minSize, Math.abs(current.width * scaleX)),
-          height: signHeight * Math.max(minSize, Math.abs(current.height * scaleY)),
-        } as BoardShape;
+        return withRotation(
+          {
+            ...current,
+            x,
+            y,
+            width: signWidth * Math.max(minSize, Math.abs(current.width * scaleX)),
+            height: signHeight * Math.max(minSize, Math.abs(current.height * scaleY)),
+          } as BoardShape,
+          rotation,
+        );
       }),
     );
-  }, [commitShapes, latestShapes]);
+  }, [queueTransformCommit]);
 
   const handleConnectorTranslateEnd = useCallback((shape: ConnectorShape, event: Konva.KonvaEventObject<DragEvent>) => {
     event.cancelBubble = true;
@@ -1258,14 +1380,24 @@ export function CanvasBoard({
   const selectSingleRef = useRef(selectSingle);
   selectSingleRef.current = selectSingle;
   const toggleSelectionRef = useRef((_id: string) => {});
-  toggleSelectionRef.current = (id: string) => setSelection(toggleId(effectiveSelectedIds, id));
+  toggleSelectionRef.current = (id: string) => {
+    // Shift-click adds or removes the shape together with the rest of its group.
+    const members = expandIdsToGroups(latestShapes(), [id]);
+    const selected = new Set(effectiveSelectedIds);
+    if (members.every((member) => selected.has(member))) {
+      const removed = new Set(members);
+      onSelectionChange(effectiveSelectedIds.filter((current) => !removed.has(current)));
+    } else {
+      onSelectionChange(mergeSelection(effectiveSelectedIds, members));
+    }
+  };
   const shapeCallbacks = useMemo<ShapeNodeCallbacks>(() => ({
     registerNode: (id, node) => {
       shapeRefs.current[id] = node;
     },
     onSelectShape: (id, additive) => {
       // With a drawing tool a press on a shape starts a new one instead.
-      if (readOnlyRef.current || activeToolRef.current !== 'select') return;
+      if (readOnlyRef.current || activeToolRef.current !== 'select' || lockedIdsRef.current.has(id)) return;
       if (additive) toggleSelectionRef.current(id);
       else selectSingleRef.current(id);
     },
@@ -1274,8 +1406,8 @@ export function CanvasBoard({
     onShapeDragEnd: handleShapeDragEnd,
     onShapeTransformEnd: handleShapeTransformEnd,
     onConnectorTranslateEnd: handleConnectorTranslateEnd,
-    onHoverShape: (id) => setHoveredId(readOnlyRef.current || activeToolRef.current !== 'select' ? undefined : id),
-    onOpenTextEditor: (shape) => { if (!readOnlyRef.current && activeToolRef.current === 'select') openTextEditorRef.current(shape); },
+    onHoverShape: (id) => setHoveredId(readOnlyRef.current || activeToolRef.current !== 'select' || (id !== undefined && lockedIdsRef.current.has(id)) ? undefined : id),
+    onOpenTextEditor: (shape) => { if (!readOnlyRef.current && activeToolRef.current === 'select' && !shape.locked) openTextEditorRef.current(shape); },
     onOpenArticle: (articleId) => propsRef.current.onArticleOpen?.(articleId),
   }), [handleConnectorTranslateEnd, handleShapeDragEnd, handleShapeDragMove, handleShapeDragStart, handleShapeTransformEnd]);
 
@@ -1292,7 +1424,7 @@ export function CanvasBoard({
   const renderConnectorHandles = () => {
     if (readOnly) return null;
     const connector = shapes.find((shape): shape is ConnectorShape => shape.id === selectedId && shape.type === 'connector');
-    if (!connector) return null;
+    if (!connector || connector.locked) return null;
 
     const { start, end } = getConnectorEndpointsForShapes(connector, shapes);
 
@@ -1443,11 +1575,11 @@ export function CanvasBoard({
     const target = shapes.find((shape) => shape.id === snapPreview.targetId);
     if (!target || !hasBounds(target)) return null;
 
-    const bounds = getRenderedBounds(target);
-    const x = Math.min(target.x, target.x + bounds.width) - 8;
-    const y = Math.min(target.y, target.y + bounds.height) - 8;
-    const width = Math.abs(bounds.width) + 16;
-    const height = Math.abs(bounds.height) + 16;
+    const bounds = getShapeBounds(target);
+    const x = bounds.left - 8;
+    const y = bounds.top - 8;
+    const width = bounds.right - bounds.left + 16;
+    const height = bounds.bottom - bounds.top + 16;
 
     return (
       <Group listening={false}>
@@ -1473,9 +1605,280 @@ export function CanvasBoard({
       />
     ));
 
+  // --- Commands: shared by keyboard shortcuts, the context menu and the style panel.
+
+  /** What is drawn for each unit of the selection: single shapes, and groups as one piece. */
+  const measureArrangeUnits = (ids: string[], list: BoardShape[]): ArrangeUnit[] => {
+    const layer = contentLayerRef.current;
+    if (!layer) return [];
+    const picked = new Set(ids);
+    const byUnit = new Map<string, ArrangeUnit>();
+    for (const shape of list) {
+      if (!picked.has(shape.id)) continue;
+      // An attached connector follows the shapes it joins; it is not arranged itself.
+      if (shape.type === 'connector' && (shape.startBindingId || shape.endBindingId)) continue;
+      const node = shapeRefs.current[shape.id];
+      if (!node) continue;
+      const rect = node.getClientRect({ relativeTo: layer, skipShadow: true, skipStroke: true });
+      const bounds: Bounds = {
+        left: rect.x,
+        right: rect.x + rect.width,
+        top: rect.y,
+        bottom: rect.y + rect.height,
+        centerX: rect.x + rect.width / 2,
+        centerY: rect.y + rect.height / 2,
+      };
+      const key = shape.groupId ? `group:${shape.groupId}` : shape.id;
+      const unit = byUnit.get(key);
+      if (unit) {
+        unit.ids.push(shape.id);
+        unit.bounds = unionBounds([unit.bounds, bounds]) ?? bounds;
+      } else {
+        byUnit.set(key, { ids: [shape.id], bounds });
+      }
+    }
+    return [...byUnit.values()];
+  };
+
+  /** Runs a command; false when there was nothing for it to act on. */
+  const runBoardCommand = (command: BoardCommand): boolean => {
+    if (readOnly) return false;
+    const current = latestShapes();
+    const existing = new Set(current.map((shape) => shape.id));
+    const ids = effectiveSelectedIds.filter((id) => existing.has(id));
+    // Locked shapes can be selected (by right-click) but only copied or unlocked.
+    const editable = new Set(ids.filter((id) => !lockedIds.has(id)));
+    const commitIfChanged = (next: BoardShape[]) => {
+      if (next === current) return false;
+      commitShapes(next);
+      return true;
+    };
+    const selectPasted = (pasted: BoardShape[]) => {
+      const selectable = pasted.filter((shape) => shape.type !== 'connector').map((shape) => shape.id);
+      onSelectionChange(selectable.length > 0 ? selectable : pasted.slice(0, 1).map((shape) => shape.id));
+    };
+
+    switch (command) {
+      case 'copy':
+      case 'cut': {
+        const source = command === 'cut' ? [...editable] : ids;
+        if (source.length === 0) return false;
+        shapeClipboard.shapes = collectShapesForCopy(current, source).map((shape) => (shape.locked ? { ...shape, locked: undefined } : shape));
+        // A cut pastes back in place; a copy lands offset from the original.
+        shapeClipboard.pasteCount = command === 'cut' ? -1 : 0;
+        if (command === 'cut') {
+          commitShapes(current.filter((shape) => !editable.has(shape.id)));
+          onSelectionChange([]);
+        }
+        return true;
+      }
+      case 'paste': {
+        if (shapeClipboard.shapes.length === 0) return false;
+        shapeClipboard.pasteCount += 1;
+        const distance = PASTE_OFFSET * shapeClipboard.pasteCount;
+        const pasted = cloneShapes(shapeClipboard.shapes, { x: distance, y: distance }, createId);
+        commitShapes([...current, ...pasted]);
+        selectPasted(pasted);
+        return true;
+      }
+      case 'duplicate': {
+        if (editable.size === 0) return false;
+        const duplicated = cloneShapes(collectShapesForCopy(current, [...editable]), { x: PASTE_OFFSET, y: PASTE_OFFSET }, createId);
+        commitShapes([...current, ...duplicated]);
+        selectPasted(duplicated);
+        return true;
+      }
+      case 'delete': {
+        if (editable.size === 0) return false;
+        commitShapes(current.filter((shape) => !editable.has(shape.id)));
+        onSelectionChange([]);
+        showToast(t.shapeDeleted, 'info');
+        return true;
+      }
+      case 'selectAll': {
+        const all = current.filter((shape) => shape.type !== 'connector' && !shape.locked).map((shape) => shape.id);
+        if (all.length === 0) return false;
+        onSelectionChange(all);
+        return true;
+      }
+      case 'bringToFront':
+        return commitIfChanged(reorderShapes(current, editable, 'front'));
+      case 'sendToBack':
+        return commitIfChanged(reorderShapes(current, editable, 'back'));
+      case 'bringForward':
+        return commitIfChanged(reorderShapes(current, editable, 'forward'));
+      case 'sendBackward':
+        return commitIfChanged(reorderShapes(current, editable, 'backward'));
+      case 'group':
+        return commitIfChanged(groupShapes(current, editable, createId('group')));
+      case 'ungroup':
+        return commitIfChanged(ungroupShapes(current, editable));
+      case 'lock': {
+        if (editable.size === 0) return false;
+        commitShapes(current.map((shape) => (editable.has(shape.id) ? { ...shape, locked: true } : shape)));
+        onSelectionChange([]);
+        return true;
+      }
+      case 'unlock': {
+        const picked = new Set(ids);
+        if (!current.some((shape) => picked.has(shape.id) && shape.locked)) return false;
+        commitShapes(
+          current.map((shape) => {
+            if (!picked.has(shape.id) || !shape.locked) return shape;
+            const { locked: _locked, ...rest } = shape;
+            return rest as BoardShape;
+          }),
+        );
+        return true;
+      }
+      case 'toggleLock':
+        return runBoardCommand(ids.some((id) => lockedIds.has(id)) ? 'unlock' : 'lock');
+      case 'distributeHorizontal':
+      case 'distributeVertical':
+        return commitIfChanged(
+          distributeShapes(current, measureArrangeUnits([...editable], current), command === 'distributeHorizontal' ? 'horizontal' : 'vertical'),
+        );
+      default: {
+        const mode = ALIGN_MODES[command];
+        return mode ? commitIfChanged(alignShapes(current, measureArrangeUnits([...editable], current), mode)) : false;
+      }
+    }
+  };
+  const runBoardCommandRef = useRef(runBoardCommand);
+  runBoardCommandRef.current = runBoardCommand;
+
+  useEffect(() => {
+    if (!onRegisterCommandRunner) return undefined;
+    onRegisterCommandRunner((command) => runCommandFromUiRef.current(command));
+    return () => onRegisterCommandRunner(null);
+  }, [onRegisterCommandRunner]);
+
+  // Commands started from a menu or a panel have no clipboard event to write
+  // to, so the marker goes through the async clipboard API (best effort).
+  const runCommandFromUi = (command: BoardCommand) => {
+    const handled = runBoardCommandRef.current(command);
+    if (handled && (command === 'copy' || command === 'cut')) {
+      void navigator.clipboard?.writeText(CLIPBOARD_MARKER).catch(() => {});
+    }
+  };
+  const runCommandFromUiRef = useRef(runCommandFromUi);
+  runCommandFromUiRef.current = runCommandFromUi;
+
+  const viewCenter = (): Point => ({ x: (stageSize.width / 2 - position.x) / scale, y: (stageSize.height / 2 - position.y) / scale });
+
+  /** Text copied from somewhere else becomes a text shape in the middle of the view. */
+  const pasteText = (text: string) => {
+    const center = viewCenter();
+    const id = createId('text');
+    commitShapes([
+      ...latestShapes(),
+      { id, type: 'text', x: center.x - 120, y: center.y - 20, text: text.slice(0, 5000), fill: style.stroke, textColor: style.textColor, fontFamily: style.fontFamily, fontSize: style.fontSize, textAlign: style.textAlign, verticalAlign: style.verticalAlign },
+    ]);
+    onSelectionChange([id]);
+  };
+  const clipboardHandlersRef = useRef({ pasteText, viewCenter });
+  clipboardHandlersRef.current = { pasteText, viewCenter };
+
+  useEffect(() => {
+    if (readOnly) return undefined;
+
+    const belongsElsewhere = (event: ClipboardEvent) => {
+      const target = event.target;
+      return (
+        (target instanceof HTMLInputElement && !NON_TEXT_INPUT_TYPES.has(target.type)) ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        (target instanceof HTMLElement && target.isContentEditable) ||
+        Boolean(document.querySelector('[role="dialog"], [role="menu"]'))
+      );
+    };
+
+    const handleCopyOrCut = (event: ClipboardEvent) => {
+      if (belongsElsewhere(event)) return;
+      if (!runBoardCommandRef.current(event.type === 'cut' ? 'cut' : 'copy')) return;
+      event.clipboardData?.setData('text/plain', CLIPBOARD_MARKER);
+      event.preventDefault();
+    };
+
+    const handlePaste = (event: ClipboardEvent) => {
+      if (belongsElsewhere(event)) return;
+      const data = event.clipboardData;
+
+      const imageFile = data ? Array.from(data.files).find((file) => file.type.startsWith('image/')) : undefined;
+      if (imageFile) {
+        event.preventDefault();
+        propsRef.current.onInsertImageFile?.(imageFile, clipboardHandlersRef.current.viewCenter());
+        return;
+      }
+
+      const text = data?.getData('text/plain') ?? '';
+      if (text === CLIPBOARD_MARKER || text.trim() === '') {
+        if (runBoardCommandRef.current('paste')) event.preventDefault();
+        return;
+      }
+      event.preventDefault();
+      clipboardHandlersRef.current.pasteText(text);
+    };
+
+    window.addEventListener('copy', handleCopyOrCut);
+    window.addEventListener('cut', handleCopyOrCut);
+    window.addEventListener('paste', handlePaste);
+    return () => {
+      window.removeEventListener('copy', handleCopyOrCut);
+      window.removeEventListener('cut', handleCopyOrCut);
+      window.removeEventListener('paste', handlePaste);
+    };
+  }, [readOnly]);
+
+  // Right-click acts on what is under the pointer: an unselected shape becomes
+  // the selection (a locked one too, so it can be unlocked), empty canvas clears it.
+  const handleStageContextMenu = (event: Konva.KonvaEventObject<PointerEvent>) => {
+    if (readOnly) return;
+    const id = findShapeIdForNode(event.target);
+    if (id) {
+      if (effectiveSelectedIds.includes(id)) return;
+      if (lockedIds.has(id)) onSelectionChange([id]);
+      else setSelection([id]);
+    } else if (!isOverlayNode(event.target)) {
+      onSelectionChange([]);
+    }
+  };
+
+  const selectionSet = new Set(effectiveSelectedIds);
+  const editableSelectionCount = effectiveSelectedIds.filter((id) => !lockedIds.has(id)).length;
+  const contextMenuState = {
+    selectionCount: effectiveSelectedIds.length,
+    editableCount: editableSelectionCount,
+    hasLocked: effectiveSelectedIds.some((id) => lockedIds.has(id)),
+    hasGroup: hasGroupedShape(shapes, selectionSet),
+    canPaste: shapeClipboard.shapes.length > 0,
+  };
+
+  // Connectors get no transformer frame, so in a multi-selection they are
+  // marked with a highlight along the line instead.
+  const renderSelectedConnectors = () => {
+    if (effectiveSelectedIds.length < 2) return null;
+    return shapes
+      .filter((shape): shape is ConnectorShape => shape.type === 'connector' && selectionSet.has(shape.id))
+      .map((connector) => (
+        <Line
+          key={`${connector.id}-selected`}
+          points={connectorPointsById.get(connector.id) ?? connector.points}
+          stroke={CANVAS_HANDLE_ACCENT}
+          strokeWidth={connector.strokeWidth + 6 / scale}
+          opacity={0.3}
+          lineCap="round"
+          lineJoin="round"
+          bezier={connector.routing === 'curve'}
+          listening={false}
+        />
+      ));
+  };
+
   // A light outline on the shape under the pointer, so it is clear what a
   // click or drag will act on.
-  const hoverTarget = activeTool === 'select' && hoveredId ? shapes.find((shape) => shape.id === hoveredId) : undefined;
+  const hoverCandidate = activeTool === 'select' && hoveredId ? shapes.find((shape) => shape.id === hoveredId) : undefined;
+  const hoverTarget = hoverCandidate?.locked ? undefined : hoverCandidate;
   const renderHoverHighlight = () => {
     if (!hoverTarget || hoverTarget.type === 'connector' || marquee || effectiveSelectedIds.includes(hoverTarget.id)) return null;
     const node = shapeRefs.current[hoverTarget.id];
@@ -1488,6 +1891,13 @@ export function CanvasBoard({
   const selectedForRatio = effectiveSelectedIds.length === 1 ? shapes.find((shape) => shape.id === effectiveSelectedIds[0]) : undefined;
   // Images and text always resize in proportion; other shapes do with Shift.
   const keepRatio = selectedForRatio?.type === 'image' || selectedForRatio?.type === 'text';
+
+  // Pen strokes and connectors are stored as points and do not rotate, so the
+  // handle only shows when everything selected can turn.
+  const canRotate =
+    effectiveSelectedIds.length > 0 &&
+    editableSelectionCount === effectiveSelectedIds.length &&
+    shapes.every((shape) => !selectionSet.has(shape.id) || (shape.type !== 'pen' && shape.type !== 'connector'));
 
   const panning = activeTool === 'hand' || spacePressed;
   const canvasCursor = panning ? undefined : activeTool === 'select' ? (hoverTarget ? 'move' : 'default') : activeTool === 'text' ? 'text' : 'crosshair';
@@ -1551,6 +1961,7 @@ export function CanvasBoard({
   };
 
   return (
+    <CanvasContextMenu disabled={readOnly} state={contextMenuState} t={t} onCommand={(command) => runCommandFromUiRef.current(command)}>
     <main
       className={`absolute inset-0 ${panning ? 'cursor-grab active:cursor-grabbing' : ''}`}
       style={{ ...gridStyle, cursor: canvasCursor }}
@@ -1559,7 +1970,7 @@ export function CanvasBoard({
         if (event.button === 1) event.preventDefault();
       }}
       onDragOver={(event) => {
-        if (event.dataTransfer.types.includes('application/x-whiteboard-tool')) {
+        if (event.dataTransfer.types.includes('application/x-whiteboard-tool') || (onInsertImageFile && event.dataTransfer.types.includes('Files'))) {
           event.preventDefault();
           event.dataTransfer.dropEffect = 'copy';
         }
@@ -1578,6 +1989,7 @@ export function CanvasBoard({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onContextMenu={handleStageContextMenu}
         onWheel={handleWheel}
         onDragMove={handleStageDragMove}
         onDragEnd={handleStageDragEnd}
@@ -1587,10 +1999,11 @@ export function CanvasBoard({
             <ShapeNode
               key={shape.id}
               shape={shape}
-              draggable={activeTool === 'select'}
+              draggable={activeTool === 'select' && !shape.locked}
               showText={shouldRenderEditableShapeText(shape.id, textEditor)}
               image={shape.type === 'image' ? loadedImages[shape.id] : undefined}
               connectorPoints={shape.type === 'connector' ? connectorPointsById.get(shape.id) : undefined}
+              erasing={erasingIds.has(shape.id)}
               emptyArticleText={t.emptyArticle}
               openArticleText={t.doubleClickOpenArticle}
               callbacks={shapeCallbacks}
@@ -1600,6 +2013,7 @@ export function CanvasBoard({
           <Group ref={overlayGroupRef}>
             {renderAlignmentGuides()}
             {renderHoverHighlight()}
+            {renderSelectedConnectors()}
             {marquee ? (
               <Rect
                 x={marquee.x}
@@ -1614,7 +2028,7 @@ export function CanvasBoard({
             ) : null}
             {renderSnapPreview()}
             {renderConnectorHandles()}
-            {readOnly ? null : <Transformer ref={transformerRef} rotateEnabled={false} keepRatio={keepRatio} resizeEnabled={effectiveSelectedIds.length <= 1} borderStroke={CANVAS_HANDLE_ACCENT} anchorFill={CANVAS_HANDLE_FILL} anchorStroke={CANVAS_HANDLE_ACCENT} anchorSize={9} />}
+            {readOnly ? null : <Transformer ref={transformerRef} rotateEnabled={canRotate} rotationSnaps={shiftHeld ? ROTATION_SNAPS_SHIFT : ROTATION_SNAPS} rotationSnapTolerance={shiftHeld ? 7.5 : 3} rotateAnchorOffset={28} keepRatio={keepRatio} resizeEnabled={editableSelectionCount === effectiveSelectedIds.length} borderStroke={CANVAS_HANDLE_ACCENT} anchorFill={CANVAS_HANDLE_FILL} anchorStroke={CANVAS_HANDLE_ACCENT} anchorSize={9} />}
           </Group>
         </Layer>
       </Stage>
@@ -1660,6 +2074,7 @@ export function CanvasBoard({
               previewShapes(applyTextToShapes(latestShapes(), textEditor.shapeId, nextValue));
             }}
             onBlur={commitTextEditor}
+            onContextMenu={(event) => event.stopPropagation()}
             onKeyDown={(event) => {
               if (event.key === 'Escape') {
                 if (originalTextRef.current !== null) {
@@ -1679,5 +2094,6 @@ export function CanvasBoard({
         );
       })() : null}
     </main>
+    </CanvasContextMenu>
   );
 }

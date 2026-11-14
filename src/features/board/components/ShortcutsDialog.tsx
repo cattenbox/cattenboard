@@ -45,6 +45,18 @@ export function ShortcutsDialog({ open, t, onOpenChange }: ShortcutsDialogProps)
       ],
     },
     {
+      title: t.arrange,
+      rows: [
+        { label: t.commandLabels.bringForward, keys: `${MOD} + ]` },
+        { label: t.commandLabels.sendBackward, keys: `${MOD} + [` },
+        { label: t.commandLabels.bringToFront, keys: `${MOD} + Shift + ]` },
+        { label: t.commandLabels.sendToBack, keys: `${MOD} + Shift + [` },
+        { label: t.commandLabels.group, keys: `${MOD} + G` },
+        { label: t.commandLabels.ungroup, keys: `${MOD} + Shift + G` },
+        { label: `${t.commandLabels.lock} / ${t.commandLabels.unlock}`, keys: `${MOD} + Shift + L` },
+      ],
+    },
+    {
       title: t.shortcutGroups.view,
       rows: [
         { label: labels.zoomIn, keys: `${MOD} + +` },
