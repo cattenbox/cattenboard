@@ -4,6 +4,8 @@ import {
   FileText,
   Hand,
   ImagePlus,
+  Lock,
+  LockOpen,
   MousePointer2,
   PenLine,
   Square,
@@ -15,12 +17,14 @@ import { motion } from 'motion/react';
 import { Button } from '@/components/ui/button';
 import type { Messages } from '../i18n';
 import type { Tool } from '../types';
-import { TOOL_SHORTCUTS } from '@/features/board/canvasShortcuts';
+import { TOOL_LOCK_SHORTCUT, TOOL_SHORTCUTS } from '@/features/board/canvasShortcuts';
 
 type ToolbarProps = {
   activeTool: Tool;
   t: Messages;
   onToolChange: (tool: Tool) => void;
+  toolLocked: boolean;
+  onToolLockChange: (locked: boolean) => void;
   onImageInsert: () => void;
   onArticleInsert: () => void;
 };
@@ -36,7 +40,7 @@ const tools: Array<{ id: Tool; icon: ComponentType<{ size?: number }> }> = [
   { id: 'connector', icon: ArrowRight },
 ];
 
-export function Toolbar({ activeTool, t, onToolChange, onImageInsert, onArticleInsert }: ToolbarProps) {
+export function Toolbar({ activeTool, t, onToolChange, toolLocked, onToolLockChange, onImageInsert, onArticleInsert }: ToolbarProps) {
   return (
     <aside className="fixed left-4 top-[104px] z-50 flex w-[52px] flex-col gap-1.5 rounded-xl p-1.5 max-[1050px]:top-[88px] glass-panel" aria-label={t.drawingTools}>
       {tools.map((tool) => {
@@ -79,9 +83,25 @@ export function Toolbar({ activeTool, t, onToolChange, onImageInsert, onArticleI
           </div>
         );
       })}
-      
+
+      <motion.div whileHover={{ scale: 1.08 }} whileTap={{ scale: 0.94 }} className="size-9">
+        <Button
+          className={`size-full rounded-lg hover:bg-transparent hover:text-[color:var(--theme)] ${toolLocked ? 'text-[color:var(--theme)]' : 'text-slate-400 dark:text-slate-500'}`}
+          variant="ghost"
+          size="icon"
+          type="button"
+          title={`${t.toolLock} (${TOOL_LOCK_SHORTCUT})`}
+          aria-label={t.toolLock}
+          aria-pressed={toolLocked}
+          aria-keyshortcuts={TOOL_LOCK_SHORTCUT}
+          onClick={() => onToolLockChange(!toolLocked)}
+        >
+          {toolLocked ? <Lock size={16} /> : <LockOpen size={16} />}
+        </Button>
+      </motion.div>
+
       <div className="my-1 h-px bg-slate-200 dark:bg-slate-800" />
-      
+
       <motion.div whileHover={{ scale: 1.08 }} whileTap={{ scale: 0.94 }} className="size-9">
         <Button className="size-full rounded-lg text-slate-700 dark:text-slate-350 hover:bg-transparent hover:text-[color:var(--theme)]" variant="ghost" size="icon" type="button" title={t.insertImage} aria-label={t.insertImage} onClick={onImageInsert}>
           <ImagePlus size={18} />

@@ -17,8 +17,10 @@ import { Inspector } from './components/Inspector';
 import { Toolbar } from './components/Toolbar';
 import { Topbar } from './components/Topbar';
 import { CanvasBoard } from '@/features/board/components/CanvasBoard';
+import { ShortcutsDialog } from '@/features/board/components/ShortcutsDialog';
+import { ZOOM_STEP, zoomAroundPoint } from '@/features/board/viewportMath';
 import { authRoutePageClassName } from '@/features/home/components/homeStyles';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import type { Language } from './types';
 import type { Messages } from './i18n';
@@ -179,6 +181,17 @@ const boardRoute = createRoute({
     const ctx = useAppContext();
     const navigate = useNavigate();
     const { boardId: routeBoardId } = boardRoute.useParams();
+    const [toolLocked, setToolLocked] = useState(false);
+    const [shortcutsOpen, setShortcutsOpen] = useState(false);
+
+    // The zoom buttons keep the middle of the screen in place.
+    const zoomBy = (factor: number) =>
+      ctx.onViewportChange(
+        zoomAroundPoint({ scale: ctx.scale, position: ctx.position }, ctx.scale * factor, {
+          x: window.innerWidth / 2,
+          y: window.innerHeight / 2,
+        }),
+      );
 
     // Driven by the URL only. App state can briefly run ahead of the route
     // (new board, import, AI generation set the board first and navigate
@@ -194,8 +207,8 @@ const boardRoute = createRoute({
           language={ctx.language}
           boardName={ctx.boardName}
           t={ctx.t}
-          onZoomIn={() => ctx.onViewportChange({ scale: Math.min(3, ctx.scale * 1.15) })}
-          onZoomOut={() => ctx.onViewportChange({ scale: Math.max(0.2, ctx.scale / 1.15) })}
+          onZoomIn={() => zoomBy(ZOOM_STEP)}
+          onZoomOut={() => zoomBy(1 / ZOOM_STEP)}
           onResetView={ctx.resetView}
           onUndo={ctx.onUndo}
           onRedo={ctx.onRedo}
@@ -232,6 +245,8 @@ const boardRoute = createRoute({
           activeTool={ctx.activeTool}
           t={ctx.t}
           onToolChange={ctx.onToolChange}
+          toolLocked={toolLocked}
+          onToolLockChange={setToolLocked}
           onImageInsert={ctx.onImageInsert}
           onArticleInsert={ctx.onArticleInsert}
         />
@@ -252,7 +267,11 @@ const boardRoute = createRoute({
           onUndo={ctx.onUndo}
           onRedo={ctx.onRedo}
           onRegisterPngExporter={ctx.onRegisterPngExporter}
+          toolLocked={toolLocked}
+          onToolLockChange={setToolLocked}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
         />
+        <ShortcutsDialog open={shortcutsOpen} t={ctx.t} onOpenChange={setShortcutsOpen} />
         <Inspector
           selectedShape={ctx.selectedShape}
           style={ctx.style}
@@ -269,6 +288,15 @@ const boardRoute = createRoute({
             {ctx.shapes.length}
             {ctx.language === 'zh' ? ctx.t.objects : ` ${ctx.t.objects}`}
           </span>
+          <button
+            type="button"
+            className="grid size-5 place-items-center rounded-full border border-slate-300 text-xs font-bold text-slate-500 hover:border-cyan-600 hover:text-cyan-700 dark:border-slate-600 dark:text-slate-400"
+            title={ctx.t.shortcutsTitle}
+            aria-label={ctx.t.shortcutsTitle}
+            onClick={() => setShortcutsOpen(true)}
+          >
+            ?
+          </button>
         </div>
       </>
     );

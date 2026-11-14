@@ -26,6 +26,11 @@ export type CanvasBoardProps = {
    * URL (null when the board is empty), and `null` again on unmount.
    */
   onRegisterPngExporter?: (exporter: (() => string | null) | null) => void;
+  /** Keep the current drawing tool after placing a shape instead of returning to select. */
+  toolLocked?: boolean;
+  onToolLockChange?: (locked: boolean) => void;
+  /** "?" was pressed: show the keyboard shortcut reference. */
+  onOpenShortcuts?: () => void;
 };
 
 
