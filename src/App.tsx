@@ -1,6 +1,8 @@
 import { useAuth } from '@clerk/clerk-react';
 import { DEFAULT_BOARD_STYLE } from '@/features/board/defaultStyle';
 import { applyStylePatch } from '@/features/board/shapeStyle';
+import { isTextBearingShape } from '@/features/board/shapeKinds';
+import { validateFile } from '@/lib/fileValidation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Outlet, useNavigate, useRouteContext } from '@tanstack/react-router';
@@ -735,7 +737,9 @@ export function App() {
     event.target.value = '';
   };
 
-  const insertImageFromSource = (src: string, name: string) => {
+  // `at` is where to centre the image, in board coordinates; the middle of
+  // the view when omitted.
+  const insertImageFromSource = (src: string, name: string, at?: Point) => {
     const image = new Image();
 
     image.onload = () => {
@@ -747,7 +751,7 @@ export function App() {
       );
       const width = Math.max(80, image.naturalWidth * ratio);
       const height = Math.max(80, image.naturalHeight * ratio);
-      const center = {
+      const center = at ?? {
         x: (window.innerWidth / 2 - position.x) / scale,
         y: (window.innerHeight / 2 - position.y) / scale,
       };
@@ -772,6 +776,21 @@ export function App() {
     };
 
     image.src = src;
+  };
+
+  // An image pasted from the clipboard or dropped on the canvas: same checks
+  // and same storage (a data URL in the board) as the insert-image dialog.
+  const insertImageFile = (file: File, at: Point) => {
+    const validation = validateFile(file, ['image']);
+    if (!validation.isValid) {
+      const message = validation.errorKey ? (t as unknown as Record<string, string>)[validation.errorKey] : undefined;
+      notify(message || t.unsupportedAsset, 'warning');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => insertImageFromSource(String(reader.result), file.name || 'image', at);
+    reader.onerror = () => notify(t.unsupportedAsset, 'warning');
+    reader.readAsDataURL(file);
   };
 
   const insertArticleReference = (article: ArticleSummary) => {
@@ -969,25 +988,11 @@ export function App() {
   };
 
   const handleTextChange = (text: string) => {
-    if (
-      !selectedShape ||
-      selectedShapes.length !== 1 ||
-      (selectedShape.type !== 'sticky' &&
-        selectedShape.type !== 'text' &&
-        selectedShape.type !== 'rectangle' &&
-        selectedShape.type !== 'ellipse')
-    )
-      return;
+    if (!selectedShape || selectedShapes.length !== 1 || !isTextBearingShape(selectedShape)) return;
 
     commitShapes(
       shapes.map((shape) =>
-        shape.id === selectedShape.id &&
-        (shape.type === 'sticky' ||
-          shape.type === 'text' ||
-          shape.type === 'rectangle' ||
-          shape.type === 'ellipse')
-          ? updateShapeTextAndAutoHeight(shape, text)
-          : shape,
+        shape.id === selectedShape.id && isTextBearingShape(shape) ? updateShapeTextAndAutoHeight(shape, text) : shape,
       ),
     );
   };
@@ -1024,6 +1029,7 @@ export function App() {
       onArticleOpen: (articleId: string) =>
         void navigate({ to: '/articles/$articleId', params: { articleId } }),
       onImageInsert: () => setImageInsertOpen(true),
+      onInsertImageFile: insertImageFile,
       onImport: () => importInputRef.current?.click(),
       onAIGenerateBoard: () => setAiBoardOpen(true),
       onOpenAssets: () => void navigate({ to: '/assets' }),

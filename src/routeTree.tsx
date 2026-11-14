@@ -278,6 +278,7 @@ const boardRoute = createRoute({
           onToolLockChange={setToolLocked}
           onOpenShortcuts={() => setShortcutsOpen(true)}
           onRegisterCommandRunner={registerCommandRunner}
+          onInsertImageFile={ctx.onInsertImageFile}
         />
         <ShortcutsDialog open={shortcutsOpen} t={ctx.t} onOpenChange={setShortcutsOpen} />
         <Inspector

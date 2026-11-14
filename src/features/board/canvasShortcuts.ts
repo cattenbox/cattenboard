@@ -7,9 +7,12 @@ export const TOOL_SHORTCUTS: Record<Tool, string> = {
   pen: 'P',
   rectangle: 'R',
   ellipse: 'O',
+  diamond: 'D',
   sticky: 'S',
   text: 'T',
   connector: 'L',
+  line: 'N',
+  eraser: 'E',
 };
 
 const TOOL_BY_KEY = new Map<string, Tool>(

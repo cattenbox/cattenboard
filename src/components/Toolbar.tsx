@@ -1,10 +1,13 @@
 import {
   ArrowRight,
   Circle,
+  Diamond,
+  Eraser,
   FileText,
   Hand,
   ImagePlus,
   Lock,
+  Minus,
   LockOpen,
   MousePointer2,
   PenLine,
@@ -35,14 +38,17 @@ const tools: Array<{ id: Tool; icon: ComponentType<{ size?: number }> }> = [
   { id: 'pen', icon: PenLine },
   { id: 'rectangle', icon: Square },
   { id: 'ellipse', icon: Circle },
+  { id: 'diamond', icon: Diamond },
   { id: 'sticky', icon: StickyNote },
   { id: 'text', icon: Type },
   { id: 'connector', icon: ArrowRight },
+  { id: 'line', icon: Minus },
+  { id: 'eraser', icon: Eraser },
 ];
 
 export function Toolbar({ activeTool, t, onToolChange, toolLocked, onToolLockChange, onImageInsert, onArticleInsert }: ToolbarProps) {
   return (
-    <aside className="fixed left-4 top-[104px] z-50 flex w-[52px] flex-col gap-1.5 rounded-xl p-1.5 max-[1050px]:top-[88px] glass-panel" aria-label={t.drawingTools}>
+    <aside className="fixed left-4 top-[104px] z-50 flex max-h-[calc(100vh-170px)] w-[52px] flex-col gap-1.5 overflow-y-auto overflow-x-hidden rounded-xl p-1.5 [scrollbar-width:none] max-[1050px]:top-[88px] glass-panel" aria-label={t.drawingTools}>
       {tools.map((tool) => {
         const Icon = tool.icon;
         const label = t.tools[tool.id];
@@ -67,7 +73,7 @@ export function Toolbar({ activeTool, t, onToolChange, toolLocked, onToolLockCha
                 size="icon"
                 className={`size-full rounded-lg text-slate-700 dark:text-slate-350 hover:bg-transparent hover:text-[color:var(--theme)] ${isActive ? 'text-[color:var(--theme)] dark:text-[color:var(--theme)] bg-transparent hover:bg-transparent hover:text-[color:var(--theme-dark)]' : ''}`}
                 type="button"
-                draggable={tool.id !== 'select' && tool.id !== 'hand'}
+                draggable={tool.id !== 'select' && tool.id !== 'hand' && tool.id !== 'eraser'}
                 title={`${label} (${TOOL_SHORTCUTS[tool.id]})`}
                 aria-label={label}
                 aria-keyshortcuts={TOOL_SHORTCUTS[tool.id]}

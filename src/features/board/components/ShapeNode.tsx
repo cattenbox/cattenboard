@@ -5,6 +5,7 @@ import { ARTICLE_REFERENCE_EXCERPT_FONT_SIZE, ARTICLE_REFERENCE_ICON_SIZE, ARTIC
 import type { BoardShape } from '@/types';
 import type { ConnectorShape } from '../canvasGeometry';
 import type { EditableShape } from '../types';
+import { dashForLineStyle, isBoxShape } from '../shapeKinds';
 import { MarkdownText } from './MarkdownText';
 
 export type ShapeNodeCallbacks = {
@@ -30,6 +31,8 @@ type ShapeNodeProps = {
   connectorPoints?: number[];
   emptyArticleText: string;
   openArticleText: string;
+  /** Marked by the eraser: drawn faded until the stroke ends. */
+  erasing?: boolean;
   callbacks: ShapeNodeCallbacks;
 };
 
@@ -46,7 +49,8 @@ function isPrimaryClick(event: PointerLikeEvent) {
   return button === undefined || button === 0;
 }
 
-export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, image, connectorPoints, emptyArticleText, openArticleText, callbacks }: ShapeNodeProps) {
+export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, image, connectorPoints, emptyArticleText, openArticleText, erasing, callbacks }: ShapeNodeProps) {
+  const fade = erasing ? 0.25 : 1;
   const common = {
     id: shape.id,
     ref: (node: Konva.Node | null) => {
@@ -66,7 +70,7 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
   };
 
   if (shape.type === 'pen') {
-    return <Line {...common} points={shape.points} stroke={shape.stroke} strokeWidth={shape.strokeWidth} tension={0.45} lineCap="round" lineJoin="round" perfectDrawEnabled={false} />;
+    return <Line {...common} points={shape.points} stroke={shape.stroke} strokeWidth={shape.strokeWidth} opacity={(shape.opacity ?? 1) * fade} tension={0.45} lineCap="round" lineJoin="round" perfectDrawEnabled={false} />;
   }
 
   if (shape.type === 'connector') {
@@ -89,7 +93,7 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
       stroke: shape.stroke,
       fill: shape.stroke,
       strokeWidth: shape.strokeWidth,
-      dash: shape.lineStyle === 'dashed' ? [12, 8] : undefined,
+      dash: dashForLineStyle(shape.lineStyle, shape.strokeWidth),
       lineCap: 'round' as const,
       lineJoin: 'round' as const,
       bezier: isCurve,
@@ -97,7 +101,7 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
     };
 
     return (
-      <Group {...connectorDragHandlers}>
+      <Group {...connectorDragHandlers} opacity={(shape.opacity ?? 1) * fade}>
         <Line
           id={`${shape.id}-hit`}
           points={points}
@@ -129,27 +133,43 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
     );
   }
 
-  if (shape.type === 'rectangle') {
-    return (
-      <Group {...common} x={shape.x} y={shape.y} onDblClick={() => callbacks.onOpenTextEditor(shape)} onDblTap={() => callbacks.onOpenTextEditor(shape)}>
-        <Rect width={shape.width} height={shape.height} fill={shape.fill} stroke={shape.stroke} strokeWidth={shape.strokeWidth} opacity={shape.opacity} cornerRadius={12} perfectDrawEnabled={false} />
-        {shape.text && showText ? <MarkdownText text={shape.text} x={16} y={16} width={Math.abs(shape.width) - 32} height={Math.abs(shape.height) - 32} baseFontSize={shape.fontSize ?? 18} fill={shape.textColor ?? '#334155'} fontFamily={shape.fontFamily} align={shape.textAlign} verticalAlign={shape.verticalAlign} /> : null}
-      </Group>
-    );
-  }
+  if (isBoxShape(shape)) {
+    const width = shape.width;
+    const height = shape.height;
+    const outline = {
+      fill: shape.fill,
+      stroke: shape.stroke,
+      strokeWidth: shape.strokeWidth,
+      opacity: shape.opacity,
+      dash: dashForLineStyle(shape.strokeStyle, shape.strokeWidth),
+      lineCap: shape.strokeStyle === 'dotted' ? ('round' as const) : undefined,
+      perfectDrawEnabled: false,
+    };
+    // Where text sits inside each outline.
+    const textBox =
+      shape.type === 'rectangle'
+        ? { x: 16, y: 16, width: Math.abs(width) - 32, height: Math.abs(height) - 32 }
+        : shape.type === 'ellipse'
+          ? { x: 22, y: 16, width: Math.abs(width) - 44, height: Math.abs(height) - 32 }
+          : { x: Math.abs(width) / 4, y: Math.abs(height) / 4, width: Math.abs(width) / 2, height: Math.abs(height) / 2 };
 
-  if (shape.type === 'ellipse') {
     return (
-      <Group {...common} x={shape.x} y={shape.y} onDblClick={() => callbacks.onOpenTextEditor(shape)} onDblTap={() => callbacks.onOpenTextEditor(shape)}>
-        <Ellipse x={shape.width / 2} y={shape.height / 2} radiusX={Math.abs(shape.width / 2)} radiusY={Math.abs(shape.height / 2)} fill={shape.fill} stroke={shape.stroke} strokeWidth={shape.strokeWidth} opacity={shape.opacity} perfectDrawEnabled={false} />
-        {shape.text && showText ? <MarkdownText text={shape.text} x={22} y={16} width={Math.abs(shape.width) - 44} height={Math.abs(shape.height) - 32} baseFontSize={shape.fontSize ?? 18} fill={shape.textColor ?? '#334155'} fontFamily={shape.fontFamily} align={shape.textAlign} verticalAlign={shape.verticalAlign} /> : null}
+      <Group {...common} x={shape.x} y={shape.y} opacity={fade} onDblClick={() => callbacks.onOpenTextEditor(shape)} onDblTap={() => callbacks.onOpenTextEditor(shape)}>
+        {shape.type === 'rectangle' ? (
+          <Rect width={width} height={height} cornerRadius={shape.sharpCorners ? 0 : 12} {...outline} />
+        ) : shape.type === 'ellipse' ? (
+          <Ellipse x={width / 2} y={height / 2} radiusX={Math.abs(width / 2)} radiusY={Math.abs(height / 2)} {...outline} />
+        ) : (
+          <Line points={[width / 2, 0, width, height / 2, width / 2, height, 0, height / 2]} closed lineJoin="round" {...outline} />
+        )}
+        {shape.text && showText ? <MarkdownText text={shape.text} {...textBox} baseFontSize={shape.fontSize ?? 18} fill={shape.textColor ?? '#334155'} fontFamily={shape.fontFamily} align={shape.textAlign} verticalAlign={shape.verticalAlign} /> : null}
       </Group>
     );
   }
 
   if (shape.type === 'sticky') {
     return (
-      <Group {...common} x={shape.x} y={shape.y} onDblClick={() => callbacks.onOpenTextEditor(shape)} onDblTap={() => callbacks.onOpenTextEditor(shape)}>
+      <Group {...common} x={shape.x} y={shape.y} opacity={(shape.opacity ?? 1) * fade} onDblClick={() => callbacks.onOpenTextEditor(shape)} onDblTap={() => callbacks.onOpenTextEditor(shape)}>
         <Rect width={shape.width} height={shape.height} fill={shape.fill} shadowColor="#94a3b8" shadowBlur={16} shadowOpacity={0.18} cornerRadius={8} perfectDrawEnabled={false} shadowForStrokeEnabled={false} />
         {showText ? <MarkdownText text={shape.text} x={18} y={18} width={shape.width - 36} height={shape.height - 36} baseFontSize={shape.fontSize ?? 18} fill={shape.textColor ?? '#334155'} fontFamily={shape.fontFamily} align={shape.textAlign} verticalAlign={shape.verticalAlign} /> : null}
       </Group>
@@ -165,7 +185,7 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
         width={shape.width}
         height={shape.height}
         image={image}
-        opacity={shape.opacity}
+        opacity={shape.opacity * fade}
         cornerRadius={8}
         perfectDrawEnabled={false}
       />
@@ -178,7 +198,7 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
     const articleHeight = articleLayout.height;
 
     return (
-      <Group {...common} x={shape.x} y={shape.y} onDblClick={() => callbacks.onOpenArticle(shape.articleId)} onDblTap={() => callbacks.onOpenArticle(shape.articleId)}>
+      <Group {...common} x={shape.x} y={shape.y} opacity={fade} onDblClick={() => callbacks.onOpenArticle(shape.articleId)} onDblTap={() => callbacks.onOpenArticle(shape.articleId)}>
         <Rect width={articleWidth} height={articleHeight} fill="#ffffff" stroke="#c4b5fd" strokeWidth={2} cornerRadius={10} shadowColor="#94a3b8" shadowBlur={14} shadowOpacity={0.16} perfectDrawEnabled={false} shadowForStrokeEnabled={false} />
         <Rect x={ARTICLE_REFERENCE_PADDING} y={ARTICLE_REFERENCE_PADDING} width={ARTICLE_REFERENCE_ICON_SIZE} height={ARTICLE_REFERENCE_ICON_SIZE} fill="#f5f3ff" stroke="#ddd6fe" strokeWidth={1} cornerRadius={8} perfectDrawEnabled={false} />
         <Text x={24} y={20} text="T" fontSize={20} fontStyle="bold" fill="#7c3aed" fontFamily="Inter, ui-sans-serif, system-ui" />
@@ -221,6 +241,7 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
         {...common}
         x={shape.x}
         y={shape.y}
+        opacity={(shape.opacity ?? 1) * fade}
         onDblClick={() => callbacks.onOpenTextEditor(shape)}
         onDblTap={() => callbacks.onOpenTextEditor(shape)}
       >

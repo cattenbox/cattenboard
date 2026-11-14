@@ -1,6 +1,7 @@
 import type { Messages } from '@/i18n';
 import type { BoardShape, BoardStyle, Point, Tool } from '@/types';
 import type { BoardCommand } from './canvasShortcuts';
+import type { TextBearingShape } from './shapeKinds';
 
 export type CanvasBoardProps = {
   activeTool: Tool;
@@ -38,6 +39,11 @@ export type CanvasBoardProps = {
    * lock, clipboard...) on the current selection, and `null` again on unmount.
    */
   onRegisterCommandRunner?: (run: ((command: BoardCommand) => void) | null) => void;
+  /**
+   * An image file was pasted or dropped on the canvas. `point` is where it
+   * should be centred, in board coordinates.
+   */
+  onInsertImageFile?: (file: File, point: Point) => void;
 };
 
 
@@ -52,7 +58,7 @@ export type MarkdownBlock = {
   code?: boolean;
 };
 
-export type EditableShape = Extract<BoardShape, { type: 'sticky' | 'text' | 'rectangle' | 'ellipse' }>;
+export type EditableShape = TextBearingShape;
 
 export type TextEditorState = {
   shapeId: string;

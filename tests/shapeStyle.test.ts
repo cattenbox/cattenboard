@@ -21,10 +21,10 @@ describe('applyStylePatch', () => {
   test('applies each setting only where it makes sense', () => {
     const next = applyStylePatch(all, ids('r', 's', 'p', 't', 'c', 'i'), { fill: '#00ff00', strokeWidth: 9, opacity: 0.3 });
     expect(next[0]).toMatchObject({ fill: '#00ff00', strokeWidth: 9, opacity: 0.3 });
-    expect(next[1]).toEqual({ ...sticky, fill: '#00ff00' });
-    expect(next[2]).toEqual({ ...pen, strokeWidth: 9 });
-    expect(next[3]).toBe(text);
-    expect(next[4]).toMatchObject({ strokeWidth: 9 });
+    expect(next[1]).toEqual({ ...sticky, fill: '#00ff00', opacity: 0.3 });
+    expect(next[2]).toEqual({ ...pen, strokeWidth: 9, opacity: 0.3 });
+    expect(next[3]).toEqual({ ...text, opacity: 0.3 });
+    expect(next[4]).toMatchObject({ strokeWidth: 9, opacity: 0.3 });
     expect(next[5]).toEqual({ ...image, opacity: 0.3 });
   });
 
@@ -34,6 +34,16 @@ describe('applyStylePatch', () => {
 
   test('straightening a curved connector drops its control point', () => {
     expect(applyStylePatch(all, ids('c'), { connectorRouting: 'straight' })[4]).toMatchObject({ routing: 'straight', points: [0, 0, 100, 0] });
+  });
+
+  test('line style is the outline of a box shape and the stroke of a connector; corners are for rectangles', () => {
+    const diamond: BoardShape = { ...rect, id: 'd', type: 'diamond' };
+    const next = applyStylePatch([rect, diamond, curve, pen], ids('r', 'd', 'c', 'p'), { lineStyle: 'dotted', sharpCorners: true });
+    expect(next[0]).toMatchObject({ strokeStyle: 'dotted', sharpCorners: true });
+    expect(next[1]).toMatchObject({ strokeStyle: 'dotted' });
+    expect('sharpCorners' in next[1]).toBe(false);
+    expect(next[2]).toMatchObject({ lineStyle: 'dotted' });
+    expect(next[3]).toBe(pen);
   });
 
   test('unselected shapes and no-op patches keep their identity', () => {
@@ -64,6 +74,6 @@ describe('selectionStyle', () => {
     expect(mixed.has('stroke')).toBe(true);
     expect(mixed.has('strokeWidth')).toBe(true);
     expect(mixed.has('fill')).toBe(true);
-    expect(mixed.has('opacity')).toBe(false);
+    expect(mixed.has('fontSize')).toBe(false);
   });
 });
