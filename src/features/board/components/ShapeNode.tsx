@@ -154,7 +154,7 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
           : { x: Math.abs(width) / 4, y: Math.abs(height) / 4, width: Math.abs(width) / 2, height: Math.abs(height) / 2 };
 
     return (
-      <Group {...common} x={shape.x} y={shape.y} opacity={fade} onDblClick={() => callbacks.onOpenTextEditor(shape)} onDblTap={() => callbacks.onOpenTextEditor(shape)}>
+      <Group {...common} x={shape.x} y={shape.y} rotation={shape.rotation ?? 0} opacity={fade} onDblClick={() => callbacks.onOpenTextEditor(shape)} onDblTap={() => callbacks.onOpenTextEditor(shape)}>
         {shape.type === 'rectangle' ? (
           <Rect width={width} height={height} cornerRadius={shape.sharpCorners ? 0 : 12} {...outline} />
         ) : shape.type === 'ellipse' ? (
@@ -169,7 +169,7 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
 
   if (shape.type === 'sticky') {
     return (
-      <Group {...common} x={shape.x} y={shape.y} opacity={(shape.opacity ?? 1) * fade} onDblClick={() => callbacks.onOpenTextEditor(shape)} onDblTap={() => callbacks.onOpenTextEditor(shape)}>
+      <Group {...common} x={shape.x} y={shape.y} rotation={shape.rotation ?? 0} opacity={(shape.opacity ?? 1) * fade} onDblClick={() => callbacks.onOpenTextEditor(shape)} onDblTap={() => callbacks.onOpenTextEditor(shape)}>
         <Rect width={shape.width} height={shape.height} fill={shape.fill} shadowColor="#94a3b8" shadowBlur={16} shadowOpacity={0.18} cornerRadius={8} perfectDrawEnabled={false} shadowForStrokeEnabled={false} />
         {showText ? <MarkdownText text={shape.text} x={18} y={18} width={shape.width - 36} height={shape.height - 36} baseFontSize={shape.fontSize ?? 18} fill={shape.textColor ?? '#334155'} fontFamily={shape.fontFamily} align={shape.textAlign} verticalAlign={shape.verticalAlign} /> : null}
       </Group>
@@ -182,6 +182,7 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
         {...common}
         x={shape.x}
         y={shape.y}
+        rotation={shape.rotation ?? 0}
         width={shape.width}
         height={shape.height}
         image={image}
@@ -198,7 +199,7 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
     const articleHeight = articleLayout.height;
 
     return (
-      <Group {...common} x={shape.x} y={shape.y} opacity={fade} onDblClick={() => callbacks.onOpenArticle(shape.articleId)} onDblTap={() => callbacks.onOpenArticle(shape.articleId)}>
+      <Group {...common} x={shape.x} y={shape.y} rotation={shape.rotation ?? 0} opacity={fade} onDblClick={() => callbacks.onOpenArticle(shape.articleId)} onDblTap={() => callbacks.onOpenArticle(shape.articleId)}>
         <Rect width={articleWidth} height={articleHeight} fill="#ffffff" stroke="#c4b5fd" strokeWidth={2} cornerRadius={10} shadowColor="#94a3b8" shadowBlur={14} shadowOpacity={0.16} perfectDrawEnabled={false} shadowForStrokeEnabled={false} />
         <Rect x={ARTICLE_REFERENCE_PADDING} y={ARTICLE_REFERENCE_PADDING} width={ARTICLE_REFERENCE_ICON_SIZE} height={ARTICLE_REFERENCE_ICON_SIZE} fill="#f5f3ff" stroke="#ddd6fe" strokeWidth={1} cornerRadius={8} perfectDrawEnabled={false} />
         <Text x={24} y={20} text="T" fontSize={20} fontStyle="bold" fill="#7c3aed" fontFamily="Inter, ui-sans-serif, system-ui" />
@@ -241,6 +242,7 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
         {...common}
         x={shape.x}
         y={shape.y}
+        rotation={shape.rotation ?? 0}
         opacity={(shape.opacity ?? 1) * fade}
         onDblClick={() => callbacks.onOpenTextEditor(shape)}
         onDblTap={() => callbacks.onOpenTextEditor(shape)}
