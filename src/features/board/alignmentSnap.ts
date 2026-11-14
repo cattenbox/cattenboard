@@ -94,3 +94,24 @@ export function computeAlignmentSnap(moving: Bounds, others: Bounds[], threshold
 
   return { dx: dx ?? 0, dy: dy ?? 0, guides };
 }
+
+/** The smallest bounds containing all of `items`, or undefined for none. */
+export function unionBounds(items: Bounds[]): Bounds | undefined {
+  if (items.length === 0) return undefined;
+  const left = Math.min(...items.map((item) => item.left));
+  const right = Math.max(...items.map((item) => item.right));
+  const top = Math.min(...items.map((item) => item.top));
+  const bottom = Math.max(...items.map((item) => item.bottom));
+  return { left, right, top, bottom, centerX: (left + right) / 2, centerY: (top + bottom) / 2 };
+}
+
+export function translateBounds(bounds: Bounds, dx: number, dy: number): Bounds {
+  return {
+    left: bounds.left + dx,
+    right: bounds.right + dx,
+    top: bounds.top + dy,
+    bottom: bounds.bottom + dy,
+    centerX: bounds.centerX + dx,
+    centerY: bounds.centerY + dy,
+  };
+}

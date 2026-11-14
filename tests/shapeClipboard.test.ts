@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { cloneShapes, collectShapesForCopy } from '../src/features/board/shapeClipboard';
+import { cloneShapes, collectShapesForCopy, insertCopiesBehind } from '../src/features/board/shapeClipboard';
 import type { BoardShape } from '../src/types';
 
 const rect = (id: string, x = 0, y = 0): BoardShape => ({
@@ -64,5 +64,31 @@ describe('collectShapesForCopy', () => {
 
   test('explicitly selected connectors are always included', () => {
     expect(collectShapesForCopy(shapes, ['az', 'free']).map((shape) => shape.id)).toEqual(['az', 'free']);
+  });
+});
+
+describe('insertCopiesBehind', () => {
+  test('puts each copy directly beneath its original, in place', () => {
+    const shapes = [rect('a', 10, 20), rect('b', 200, 20), rect('c', 400, 20)];
+    const result = insertCopiesBehind(shapes, ['b'], counter());
+
+    expect(result.map((shape) => shape.id)).toEqual(['a', 'rectangle-new-1', 'b', 'c']);
+    expect(result[1]).toMatchObject({ x: 200, y: 20 });
+    expect(result[2]).toBe(shapes[1]);
+  });
+
+  test('a connector between two copied shapes is copied and attached to the copies', () => {
+    const shapes = [rect('a'), rect('b', 300), connector('link', 'a', 'b')];
+    const result = insertCopiesBehind(shapes, ['a', 'b'], counter());
+
+    expect(result).toHaveLength(6);
+    const copiedLink = result.find((shape) => shape.type === 'connector' && shape.id !== 'link');
+    expect(copiedLink).toMatchObject({ startBindingId: 'rectangle-new-1', endBindingId: 'rectangle-new-2' });
+    expect(result.find((shape) => shape.id === 'link')).toMatchObject({ startBindingId: 'a', endBindingId: 'b' });
+  });
+
+  test('nothing selected returns the same array', () => {
+    const shapes = [rect('a')];
+    expect(insertCopiesBehind(shapes, [], counter())).toBe(shapes);
   });
 });

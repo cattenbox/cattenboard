@@ -48,4 +48,14 @@ describe('commandForKey', () => {
     expect(commandForKey(key('c', { metaKey: true, altKey: true }))).toBeUndefined();
     expect(commandForKey(key('s', { metaKey: true }))).toBeUndefined();
   });
+
+  test('zoom commands', () => {
+    expect(commandForKey(key('=', { metaKey: true }))).toBe('zoomIn');
+    expect(commandForKey(key('+', { ctrlKey: true, shiftKey: true }))).toBe('zoomIn');
+    expect(commandForKey(key('-', { metaKey: true }))).toBe('zoomOut');
+    expect(commandForKey(key('0', { metaKey: true }))).toBe('zoomReset');
+    expect(commandForKey({ ...key('!', { shiftKey: true }), code: 'Digit1' })).toBe('zoomToFit');
+    expect(commandForKey({ ...key('@', { shiftKey: true }), code: 'Digit2' })).toBe('zoomToSelection');
+    expect(commandForKey({ ...key('1'), code: 'Digit1' })).toBeUndefined();
+  });
 });

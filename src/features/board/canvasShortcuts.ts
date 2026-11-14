@@ -20,14 +20,41 @@ export function toolForKey(key: string): Tool | undefined {
   return TOOL_BY_KEY.get(key.toLowerCase());
 }
 
-export type CanvasCommand = 'undo' | 'redo' | 'copy' | 'cut' | 'paste' | 'duplicate';
+/** Toggles "keep the current tool after drawing". */
+export const TOOL_LOCK_SHORTCUT = 'Q';
 
-type KeyLike = Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'>;
+export type CanvasCommand =
+  | 'undo'
+  | 'redo'
+  | 'copy'
+  | 'cut'
+  | 'paste'
+  | 'duplicate'
+  | 'zoomIn'
+  | 'zoomOut'
+  | 'zoomReset'
+  | 'zoomToFit'
+  | 'zoomToSelection';
 
-/** Maps Cmd/Ctrl key combinations to canvas commands. */
+type KeyLike = Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'> & { code?: string };
+
+/** Maps key combinations to canvas commands. */
 export function commandForKey(event: KeyLike): CanvasCommand | undefined {
-  if (!(event.metaKey || event.ctrlKey) || event.altKey) return undefined;
+  if (event.altKey) return undefined;
+
+  if (!(event.metaKey || event.ctrlKey)) {
+    // Shift+1 / Shift+2 type "!" / "@" (or something else entirely on other
+    // layouts), so these go by physical key.
+    if (event.shiftKey && event.code === 'Digit1') return 'zoomToFit';
+    if (event.shiftKey && event.code === 'Digit2') return 'zoomToSelection';
+    return undefined;
+  }
+
   const key = event.key.toLowerCase();
+  // Cmd/Ctrl "+" needs Shift on most layouts, so zoom ignores it.
+  if (key === '=' || key === '+') return 'zoomIn';
+  if (key === '-' || key === '_') return 'zoomOut';
+  if (key === '0') return 'zoomReset';
 
   if (key === 'z') return event.shiftKey ? 'redo' : 'undo';
   if (event.shiftKey) return undefined;
