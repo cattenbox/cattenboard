@@ -6,6 +6,8 @@ import {
   AlignLeft,
   AlignRight,
   AlignStartVertical,
+  AlignStartHorizontal,
+  AlignEndHorizontal,
   Ellipsis,
   Minus,
   ChevronDown,
@@ -13,20 +15,38 @@ import {
   Check,
   ArrowRight,
   ArrowLeftRight,
+  AlignHorizontalDistributeCenter,
+  AlignVerticalDistributeCenter,
+  AlignVerticalJustifyCenter,
+  ArrowDown,
+  ArrowDownToLine,
+  ArrowUp,
+  ArrowUpToLine,
+  Group,
+  Lock,
+  LockOpen,
+  Spline,
+  Ungroup,
 } from 'lucide-react';
+import type { ComponentType } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { colors } from '../boardData';
 import type { Messages } from '../i18n';
 import type { BoardShape, BoardStyle } from '../types';
+import type { BoardCommand } from '@/features/board/canvasShortcuts';
+import { selectionStyle } from '@/features/board/shapeStyle';
 
 type InspectorProps = {
-  selectedShape?: BoardShape;
+  selectedShapes: BoardShape[];
+  /** The defaults for new shapes; shown when nothing is selected. */
   style: BoardStyle;
   t: Messages;
   shapeCount: number;
-  onStyleChange: (style: BoardStyle) => void;
+  /** Only the settings that changed. */
+  onStyleChange: (patch: Partial<BoardStyle>) => void;
+  onCommand: (command: BoardCommand) => void;
   onTextChange: (text: string) => void;
   onClear: () => void;
 };
@@ -42,29 +62,56 @@ const inputControlClassName =
   'w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-[color:var(--theme)] focus:ring-2 focus:ring-[rgba(var(--theme-rgb),0.12)]';
 const segmentedClassName = 'inline-flex rounded-lg border border-slate-200/80 dark:border-slate-800/80 bg-slate-50 dark:bg-slate-900/50 p-0.5';
 
-export function Inspector({ selectedShape, style, t, shapeCount, onStyleChange, onTextChange, onClear }: InspectorProps) {
+export function Inspector({ selectedShapes, style: defaultStyle, t, shapeCount, onStyleChange, onCommand, onTextChange, onClear }: InspectorProps) {
   const [openSections, setOpenSections] = useState({
     style: true,
     text: true,
     layers: true,
+    arrange: true,
   });
 
   const toggleSection = (section: keyof typeof openSections) => {
     setOpenSections((prev) => ({ ...prev, [section]: !prev[section] }));
   };
 
-  const patchStyle = (patch: Partial<BoardStyle>) => onStyleChange({ ...style, ...patch });
-  const selectedLabel = selectedShape ? t.shapeLabels[selectedShape.type] : t.defaults;
-  const canEditText = selectedShape?.type === 'sticky' || selectedShape?.type === 'text' || selectedShape?.type === 'rectangle' || selectedShape?.type === 'ellipse';
-  const isConnector = selectedShape?.type === 'connector';
-  const currentTextColor = canEditText && selectedShape && 'textColor' in selectedShape ? selectedShape.textColor ?? style.textColor : style.textColor;
-  const currentFontFamily = canEditText && selectedShape && 'fontFamily' in selectedShape ? selectedShape.fontFamily ?? style.fontFamily : style.fontFamily;
-  const currentFontSize = canEditText && selectedShape && 'fontSize' in selectedShape ? selectedShape.fontSize ?? style.fontSize : style.fontSize;
-  const currentTextAlign = canEditText && selectedShape && 'textAlign' in selectedShape ? selectedShape.textAlign ?? style.textAlign : style.textAlign;
-  const currentVerticalAlign = canEditText && selectedShape && 'verticalAlign' in selectedShape ? selectedShape.verticalAlign ?? style.verticalAlign : style.verticalAlign;
-  const currentLineStyle = isConnector && selectedShape && 'lineStyle' in selectedShape ? selectedShape.lineStyle ?? style.lineStyle : style.lineStyle;
-  const currentArrowHead = isConnector && selectedShape && 'arrowHead' in selectedShape ? selectedShape.arrowHead ?? style.connectorArrowHead : style.connectorArrowHead;
+  // The panel shows what the selection actually has (the defaults when
+  // nothing is selected) and changes one setting at a time.
+  const { style, mixed } = selectionStyle(selectedShapes, defaultStyle);
+  const patchStyle = (patch: Partial<BoardStyle>) => onStyleChange(patch);
+  const selectedShape = selectedShapes.length === 1 ? selectedShapes[0] : undefined;
+  const editableCount = selectedShapes.filter((shape) => !shape.locked).length;
+  const hasLocked = selectedShapes.some((shape) => shape.locked);
+  const hasGroup = selectedShapes.some((shape) => shape.groupId !== undefined);
+  const selectedLabel =
+    selectedShapes.length === 0 ? t.defaults : selectedShape ? t.shapeLabels[selectedShape.type] : t.selectedCount(selectedShapes.length);
+  const canEditText = selectedShapes.some((shape) => shape.type === 'sticky' || shape.type === 'text' || shape.type === 'rectangle' || shape.type === 'ellipse');
+  const isConnector = selectedShapes.some((shape) => shape.type === 'connector');
+  const currentTextColor = style.textColor;
+  const currentFontFamily = style.fontFamily;
+  const currentFontSize = style.fontSize;
+  const currentTextAlign = style.textAlign;
+  const currentVerticalAlign = style.verticalAlign;
+  const currentLineStyle = style.lineStyle;
+  const currentArrowHead = style.connectorArrowHead;
+  const currentRouting = style.connectorRouting;
+  const mixedHint = (key: keyof BoardStyle) => (mixed.has(key) ? <span className="font-normal normal-case text-slate-400"> · {t.mixedValues}</span> : null);
   const iconSize = 14;
+
+  const commandButton = (command: Exclude<BoardCommand, 'toggleLock'>, Icon: ComponentType<{ size?: number }>, enabled = true) => (
+    <Button
+      key={command}
+      type="button"
+      variant="ghost"
+      size="icon-sm"
+      className="size-8 rounded-lg border border-slate-200/80 dark:border-slate-800/80 text-slate-600 dark:text-slate-300 hover:text-[color:var(--theme)] disabled:opacity-40"
+      title={t.commandLabels[command]}
+      aria-label={t.commandLabels[command]}
+      disabled={!enabled}
+      onClick={() => onCommand(command)}
+    >
+      <Icon size={15} />
+    </Button>
+  );
 
   const renderSectionHeader = (title: string, isOpen: boolean, onToggle: () => void) => (
     <button
@@ -93,7 +140,7 @@ export function Inspector({ selectedShape, style, t, shapeCount, onStyleChange, 
         {openSections.style && (
           <div className="grid gap-3.5 animate-in fade-in duration-200">
             <label className={fieldClassName}>
-              <span>{t.fill}</span>
+              <span>{t.fill}{mixedHint('fill')}</span>
               <div className="grid grid-cols-6 gap-2">
                 {colors.map((color) => (
                   <Button
@@ -120,7 +167,7 @@ export function Inspector({ selectedShape, style, t, shapeCount, onStyleChange, 
 
             <div className="grid grid-cols-2 gap-3">
               <label className={fieldClassName}>
-                <span>{t.stroke}</span>
+                <span>{t.stroke}{mixedHint('stroke')}</span>
                 <div className="flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 h-9.5">
                   <input
                     type="color"
@@ -178,6 +225,30 @@ export function Inspector({ selectedShape, style, t, shapeCount, onStyleChange, 
 
             {isConnector && (
               <div className="grid gap-3 border-t border-slate-100 dark:border-slate-800/80 pt-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-500 dark:text-slate-400">{t.connectorRoutingLabel}</span>
+                  <div className={segmentedClassName}>
+                    {([['straight', t.routingStraight, Minus], ['curve', t.routingCurve, Spline]] as const).map(([routing, label, Icon]) => (
+                      <Button
+                        key={routing}
+                        type="button"
+                        variant="ghost"
+                        className={`h-6.5 px-2.5 text-xs rounded-md font-medium transition-all ${
+                          currentRouting === routing
+                            ? 'bg-white dark:bg-slate-850 shadow-sm border border-slate-200/40 dark:border-slate-700/50 text-slate-900 dark:text-slate-100 font-bold'
+                            : 'text-slate-500 hover:text-slate-700'
+                        }`}
+                        title={label}
+                        aria-label={label}
+                        aria-pressed={currentRouting === routing}
+                        onClick={() => patchStyle({ connectorRouting: routing })}
+                      >
+                        <Icon size={iconSize} />
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-500 dark:text-slate-400">{t.lineStyle}</span>
                   <div className={segmentedClassName}>
@@ -391,15 +462,54 @@ export function Inspector({ selectedShape, style, t, shapeCount, onStyleChange, 
                 </div>
               </div>
 
-              <label className={fieldClassName}>
-                <span>{t.content}</span>
-                <Textarea
-                  className={inputControlClassName}
-                  value={selectedShape.text ?? ''}
-                  rows={4}
-                  onChange={(event) => onTextChange(event.target.value)}
-                />
-              </label>
+              {selectedShape && 'text' in selectedShape ? (
+                <label className={fieldClassName}>
+                  <span>{t.content}</span>
+                  <Textarea
+                    className={inputControlClassName}
+                    value={selectedShape.text ?? ''}
+                    rows={4}
+                    onChange={(event) => onTextChange(event.target.value)}
+                  />
+                </label>
+              ) : null}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Section: Arrange (only with a selection) */}
+      {selectedShapes.length > 0 && (
+        <section className="grid gap-3.5">
+          {renderSectionHeader(t.arrange, openSections.arrange, () => toggleSection('arrange'))}
+
+          {openSections.arrange && (
+            <div className="grid gap-2.5 animate-in fade-in duration-200">
+              {editableCount > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {commandButton('bringToFront', ArrowUpToLine)}
+                  {commandButton('bringForward', ArrowUp)}
+                  {commandButton('sendBackward', ArrowDown)}
+                  {commandButton('sendToBack', ArrowDownToLine)}
+                </div>
+              )}
+              {editableCount > 1 && (
+                <div className="flex flex-wrap gap-1">
+                  {commandButton('alignLeft', AlignStartVertical)}
+                  {commandButton('alignCenterX', AlignHorizontalJustifyCenter)}
+                  {commandButton('alignRight', AlignEndVertical)}
+                  {commandButton('alignTop', AlignStartHorizontal)}
+                  {commandButton('alignCenterY', AlignVerticalJustifyCenter)}
+                  {commandButton('alignBottom', AlignEndHorizontal)}
+                  {commandButton('distributeHorizontal', AlignHorizontalDistributeCenter, editableCount > 2)}
+                  {commandButton('distributeVertical', AlignVerticalDistributeCenter, editableCount > 2)}
+                </div>
+              )}
+              <div className="flex flex-wrap gap-1">
+                {editableCount > 1 ? commandButton('group', Group) : null}
+                {editableCount > 0 && hasGroup ? commandButton('ungroup', Ungroup) : null}
+                {hasLocked ? commandButton('unlock', LockOpen) : commandButton('lock', Lock)}
+              </div>
             </div>
           )}
         </section>
@@ -416,7 +526,9 @@ export function Inspector({ selectedShape, style, t, shapeCount, onStyleChange, 
               <span className="font-mono text-[11px] bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded-full">{shapeCount}</span>
             </div>
             <div className="grid min-h-12 gap-1.5">
-              {selectedShape ? (
+              {selectedShapes.length > 1 ? (
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-300">{selectedLabel}</div>
+              ) : selectedShape ? (
                 <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-300">
                   <span>{selectedLabel}</span>
                   <small className="font-mono text-[10px] text-slate-450 dark:text-slate-500">{selectedShape.id}</small>

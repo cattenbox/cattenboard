@@ -21,7 +21,15 @@ export type ConnectorArrowHead = 'none' | 'end' | 'both';
 export type TextHorizontalAlign = 'left' | 'center' | 'right';
 export type TextVerticalAlign = 'top' | 'middle' | 'bottom';
 
-export type BoardShape =
+/** Fields every shape can carry, whatever its type. */
+type ShapeMeta = {
+  /** Locked shapes cannot be selected by click or marquee, moved or edited. */
+  locked?: boolean;
+  /** Shapes sharing a group id are selected and moved together. */
+  groupId?: string;
+};
+
+export type BoardShape = ShapeMeta & (
   | {
       id: string;
       type: 'pen';
@@ -110,7 +118,8 @@ export type BoardShape =
       articleId: string;
       title: string;
       excerpt: string;
-    };
+    }
+);
 
 export type BoardStyle = {
   fill: string;

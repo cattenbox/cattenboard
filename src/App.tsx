@@ -1,5 +1,6 @@
 import { useAuth } from '@clerk/clerk-react';
 import { DEFAULT_BOARD_STYLE } from '@/features/board/defaultStyle';
+import { applyStylePatch } from '@/features/board/shapeStyle';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Outlet, useNavigate, useRouteContext } from '@tanstack/react-router';
@@ -72,7 +73,8 @@ export function App() {
   const [shapes, setShapes] = useState<BoardShape[]>(initialShapes);
   const [history, setHistory] = useState<BoardShape[][]>([initialShapes]);
   const [historyIndex, setHistoryIndex] = useState(0);
-  const [selectedId, setSelectedId] = useState<string>();
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const setSelectedId = useCallback((id?: string) => setSelectedIds(id ? [id] : []), []);
   const [style, setStyle] = useState<BoardStyle>(DEFAULT_BOARD_STYLE);
   const [saveStatus, setSaveStatus] = useState('');
   const [boardChangeVersion, setBoardChangeVersion] = useState(0);
@@ -247,9 +249,15 @@ export function App() {
     });
   }, [t.saveConflict, t.saveConflictDescription, t.saveConflictLoadLatest, t.saveConflictOverwrite]);
 
+  const selectedShapes = useMemo(() => {
+    if (selectedIds.length === 0) return [];
+    const selected = new Set(selectedIds);
+    return shapes.filter((shape) => selected.has(shape.id));
+  }, [selectedIds, shapes]);
+  // The first shape picked: what single-shape panels (text content) act on.
   const selectedShape = useMemo(
-    () => shapes.find((shape) => shape.id === selectedId),
-    [selectedId, shapes],
+    () => selectedShapes.find((shape) => shape.id === selectedIds[0]) ?? selectedShapes[0],
+    [selectedIds, selectedShapes],
   );
   const availableAiBoardAgents = useMemo(
     () => getGenerationAgents(aiBoardAgents),
@@ -950,126 +958,20 @@ export function App() {
     );
   };
 
-  const handleStyleChange = (nextStyle: BoardStyle) => {
-    setStyle(nextStyle);
-
-    if (!selectedShape) return;
-
-    if (
-      selectedShape.type === 'rectangle' ||
-      selectedShape.type === 'ellipse'
-    ) {
-      commitShapes(
-        shapes.map((shape) =>
-          shape.id === selectedShape.id
-            ? {
-                ...shape,
-                fill: nextStyle.fill,
-                stroke: nextStyle.stroke,
-                strokeWidth: nextStyle.strokeWidth,
-                opacity: nextStyle.opacity,
-                textColor: nextStyle.textColor,
-                fontFamily: nextStyle.fontFamily,
-                fontSize: nextStyle.fontSize,
-              }
-            : shape,
-        ),
-      );
-    }
-
-    if (selectedShape.type === 'pen' || selectedShape.type === 'connector') {
-      commitShapes(
-        shapes.map((shape) =>
-          shape.id === selectedShape.id
-            ? {
-                ...shape,
-                stroke: nextStyle.stroke,
-                strokeWidth: nextStyle.strokeWidth,
-                ...(shape.type === 'connector'
-                  ? {
-                      routing: nextStyle.connectorRouting,
-                      lineStyle: nextStyle.lineStyle,
-                      arrowHead: nextStyle.connectorArrowHead,
-                    }
-                  : {}),
-              }
-            : shape,
-        ),
-      );
-    }
-
-    if (selectedShape.type === 'sticky') {
-      commitShapes(
-        shapes.map((shape) =>
-          shape.id === selectedShape.id
-            ? {
-                ...shape,
-                fill: nextStyle.fill,
-                textColor: nextStyle.textColor,
-                fontFamily: nextStyle.fontFamily,
-                fontSize: nextStyle.fontSize,
-              }
-            : shape,
-        ),
-      );
-    }
-
-    if (selectedShape.type === 'text') {
-      commitShapes(
-        shapes.map((shape) =>
-          shape.id === selectedShape.id
-            ? {
-                ...shape,
-                fill: nextStyle.stroke,
-                textColor: nextStyle.textColor,
-                fontFamily: nextStyle.fontFamily,
-                fontSize: nextStyle.fontSize,
-                textAlign: nextStyle.textAlign,
-                verticalAlign: nextStyle.verticalAlign,
-              }
-            : shape,
-        ),
-      );
-    }
-
-    if (
-      selectedShape.type === 'rectangle' ||
-      selectedShape.type === 'ellipse' ||
-      selectedShape.type === 'sticky'
-    ) {
-      commitShapes(
-        shapes.map((shape) =>
-          shape.id === selectedShape.id &&
-          (shape.type === 'rectangle' ||
-            shape.type === 'ellipse' ||
-            shape.type === 'sticky')
-            ? {
-                ...shape,
-                textAlign: nextStyle.textAlign,
-                verticalAlign: nextStyle.verticalAlign,
-              }
-            : shape,
-        ),
-      );
-    }
-
-    if (selectedShape.type === 'image') {
-      commitShapes(
-        shapes.map((shape) =>
-          shape.id === selectedShape.id
-            ? {
-                ...shape,
-                opacity: nextStyle.opacity,
-              }
-            : shape,
-        ),
-      );
-    }
+  // A change in the style panel becomes the default for new shapes and is
+  // applied to everything selected. Only the changed settings are touched, so
+  // the rest of each shape's style stays as it was.
+  const handleStyleChange = (patch: Partial<BoardStyle>) => {
+    setStyle((current) => ({ ...current, ...patch }));
+    if (selectedShapes.length === 0) return;
+    const next = applyStylePatch(shapes, new Set(selectedShapes.map((shape) => shape.id)), patch);
+    if (next.some((shape, index) => shape !== shapes[index])) commitShapes(next);
   };
 
   const handleTextChange = (text: string) => {
     if (
       !selectedShape ||
+      selectedShapes.length !== 1 ||
       (selectedShape.type !== 'sticky' &&
         selectedShape.type !== 'text' &&
         selectedShape.type !== 'rectangle' &&
@@ -1106,7 +1008,9 @@ export function App() {
       position,
       saveStatus,
       scale,
+      selectedIds,
       selectedShape,
+      selectedShapes,
       shapes,
       snapshot,
       style,
@@ -1130,6 +1034,7 @@ export function App() {
       onNewBoard: createNewBoard,
       onRedo: handleRedo,
       onSelect: setSelectedId,
+      onSelectionChange: setSelectedIds,
       onShapesChange: commitShapes,
       onShapesPreview: previewShapes,
       onStyleChange: handleStyleChange,
@@ -1153,7 +1058,7 @@ export function App() {
       handleLanguageChange, handleRedo, handleStyleChange, handleTextChange,
       handleUndo, handleUsageLimitExceeded, history.length, historyIndex,
       language, navigate, notify, position, previewShapes, projectId, resetView,
-      saveBoard, saveStatus, scale, selectedShape, shapes, snapshot, style, t,
+      saveBoard, saveStatus, scale, selectedIds, selectedShape, selectedShapes, setSelectedId, shapes, snapshot, style, t,
       updateViewport, workspaceId,
     ],
   );

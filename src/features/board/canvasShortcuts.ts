@@ -23,18 +23,41 @@ export function toolForKey(key: string): Tool | undefined {
 /** Toggles "keep the current tool after drawing". */
 export const TOOL_LOCK_SHORTCUT = 'Q';
 
-export type CanvasCommand =
-  | 'undo'
-  | 'redo'
+/** Commands that act on the board or the selection; run from keys, the context menu and the style panel. */
+export type BoardCommand =
   | 'copy'
   | 'cut'
   | 'paste'
   | 'duplicate'
-  | 'zoomIn'
-  | 'zoomOut'
-  | 'zoomReset'
-  | 'zoomToFit'
-  | 'zoomToSelection';
+  | 'delete'
+  | 'selectAll'
+  | 'bringToFront'
+  | 'sendToBack'
+  | 'bringForward'
+  | 'sendBackward'
+  | 'group'
+  | 'ungroup'
+  | 'lock'
+  | 'unlock'
+  | 'toggleLock'
+  | 'alignLeft'
+  | 'alignCenterX'
+  | 'alignRight'
+  | 'alignTop'
+  | 'alignCenterY'
+  | 'alignBottom'
+  | 'distributeHorizontal'
+  | 'distributeVertical';
+
+export type ViewCommand = 'zoomIn' | 'zoomOut' | 'zoomReset' | 'zoomToFit' | 'zoomToSelection';
+
+export type CanvasCommand = 'undo' | 'redo' | ViewCommand | BoardCommand;
+
+const VIEW_COMMANDS: ReadonlySet<string> = new Set(['zoomIn', 'zoomOut', 'zoomReset', 'zoomToFit', 'zoomToSelection']);
+
+export function isViewCommand(command: CanvasCommand): command is ViewCommand {
+  return VIEW_COMMANDS.has(command);
+}
 
 type KeyLike = Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'> & { code?: string };
 
@@ -57,7 +80,15 @@ export function commandForKey(event: KeyLike): CanvasCommand | undefined {
   if (key === '0') return 'zoomReset';
 
   if (key === 'z') return event.shiftKey ? 'redo' : 'undo';
+
+  // Stacking order. Shift turns "[" / "]" into "{" / "}", hence the physical key.
+  if (event.code === 'BracketRight' || key === ']') return event.shiftKey ? 'bringToFront' : 'bringForward';
+  if (event.code === 'BracketLeft' || key === '[') return event.shiftKey ? 'sendToBack' : 'sendBackward';
+  if (key === 'g') return event.shiftKey ? 'ungroup' : 'group';
+  if (key === 'l' && event.shiftKey) return 'toggleLock';
+
   if (event.shiftKey) return undefined;
+  if (key === 'a') return 'selectAll';
   if (key === 'y') return 'redo';
   if (key === 'c') return 'copy';
   if (key === 'x') return 'cut';
