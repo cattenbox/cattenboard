@@ -6,7 +6,7 @@ import { MousePointer2 } from 'lucide-react';
 import { Textarea } from '@/components/ui/textarea';
 import { showToast } from '@/lib/notifications';
 import type { BoardShape, Point, Tool } from '@/types';
-import { GRID_SIZE, MAX_SCALE, createId, getFitViewport, getConnectorEndpointsForShapes, getPointer, getRenderedBounds, getShapeBounds, hasPosition, hasBounds, movePositionedShapeInShapes, translateConnectorPoints, getCardinalSide, getCardinalPointForSide, getConnectorPointsForShapes } from '../canvasGeometry';
+import { GRID_SIZE, MAX_SCALE, createId, getFitViewport, getConnectorEndpointsForShapes, getPointer, getRenderedBounds, getShapeBounds, hasPosition, hasBounds, movePositionedShapeInShapes, translateConnectorPoints, getCardinalSide, getCardinalPointForSide, getConnectorPointsForShapes, getShapeCenter } from '../canvasGeometry';
 import type { ConnectorShape } from '../canvasGeometry';
 import type { CanvasBoardProps, EditableShape, SnapPreview, TextEditorState } from '../types';
 import { updateShapeTextAndAutoHeight, estimateMarkdownTextHeight } from '../textSizing';
@@ -57,6 +57,25 @@ const PEN_SIMPLIFY_TOLERANCE = 0.6;
 /** The eraser samples the pointer path at least this often (screen px), so fast strokes do not skip shapes. */
 const ERASER_SAMPLE_DISTANCE = 6;
 const NO_IDS: ReadonlySet<string> = new Set();
+/** Angles the rotate handle is drawn to: the right angles normally, every 15° with Shift. */
+const ROTATION_SNAPS = [0, 90, 180, 270];
+const ROTATION_SNAPS_SHIFT = Array.from({ length: 24 }, (_, index) => index * 15);
+
+/** Degrees in [0, 360) to one decimal; whole turns and near-zero become 0. */
+function normalizeRotation(degrees: number): number {
+  const rounded = Math.round((((degrees % 360) + 360) % 360) * 10) / 10;
+  return rounded === 360 ? 0 : rounded;
+}
+
+/** `shape` with its rotation set, dropping the field when it is zero. */
+function withRotation<T extends BoardShape>(shape: T, degrees: number): T {
+  const rotation = normalizeRotation(degrees);
+  if (rotation === 0) {
+    const { rotation: _rotation, ...rest } = shape;
+    return rest as T;
+  }
+  return { ...shape, rotation };
+}
 const NON_TEXT_INPUT_TYPES: ReadonlySet<string> = new Set(['range', 'color', 'checkbox', 'radio', 'button', 'submit', 'reset', 'file']);
 /** Screen pixels the pointer must travel before a press on the canvas becomes a marquee. */
 const MARQUEE_MIN_DRAG = 4;
@@ -142,6 +161,7 @@ export function CanvasBoard({
   const [loadedImages, setLoadedImages] = useState<Record<string, HTMLImageElement>>({});
   const [textEditor, setTextEditor] = useState<TextEditorState | null>(null);
   const [spacePressed, setSpacePressed] = useState(false);
+  const [shiftHeld, setShiftHeld] = useState(false);
   const [snapPreview, setSnapPreview] = useState<SnapPreview | null>(null);
   const [alignmentGuides, setAlignmentGuides] = useState<AlignmentGuide[]>([]);
   const [marquee, setMarquee] = useState<MarqueeRect | null>(null);
@@ -404,6 +424,7 @@ export function CanvasBoard({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Shift') setShiftHeld(true);
       // Already handled elsewhere, e.g. Escape closing a menu or dialog.
       if (readOnly || event.defaultPrevented) return;
       const target = event.target;
@@ -509,16 +530,24 @@ export function CanvasBoard({
     };
 
     const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.key === 'Shift') setShiftHeld(false);
       if (event.code === 'Space') {
         setSpacePressed(false);
       }
     };
+    // Key-up events are lost when the window loses focus mid-press.
+    const handleBlur = () => {
+      setShiftHeld(false);
+      setSpacePressed(false);
+    };
 
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleBlur);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleBlur);
     };
   }, [effectiveSelectedIds, lockedIds, onShapesChange, readOnly, selectSingle, shapes]);
 
@@ -1028,8 +1057,17 @@ export function CanvasBoard({
     originalHeightRef.current = 'height' in shape ? shape.height : null;
     const width = shape.type === 'text' ? 420 : Math.max(120, Math.abs(shape.width) - 28);
     const height = shape.type === 'text' ? 120 : Math.max(72, Math.abs(shape.height) - 28);
-    const x = (shape.x + (shape.type === 'text' ? 0 : 14)) * scale + position.x;
-    const y = (shape.y + (shape.type === 'text' ? 0 : 14)) * scale + position.y;
+    // The editor itself is never rotated; for a rotated shape it sits upright
+    // over the shape's centre instead of at its (turned) corner.
+    const origin =
+      shape.type !== 'text' && shape.rotation
+        ? (() => {
+            const center = getShapeCenter(shape);
+            return { x: center.x - Math.abs(shape.width) / 2, y: center.y - Math.abs(shape.height) / 2 };
+          })()
+        : { x: shape.x, y: shape.y };
+    const x = (origin.x + (shape.type === 'text' ? 0 : 14)) * scale + position.x;
+    const y = (origin.y + (shape.type === 'text' ? 0 : 14)) * scale + position.y;
 
     setTextEditor({
       shapeId: shape.id,
@@ -1254,13 +1292,17 @@ export function CanvasBoard({
     const node = event.target;
     const scaleX = node.scaleX();
     const scaleY = node.scaleY();
-    const x = node.x();
-    const y = node.y();
-    if (Math.abs(scaleX - 1) < 0.001 && Math.abs(scaleY - 1) < 0.001) return;
-    node.scaleX(1);
-    node.scaleY(1);
+    const rotation = node.rotation();
+    const scaled = Math.abs(scaleX - 1) >= 0.001 || Math.abs(scaleY - 1) >= 0.001;
 
     if (shape.type === 'pen') {
+      // Strokes are not rotated (the handle is hidden for them); keep the node clean regardless.
+      node.rotation(0);
+      if (!scaled) return;
+      const x = node.x();
+      const y = node.y();
+      node.scaleX(1);
+      node.scaleY(1);
       node.position({ x: 0, y: 0 });
       queueTransformCommit((list) =>
         list.map((current) =>
@@ -1272,11 +1314,19 @@ export function CanvasBoard({
       return;
     }
 
+    const rotated = Math.abs(normalizeRotation(rotation) - normalizeRotation(shape.rotation ?? 0)) >= 0.05;
+    if (!scaled && !rotated) return;
+    node.scaleX(1);
+    node.scaleY(1);
+    // Rotating turns the shape around its centre, which moves its origin too.
+    const x = node.x();
+    const y = node.y();
+
     if (shape.type === 'text') {
       queueTransformCommit((list) =>
         list.map((current) =>
           current.id === shape.id && current.type === 'text'
-            ? { ...current, x, y, fontSize: Math.max(8, Math.round((current.fontSize ?? 18) * scaleY)) }
+            ? withRotation({ ...current, x, y, fontSize: scaled ? Math.max(8, Math.round((current.fontSize ?? 18) * scaleY)) : current.fontSize }, rotation)
             : current,
         ),
       );
@@ -1286,16 +1336,20 @@ export function CanvasBoard({
     queueTransformCommit((list) =>
       list.map((current) => {
         if (current.id !== shape.id || !hasBounds(current)) return current;
+        if (!scaled) return withRotation({ ...current, x, y }, rotation);
         const minSize = current.type === 'image' ? 40 : 20;
         const signWidth = current.width < 0 ? -1 : 1;
         const signHeight = current.height < 0 ? -1 : 1;
-        return {
-          ...current,
-          x,
-          y,
-          width: signWidth * Math.max(minSize, Math.abs(current.width * scaleX)),
-          height: signHeight * Math.max(minSize, Math.abs(current.height * scaleY)),
-        } as BoardShape;
+        return withRotation(
+          {
+            ...current,
+            x,
+            y,
+            width: signWidth * Math.max(minSize, Math.abs(current.width * scaleX)),
+            height: signHeight * Math.max(minSize, Math.abs(current.height * scaleY)),
+          } as BoardShape,
+          rotation,
+        );
       }),
     );
   }, [queueTransformCommit]);
@@ -1521,11 +1575,11 @@ export function CanvasBoard({
     const target = shapes.find((shape) => shape.id === snapPreview.targetId);
     if (!target || !hasBounds(target)) return null;
 
-    const bounds = getRenderedBounds(target);
-    const x = Math.min(target.x, target.x + bounds.width) - 8;
-    const y = Math.min(target.y, target.y + bounds.height) - 8;
-    const width = Math.abs(bounds.width) + 16;
-    const height = Math.abs(bounds.height) + 16;
+    const bounds = getShapeBounds(target);
+    const x = bounds.left - 8;
+    const y = bounds.top - 8;
+    const width = bounds.right - bounds.left + 16;
+    const height = bounds.bottom - bounds.top + 16;
 
     return (
       <Group listening={false}>
@@ -1838,6 +1892,13 @@ export function CanvasBoard({
   // Images and text always resize in proportion; other shapes do with Shift.
   const keepRatio = selectedForRatio?.type === 'image' || selectedForRatio?.type === 'text';
 
+  // Pen strokes and connectors are stored as points and do not rotate, so the
+  // handle only shows when everything selected can turn.
+  const canRotate =
+    effectiveSelectedIds.length > 0 &&
+    editableSelectionCount === effectiveSelectedIds.length &&
+    shapes.every((shape) => !selectionSet.has(shape.id) || (shape.type !== 'pen' && shape.type !== 'connector'));
+
   const panning = activeTool === 'hand' || spacePressed;
   const canvasCursor = panning ? undefined : activeTool === 'select' ? (hoverTarget ? 'move' : 'default') : activeTool === 'text' ? 'text' : 'crosshair';
 
@@ -1967,7 +2028,7 @@ export function CanvasBoard({
             ) : null}
             {renderSnapPreview()}
             {renderConnectorHandles()}
-            {readOnly ? null : <Transformer ref={transformerRef} rotateEnabled={false} keepRatio={keepRatio} resizeEnabled={editableSelectionCount === effectiveSelectedIds.length} borderStroke={CANVAS_HANDLE_ACCENT} anchorFill={CANVAS_HANDLE_FILL} anchorStroke={CANVAS_HANDLE_ACCENT} anchorSize={9} />}
+            {readOnly ? null : <Transformer ref={transformerRef} rotateEnabled={canRotate} rotationSnaps={shiftHeld ? ROTATION_SNAPS_SHIFT : ROTATION_SNAPS} rotationSnapTolerance={shiftHeld ? 7.5 : 3} rotateAnchorOffset={28} keepRatio={keepRatio} resizeEnabled={editableSelectionCount === effectiveSelectedIds.length} borderStroke={CANVAS_HANDLE_ACCENT} anchorFill={CANVAS_HANDLE_FILL} anchorStroke={CANVAS_HANDLE_ACCENT} anchorSize={9} />}
           </Group>
         </Layer>
       </Stage>

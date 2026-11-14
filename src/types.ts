@@ -31,6 +31,11 @@ type ShapeMeta = {
   locked?: boolean;
   /** Shapes sharing a group id are selected and moved together. */
   groupId?: string;
+  /**
+   * Clockwise rotation in degrees around the shape's own origin (its x/y),
+   * as Konva applies it. Not used by pen strokes and connectors.
+   */
+  rotation?: number;
 };
 
 export type BoardShape = ShapeMeta & (
