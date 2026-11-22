@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
+import { flushSync } from 'react-dom';
 import { Circle, Group, Layer, Line, Rect, Stage, Transformer } from 'react-konva';
 import Konva from 'konva';
-import { MousePointer2 } from 'lucide-react';
+import { Map as MapIcon, MousePointer2 } from 'lucide-react';
 import { Textarea } from '@/components/ui/textarea';
 import { showToast } from '@/lib/notifications';
 import type { BoardShape, Point, Tool } from '@/types';
@@ -24,11 +25,14 @@ import { isBoxShape, isBoxTool, isTextBearingShape } from '../shapeKinds';
 import { simplifyPoints } from '../simplifyPoints';
 import { CanvasContextMenu } from './CanvasContextMenu';
 import { boxFromDrag, isClickSizedDrag, snapPointToAngle } from '../drawGesture';
-import { ZOOM_STEP, zoomAroundPoint } from '../viewportMath';
-import type { Viewport } from '../viewportMath';
+import { ZOOM_STEP, getPinchViewport, zoomAroundPoint } from '../viewportMath';
+import type { PinchStart, Viewport } from '../viewportMath';
 import { cloneShapes, collectShapesForCopy, insertCopiesBehind } from '../shapeClipboard';
 import { idsInMarquee, mergeSelection, rectFromPoints, translateShapes } from '../selectionGeometry';
 import type { Rect as MarqueeRect } from '../selectionGeometry';
+import { filterVisibleShapes, getBoardShapeRects, screenToWorldRect } from '../boardVisibility';
+import type { BoardShapeRectCache } from '../boardVisibility';
+import { CanvasMinimap } from './CanvasMinimap';
 
 // Konva lets the middle button drag shapes by default; here it pans the canvas.
 Konva.dragButtons = [0];
@@ -77,6 +81,7 @@ function withRotation<T extends BoardShape>(shape: T, degrees: number): T {
   return { ...shape, rotation };
 }
 const NON_TEXT_INPUT_TYPES: ReadonlySet<string> = new Set(['range', 'color', 'checkbox', 'radio', 'button', 'submit', 'reset', 'file']);
+const SPACE_ACTIVATED_SELECTOR = 'button, a[href], summary, [role="button"], [role="checkbox"], [role="switch"], [role="tab"], [role="menuitem"]';
 /** Screen pixels the pointer must travel before a press on the canvas becomes a marquee. */
 const MARQUEE_MIN_DRAG = 4;
 /** Two plain clicks on empty canvas this close in time (ms) and space (screen px) add a text. */
@@ -86,6 +91,8 @@ const CANVAS_DOUBLE_CLICK_DISTANCE = 6;
 const DEFAULT_SHAPE_SIZE = { width: 220, height: 132 };
 const PNG_EXPORT_PADDING = 32;
 const PNG_EXPORT_MAX_SIDE = 8000;
+const CULLING_MIN_SHAPES = 80;
+const CULLING_OVERSCAN_PX = 200;
 
 // Shared by every board in this tab, so shapes can be copied from one board
 // and pasted into another.
@@ -152,14 +159,19 @@ export function CanvasBoard({
   onRegisterCommandRunner,
   onInsertImageFile,
 }: CanvasBoardProps) {
+  const canvasInstructionsId = useId();
   const activeTool: Tool = readOnly ? 'hand' : activeToolProp;
+  const canvasRegionRef = useRef<HTMLElement>(null);
   const stageRef = useRef<Konva.Stage>(null);
   const transformerRef = useRef<Konva.Transformer>(null);
   const contentLayerRef = useRef<Konva.Layer>(null);
   const overlayGroupRef = useRef<Konva.Group>(null);
   const shapeRefs = useRef<Record<string, Konva.Node | null>>({});
+  const shapeRectCacheRef = useRef<BoardShapeRectCache>(new WeakMap());
   const [loadedImages, setLoadedImages] = useState<Record<string, HTMLImageElement>>({});
   const [textEditor, setTextEditor] = useState<TextEditorState | null>(null);
+  const [renderAllForExport, setRenderAllForExport] = useState(false);
+  const [minimapOpen, setMinimapOpen] = useState(true);
   const [spacePressed, setSpacePressed] = useState(false);
   const [shiftHeld, setShiftHeld] = useState(false);
   const [snapPreview, setSnapPreview] = useState<SnapPreview | null>(null);
@@ -190,6 +202,7 @@ export function CanvasBoard({
   // The transformer drags every attached node along with the one under the
   // pointer, so each selected shape reports its own drag events; only the
   // leader's are acted on.
+  const shapeDragActiveRef = useRef(false);
   const groupDragRef = useRef<{
     draggedId: string;
     ids: Set<string>;
@@ -211,6 +224,7 @@ export function CanvasBoard({
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
   const [stageSize, setStageSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
+  const [coarsePointer] = useState(() => window.matchMedia('(pointer: coarse)').matches);
   const textEditorElementRef = useRef<HTMLTextAreaElement | null>(null);
   const originalTextRef = useRef<string | null>(null);
   const originalHeightRef = useRef<number | null>(null);
@@ -231,6 +245,8 @@ export function CanvasBoard({
   const pendingPreviewApplyRef = useRef<(() => void) | null>(null);
   const pendingViewportRef = useRef<{ scale: number; position: Point } | null>(null);
   const viewportRafRef = useRef<number | null>(null);
+  const touchPointsRef = useRef(new Map<number, Point>());
+  const pinchRef = useRef<PinchStart | null>(null);
 
   const propsRef = useRef({ onShapesChange, onShapesPreview, onSelectionChange, onToolChange, onArticleOpen, onViewportChange, onUndo, onRedo, toolLocked, onToolLockChange, onOpenShortcuts, onInsertImageFile });
   propsRef.current = { onShapesChange, onShapesPreview, onSelectionChange, onToolChange, onArticleOpen, onViewportChange, onUndo, onRedo, toolLocked, onToolLockChange, onOpenShortcuts, onInsertImageFile };
@@ -246,6 +262,7 @@ export function CanvasBoard({
   // Single-shape affordances (connector handles) only show for a lone selection.
   const selectedId = selectedIds.length === 1 ? selectedIds[0] : undefined;
   const lockedIds = useMemo(() => new Set(shapes.filter((shape) => shape.locked).map((shape) => shape.id)), [shapes]);
+  const shapeById = useMemo(() => new Map(shapes.map((shape) => [shape.id, shape])), [shapes]);
   const lockedIdsRef = useRef(lockedIds);
   lockedIdsRef.current = lockedIds;
 
@@ -438,6 +455,8 @@ export function CanvasBoard({
         target instanceof HTMLSelectElement ||
         (target instanceof HTMLElement && target.isContentEditable);
       if (onControl && (event.key.startsWith('Arrow') || event.key === 'Tab' || event.key === 'Enter' || event.code === 'Space' || event.key === 'Home' || event.key === 'End')) return;
+      // Space activates a focused button or link instead of starting a pan.
+      if (event.code === 'Space' && target instanceof Element && target.closest(SPACE_ACTIVATED_SELECTOR)) return;
 
       if (!isEditingText && event.code === 'Space') {
         event.preventDefault();
@@ -497,16 +516,22 @@ export function CanvasBoard({
         }
       }
 
-      // Tab / Shift+Tab: cycle selection through shapes
+      // Tab / Shift+Tab: cycle selection through shapes. Only the canvas itself
+      // (or an unfocused page) cycles; other controls keep the native Tab order.
       if (event.key === 'Tab' && shapes.length > 0) {
-        event.preventDefault();
+        if (target !== canvasRegionRef.current && target !== document.body) return;
         const selectableShapes = shapes.filter((s) => s.type !== 'connector' && !s.locked);
         if (selectableShapes.length === 0) return;
         const currentId = effectiveSelectedIds[0];
         const currentIndex = currentId ? selectableShapes.findIndex((s) => s.id === currentId) : -1;
+        // Past either end, let Tab leave the canvas so the minimap and later
+        // controls stay reachable from the keyboard.
+        const atEnd = event.shiftKey ? currentIndex === 0 : currentIndex === selectableShapes.length - 1;
+        if (atEnd) return;
+        event.preventDefault();
         const nextIndex = event.shiftKey
-          ? (currentIndex <= 0 ? selectableShapes.length - 1 : currentIndex - 1)
-          : (currentIndex + 1) % selectableShapes.length;
+          ? (currentIndex < 0 ? selectableShapes.length - 1 : currentIndex - 1)
+          : currentIndex + 1;
         selectSingle(selectableShapes[nextIndex].id);
         return;
       }
@@ -720,6 +745,47 @@ export function CanvasBoard({
 
     const native = event.evt as Partial<PointerEvent> | undefined;
     const button = native?.button ?? 0;
+
+    if (native?.pointerType === 'touch') {
+      touchPointsRef.current.set(native.pointerId ?? 0, { x: native.clientX ?? 0, y: native.clientY ?? 0 });
+      if (pinchRef.current) return;
+
+      if (touchPointsRef.current.size === 2 && !shapeDragActiveRef.current) {
+        event.evt.preventDefault();
+        const draftId = draftIdRef.current;
+        if (draftId) {
+          cancelScheduledPreview();
+          previewShapes(latestShapes().filter((shape) => shape.id !== draftId));
+          previewShapesRef.current = null;
+          draftIdRef.current = null;
+          draftStartRef.current = null;
+          draftFreeRef.current = false;
+          penDraftPointsRef.current = null;
+          setSnapPreview(null);
+        }
+        marqueeRef.current = null;
+        setMarquee(null);
+        eraseRef.current = null;
+        setErasingIds(NO_IDS);
+        stage.stopDrag();
+        stage.draggable(false);
+
+        const [first, second] = Array.from(touchPointsRef.current.values());
+        const current = pendingViewportRef.current ?? { scale, position };
+        pinchRef.current = {
+          distance: Math.hypot(second.x - first.x, second.y - first.y),
+          center: { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 },
+          scale: current.scale,
+          position: current.position,
+        };
+        return;
+      }
+
+      // Do not let a second finger start another draw/select gesture. A shape
+      // already being dragged owns this touch sequence until all fingers lift.
+      if (touchPointsRef.current.size > 1) return;
+    }
+
     // Middle button pans from anywhere, whatever the tool.
     if (button === 1) {
       // (Not preventDefault-ed here: that would also suppress the mouse
@@ -801,6 +867,25 @@ export function CanvasBoard({
   };
 
   const handlePointerMove = (event: Konva.KonvaEventObject<PointerEvent>) => {
+    const native = event.evt as Partial<PointerEvent> | undefined;
+    if (native?.pointerType === 'touch') {
+      touchPointsRef.current.set(native.pointerId ?? 0, { x: native.clientX ?? 0, y: native.clientY ?? 0 });
+      const pinch = pinchRef.current;
+      if (pinch) {
+        event.evt.preventDefault();
+        if (touchPointsRef.current.size >= 2) {
+          const [first, second] = Array.from(touchPointsRef.current.values());
+          const next = getPinchViewport(pinch, {
+            distance: Math.hypot(second.x - first.x, second.y - first.y),
+            center: { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 },
+          });
+          scheduleViewportUpdate(next);
+        }
+        return;
+      }
+      if (touchPointsRef.current.size > 1) return;
+    }
+
     const pendingMarquee = marqueeRef.current;
     if (pendingMarquee) {
       const stage = stageRef.current;
@@ -918,7 +1003,23 @@ export function CanvasBoard({
     setMarquee(null);
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (event: { evt: PointerEvent }) => {
+    const native = event.evt as Partial<PointerEvent> | undefined;
+    if (native?.pointerType === 'touch') {
+      touchPointsRef.current.delete(native.pointerId ?? 0);
+      if (pinchRef.current) {
+        if (touchPointsRef.current.size === 0) {
+          const pending = pendingViewportRef.current;
+          cancelScheduledViewportUpdate();
+          if (pending) onViewportChange(pending);
+          pinchRef.current = null;
+          stageRef.current?.draggable(activeTool === 'hand' || spacePressed);
+        }
+        return;
+      }
+      if (touchPointsRef.current.size > 0) return;
+    }
+
     finishMarquee();
     stageRef.current?.draggable(activeTool === 'hand' || spacePressed);
 
@@ -983,7 +1084,7 @@ export function CanvasBoard({
   // the window); the stage never hears about that. Running this twice for a
   // release over the stage is harmless: the second pass finds nothing pending.
   useEffect(() => {
-    const handleWindowPointerUp = () => handlePointerUpRef.current();
+    const handleWindowPointerUp = (event: PointerEvent) => handlePointerUpRef.current({ evt: event });
     window.addEventListener('pointerup', handleWindowPointerUp);
     window.addEventListener('pointercancel', handleWindowPointerUp);
     return () => {
@@ -1119,6 +1220,7 @@ export function CanvasBoard({
   }, []);
 
   const handleShapeDragStart = useCallback((shape: BoardShape, event: Konva.KonvaEventObject<DragEvent>) => {
+    shapeDragActiveRef.current = true;
     // The transformer starts a drag on every other selected node too; those
     // follow the leader set up below.
     const current = groupDragRef.current;
@@ -1236,6 +1338,7 @@ export function CanvasBoard({
   }, [latestShapes, previewShapes, schedulePreview, showAlignmentGuides]);
 
   const handleShapeDragEnd = useCallback((shape: BoardShape, event: Konva.KonvaEventObject<DragEvent>) => {
+    shapeDragActiveRef.current = false;
     showAlignmentGuides([]);
     const groupDrag = groupDragRef.current;
     if (groupDrag) {
@@ -1415,18 +1518,51 @@ export function CanvasBoard({
     const map = new Map<string, number[]>();
     for (const shape of shapes) {
       if (shape.type === 'connector') {
-        map.set(shape.id, getConnectorPointsForShapes(shape, shapes));
+        map.set(shape.id, getConnectorPointsForShapes(shape, shapeById));
       }
     }
     return map;
-  }, [shapes]);
+  }, [shapeById, shapes]);
+
+  const shapeRectsById = useMemo(
+    () => getBoardShapeRects(shapes, connectorPointsById, shapeRectCacheRef.current),
+    [connectorPointsById, shapes],
+  );
+  const worldViewport = useMemo(
+    () => screenToWorldRect({ scale, position }, stageSize),
+    [position, scale, stageSize],
+  );
+  const cullingViewport = useMemo(
+    () => screenToWorldRect({ scale, position }, stageSize, CULLING_OVERSCAN_PX),
+    [position, scale, stageSize],
+  );
+  const alwaysIncludeIds = useMemo(() => new Set([
+    ...effectiveSelectedIds,
+    ...(textEditor ? [textEditor.shapeId] : []),
+    ...(hoveredId ? [hoveredId] : []),
+  ]), [effectiveSelectedIds, hoveredId, textEditor]);
+  const visibleShapes = useMemo(() => {
+    if (renderAllForExport || shapes.length < CULLING_MIN_SHAPES) return shapes;
+    return filterVisibleShapes(shapes, cullingViewport, alwaysIncludeIds, shapeRectsById);
+  }, [alwaysIncludeIds, cullingViewport, renderAllForExport, shapeRectsById, shapes]);
+  const minimapItems = useMemo(() => shapes.flatMap((shape) => {
+    const rect = shapeRectsById.get(shape.id);
+    if (!rect) return [];
+    const color = 'stroke' in shape ? shape.stroke : 'fill' in shape ? shape.fill : shape.type === 'article' ? '#8b5cf6' : '#94a3b8';
+    return [{
+      id: shape.id,
+      ...rect,
+      color,
+      kind: shape.type === 'pen' || shape.type === 'connector' ? 'line' as const : 'box' as const,
+    }];
+  }), [shapeRectsById, shapes]);
 
   const renderConnectorHandles = () => {
     if (readOnly) return null;
     const connector = shapes.find((shape): shape is ConnectorShape => shape.id === selectedId && shape.type === 'connector');
     if (!connector || connector.locked) return null;
 
-    const { start, end } = getConnectorEndpointsForShapes(connector, shapes);
+    const { start, end } = getConnectorEndpointsForShapes(connector, shapeById);
 
     const handleRadius = 7 / scale;
     const handleStroke = 2 / scale;
@@ -1902,29 +2038,30 @@ export function CanvasBoard({
   const panning = activeTool === 'hand' || spacePressed;
   const canvasCursor = panning ? undefined : activeTool === 'select' ? (hoverTarget ? 'move' : 'default') : activeTool === 'text' ? 'text' : 'crosshair';
 
-  // Renders the shapes (without selection handles or guides) on a white
-  // background, cropped to the content and independent of the current zoom.
+  // Renders every shape, including content outside the current viewport. The
+  // content layer has no editing chrome, so export stays clean at any zoom.
   const exportPng = (): string | null => {
-    const layer = contentLayerRef.current;
-    const overlay = overlayGroupRef.current;
-    if (!layer) return null;
+    if (!contentLayerRef.current) return null;
+    flushScheduledPreview();
+    flushSync(() => setRenderAllForExport(true));
 
-    const rects = latestShapes()
-      .map((shape) => shapeRefs.current[shape.id])
-      .filter((node): node is Konva.Node => node != null)
-      .map((node) => node.getClientRect());
-    if (rects.length === 0) return null;
-
-    const padding = PNG_EXPORT_PADDING * scale;
-    const x = Math.min(...rects.map((rect) => rect.x)) - padding;
-    const y = Math.min(...rects.map((rect) => rect.y)) - padding;
-    const width = Math.max(...rects.map((rect) => rect.x + rect.width)) + padding - x;
-    const height = Math.max(...rects.map((rect) => rect.y + rect.height)) + padding - y;
-    // 2x of the board's natural size, capped so huge boards stay exportable.
-    const pixelRatio = Math.min(2 / scale, PNG_EXPORT_MAX_SIDE / Math.max(width, height));
-
-    overlay?.visible(false);
     try {
+      const layer = contentLayerRef.current;
+      if (!layer) return null;
+      layer.batchDraw();
+      const rects = latestShapes()
+        .map((shape) => shapeRefs.current[shape.id])
+        .filter((node): node is Konva.Node => node != null)
+        .map((node) => node.getClientRect());
+      if (rects.length === 0) return null;
+
+      const padding = PNG_EXPORT_PADDING * scale;
+      const x = Math.min(...rects.map((rect) => rect.x)) - padding;
+      const y = Math.min(...rects.map((rect) => rect.y)) - padding;
+      const width = Math.max(...rects.map((rect) => rect.x + rect.width)) + padding - x;
+      const height = Math.max(...rects.map((rect) => rect.y + rect.height)) + padding - y;
+      // 2x of the board's natural size, capped so huge boards stay exportable.
+      const pixelRatio = Math.min(2 / scale, PNG_EXPORT_MAX_SIDE / Math.max(width, height));
       const content = layer.toCanvas({ x, y, width, height, pixelRatio });
       const output = document.createElement('canvas');
       output.width = content.width;
@@ -1936,7 +2073,7 @@ export function CanvasBoard({
       context.drawImage(content, 0, 0);
       return output.toDataURL('image/png');
     } finally {
-      overlay?.visible(true);
+      flushSync(() => setRenderAllForExport(false));
     }
   };
   const exportPngRef = useRef(exportPng);
@@ -1963,8 +2100,16 @@ export function CanvasBoard({
   return (
     <CanvasContextMenu disabled={readOnly} state={contextMenuState} t={t} onCommand={(command) => runCommandFromUiRef.current(command)}>
     <main
-      className={`absolute inset-0 ${panning ? 'cursor-grab active:cursor-grabbing' : ''}`}
+      ref={canvasRegionRef}
+      className={`absolute inset-0 touch-none outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-600 ${panning ? 'cursor-grab active:cursor-grabbing' : ''}`}
       style={{ ...gridStyle, cursor: canvasCursor }}
+      role="region"
+      aria-label={t.canvasRegion}
+      aria-describedby={canvasInstructionsId}
+      tabIndex={0}
+      onPointerDownCapture={(event) => {
+        if (event.target instanceof HTMLCanvasElement) event.currentTarget.focus({ preventScroll: true });
+      }}
       onMouseDown={(event) => {
         // Keep the middle button for panning instead of the browser's autoscroll.
         if (event.button === 1) event.preventDefault();
@@ -1995,7 +2140,7 @@ export function CanvasBoard({
         onDragEnd={handleStageDragEnd}
       >
         <Layer ref={contentLayerRef}>
-          {shapes.map((shape) => (
+          {visibleShapes.map((shape) => (
             <ShapeNode
               key={shape.id}
               shape={shape}
@@ -2009,7 +2154,9 @@ export function CanvasBoard({
               callbacks={shapeCallbacks}
             />
           ))}
-          {/* Editing chrome: hidden while exporting an image. */}
+        </Layer>
+        {/* A separate layer keeps hover and selection chrome from redrawing board content. */}
+        <Layer>
           <Group ref={overlayGroupRef}>
             {renderAlignmentGuides()}
             {renderHoverHighlight()}
@@ -2028,10 +2175,43 @@ export function CanvasBoard({
             ) : null}
             {renderSnapPreview()}
             {renderConnectorHandles()}
-            {readOnly ? null : <Transformer ref={transformerRef} rotateEnabled={canRotate} rotationSnaps={shiftHeld ? ROTATION_SNAPS_SHIFT : ROTATION_SNAPS} rotationSnapTolerance={shiftHeld ? 7.5 : 3} rotateAnchorOffset={28} keepRatio={keepRatio} resizeEnabled={editableSelectionCount === effectiveSelectedIds.length} borderStroke={CANVAS_HANDLE_ACCENT} anchorFill={CANVAS_HANDLE_FILL} anchorStroke={CANVAS_HANDLE_ACCENT} anchorSize={9} />}
+            {readOnly ? null : <Transformer ref={transformerRef} rotateEnabled={canRotate} rotationSnaps={shiftHeld ? ROTATION_SNAPS_SHIFT : ROTATION_SNAPS} rotationSnapTolerance={shiftHeld ? 7.5 : 3} rotateAnchorOffset={coarsePointer ? 40 : 28} keepRatio={keepRatio} resizeEnabled={editableSelectionCount === effectiveSelectedIds.length} borderStroke={CANVAS_HANDLE_ACCENT} anchorFill={CANVAS_HANDLE_FILL} anchorStroke={CANVAS_HANDLE_ACCENT} anchorSize={coarsePointer ? 16 : 9} />}
           </Group>
         </Layer>
       </Stage>
+      <p id={canvasInstructionsId} className="sr-only">{t.canvasInstructions}</p>
+      <div className="sr-only" aria-live="polite" aria-atomic="true">
+        {t.tools[activeTool]}. {effectiveSelectedIds.length === 0 ? t.noShapesSelected : `${effectiveSelectedIds.length} ${t.shapesSelected}`}
+      </div>
+      <div className="absolute bottom-4 right-4 z-20 flex flex-col items-end gap-2">
+        {minimapOpen && shapes.length > 0 ? (
+          <CanvasMinimap
+            items={minimapItems}
+            viewport={worldViewport}
+            label={t.canvasMinimap}
+            navigationHint={t.minimapNavigationHint}
+            onNavigate={(center) => {
+              scheduleViewportUpdate({
+                scale,
+                position: {
+                  x: stageSize.width / 2 - center.x * scale,
+                  y: stageSize.height / 2 - center.y * scale,
+                },
+              });
+            }}
+          />
+        ) : null}
+        <button
+          type="button"
+          className="glass-panel flex size-9 items-center justify-center rounded-lg text-slate-600 transition-colors hover:text-[color:var(--theme)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-600 dark:text-slate-300"
+          aria-label={minimapOpen ? t.hideMinimap : t.showMinimap}
+          aria-pressed={minimapOpen}
+          title={minimapOpen ? t.hideMinimap : t.showMinimap}
+          onClick={() => setMinimapOpen((open) => !open)}
+        >
+          <MapIcon size={17} />
+        </button>
+      </div>
       {/* Empty canvas hint — shown when no shapes exist and no tool is active */}
       {shapes.length === 0 && activeTool === 'select' && !textEditor ? (
         <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">

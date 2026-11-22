@@ -24,3 +24,23 @@ export function zoomAroundPoint(viewport: Viewport, nextScale: number, anchor: P
     position: { x: anchor.x - worldX * scale, y: anchor.y - worldY * scale },
   };
 }
+
+export type PinchStart = Viewport & { distance: number; center: Point };
+export type PinchCurrent = { distance: number; center: Point };
+
+/** Keep the world point beneath the initial midpoint under the moving midpoint. */
+export function getPinchViewport(start: PinchStart, current: PinchCurrent): Viewport {
+  if (start.distance <= 0 || current.distance <= 0) {
+    return { scale: start.scale, position: start.position };
+  }
+  const scale = clampScale(start.scale * (current.distance / start.distance));
+  const worldX = (start.center.x - start.position.x) / start.scale;
+  const worldY = (start.center.y - start.position.y) / start.scale;
+  return {
+    scale,
+    position: {
+      x: current.center.x - worldX * scale,
+      y: current.center.y - worldY * scale,
+    },
+  };
+}

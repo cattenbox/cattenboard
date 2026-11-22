@@ -50,6 +50,7 @@ describe('canvas shape dragging and bound connectors', () => {
 
     expect(movedSource).toMatchObject({ x: 80, y: 20 });
     expect(getConnectorPointsForShapes(connector, movedShapes).slice(0, 2)).toEqual([180, 60]);
+    expect(getConnectorPointsForShapes(connector, new Map(movedShapes.map((shape) => [shape.id, shape]))).slice(0, 2)).toEqual([180, 60]);
   });
 
   test('live drag position updates still apply to text shapes', () => {

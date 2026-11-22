@@ -194,12 +194,17 @@ export function moveConnectorSegment(points: Point[], segmentIndex: number, delt
 }
 
 export type ConnectorShape = Extract<BoardShape, { type: 'connector' }>;
+export type ShapeCollection = BoardShape[] | ReadonlyMap<string, BoardShape>;
 
-export function getConnectorPointsForShapes(connector: ConnectorShape, shapes: BoardShape[]) {
+export function getConnectorPointsForShapes(connector: ConnectorShape, shapes: ShapeCollection) {
   const rawStart = { x: connector.points[0] ?? 0, y: connector.points[1] ?? 0 };
   const rawEnd = { x: connector.points[connector.points.length - 2] ?? rawStart.x, y: connector.points[connector.points.length - 1] ?? rawStart.y };
   const findBoundShape = (shapeId?: string) => {
-    const shape = shapeId ? shapes.find((item) => item.id === shapeId) : undefined;
+    const shape = shapeId
+      ? Array.isArray(shapes)
+        ? shapes.find((item) => item.id === shapeId)
+        : shapes.get(shapeId)
+      : undefined;
     return shape && hasBounds(shape) ? shape : undefined;
   };
   const startTarget = findBoundShape(connector.startBindingId);
@@ -235,7 +240,7 @@ export function getConnectorPointsForShapes(connector: ConnectorShape, shapes: B
   return makeConnectorPoints(start, end, connector.routing);
 }
 
-export function getConnectorEndpointsForShapes(connector: ConnectorShape, shapes: BoardShape[]) {
+export function getConnectorEndpointsForShapes(connector: ConnectorShape, shapes: ShapeCollection) {
   const points = getConnectorPointsForShapes(connector, shapes);
   return {
     start: { x: points[0] ?? 0, y: points[1] ?? 0 },

@@ -1,5 +1,6 @@
 import { useAuth } from '@clerk/clerk-react';
 import { DEFAULT_BOARD_STYLE } from '@/features/board/defaultStyle';
+import { useBoardHistory } from '@/features/board/useBoardHistory';
 import { applyStylePatch } from '@/features/board/shapeStyle';
 import { isTextBearingShape } from '@/features/board/shapeKinds';
 import { validateFile } from '@/lib/fileValidation';
@@ -72,9 +73,6 @@ export function App() {
   const [projectId, setProjectId] = useState('default');
   const [boardName, setBoardName] = useState<string>(() => t.appTitle);
   const [activeTool, setActiveTool] = useState<Tool>('select');
-  const [shapes, setShapes] = useState<BoardShape[]>(initialShapes);
-  const [history, setHistory] = useState<BoardShape[][]>([initialShapes]);
-  const [historyIndex, setHistoryIndex] = useState(0);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const setSelectedId = useCallback((id?: string) => setSelectedIds(id ? [id] : []), []);
   const [style, setStyle] = useState<BoardStyle>(DEFAULT_BOARD_STYLE);
@@ -208,6 +206,18 @@ export function App() {
     boardChangeVersionRef.current += 1;
     setBoardChangeVersion(boardChangeVersionRef.current);
   }, []);
+
+  const {
+    shapes,
+    canUndo,
+    canRedo,
+    previewShapes,
+    commitShapes,
+    undoHistory,
+    redoHistory,
+    resetHistory,
+    replaceCurrentShapes,
+  } = useBoardHistory({ initialShapes, markBoardDirty });
 
   const markBoardSaved = useCallback(
     (version = boardChangeVersionRef.current) => {
@@ -402,9 +412,7 @@ export function App() {
     setWorkspaceId(nextSnapshot.workspaceId || 'default');
     setProjectId(nextSnapshot.projectId || 'default');
     setBoardName(nextSnapshot.name || t.appTitle);
-    setShapes(nextSnapshot.shapes);
-    setHistory([nextSnapshot.shapes]);
-    setHistoryIndex(0);
+    resetHistory(nextSnapshot.shapes);
     setScale(nextSnapshot.viewport.scale);
     setPosition(nextSnapshot.viewport.position);
     setSelectedId(undefined);
@@ -542,62 +550,17 @@ export function App() {
       });
 
     const nextShapes = translateSeedContent(shapes);
-    setShapes(nextShapes);
-    setHistory((current) =>
-      current.map((entry, index) =>
-        index === historyIndex ? nextShapes : entry,
-      ),
-    );
+    replaceCurrentShapes(nextShapes);
     markBoardDirty();
     onLanguageChange(nextLanguage);
   };
 
-  // Live gesture updates (drag/draw/typing). Keeps the canvas responsive
-  // without flooding undo history or the autosave timer; the gesture's final
-  // state arrives through commitShapes.
-  const previewShapes = useCallback((nextShapes: BoardShape[]) => {
-    setShapes(nextShapes);
-  }, []);
-
-  // Mirrors historyIndex but advances synchronously, so several commits in
-  // one event (before React re-renders) each append after the previous one
-  // instead of all branching from the same stale index.
-  const historyIndexRef = useRef(historyIndex);
-  historyIndexRef.current = historyIndex;
-
-  const commitShapes = useCallback(
-    (nextShapes: BoardShape[]) => {
-      const baseIndex = historyIndexRef.current;
-      const nextIndex = Math.min(baseIndex + 1, 79);
-      historyIndexRef.current = nextIndex;
-      setShapes(nextShapes);
-      setHistory((current) => {
-        const next = current.slice(0, baseIndex + 1);
-        next.push(nextShapes);
-        return next.slice(-80);
-      });
-      setHistoryIndex(nextIndex);
-      markBoardDirty();
-    },
-    [markBoardDirty],
-  );
-
   const handleUndo = () => {
-    if (historyIndex === 0) return;
-    const nextIndex = historyIndex - 1;
-    setHistoryIndex(nextIndex);
-    setShapes(history[nextIndex]);
-    setSelectedId(undefined);
-    markBoardDirty();
+    if (undoHistory()) setSelectedId(undefined);
   };
 
   const handleRedo = () => {
-    if (historyIndex >= history.length - 1) return;
-    const nextIndex = historyIndex + 1;
-    setHistoryIndex(nextIndex);
-    setShapes(history[nextIndex]);
-    setSelectedId(undefined);
-    markBoardDirty();
+    if (redoHistory()) setSelectedId(undefined);
   };
 
   const updateViewport = ({
@@ -640,9 +603,7 @@ export function App() {
     applyBoardId(emptyBoardId);
     setWorkspaceId(scope?.workspaceId || 'default');
     setProjectId(scope?.projectId || 'default');
-    setShapes(emptyShapes);
-    setHistory([emptyShapes]);
-    setHistoryIndex(0);
+    resetHistory(emptyShapes);
     setSelectedId(undefined);
     setActiveTool('select');
     setBoardName(t.appTitle);
@@ -955,9 +916,7 @@ export function App() {
           setWorkspaceId(workspaceId);
           setProjectId(projectId);
           setBoardName(generatedName);
-          setShapes(nextShapes);
-          setHistory([nextShapes]);
-          setHistoryIndex(0);
+          resetHistory(nextShapes);
           setSelectedId(undefined);
           setActiveTool('select');
           setScale(1);
@@ -1008,8 +967,8 @@ export function App() {
       activeTool,
       boardName,
       boardSaving,
-      canRedo: historyIndex < history.length - 1,
-      canUndo: historyIndex > 0,
+      canRedo,
+      canUndo,
       position,
       saveStatus,
       scale,
@@ -1059,10 +1018,10 @@ export function App() {
       notify,
     }),
     [
-      activeTool, apiEndpoint, authEnabled, boardName, boardSaving, clearBoard,
+      activeTool, apiEndpoint, authEnabled, boardName, boardSaving, canRedo, canUndo, clearBoard,
       commitShapes, createNewBoard, exportBoard, handleBoardNameChange,
       handleLanguageChange, handleRedo, handleStyleChange, handleTextChange,
-      handleUndo, handleUsageLimitExceeded, history.length, historyIndex,
+      handleUndo, handleUsageLimitExceeded,
       language, navigate, notify, position, previewShapes, projectId, resetView,
       saveBoard, saveStatus, scale, selectedIds, selectedShape, selectedShapes, setSelectedId, shapes, snapshot, style, t,
       updateViewport, workspaceId,
