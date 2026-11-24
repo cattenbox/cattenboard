@@ -12,7 +12,7 @@ import { TableRow } from '@tiptap/extension-table-row';
 import { TextStyle } from '@tiptap/extension-text-style';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import { Check, ClipboardCopy, Code2, Copy, FolderOpen, Heading1, Heading2, Heading3, ImagePlus, List as ListIcon, ListOrdered, MessageSquare, Minus, Pilcrow, Quote, Save, Share2, Sparkles, Table2 } from 'lucide-react';
+import { Check, ClipboardCopy, Code2, Copy, FolderOpen, Heading1, Heading2, Heading3, ImagePlus, List as ListIcon, ListOrdered, MessageSquare, Minus, Pilcrow, Quote, Save, Share2, Sparkles, Table2, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Extension, type JSONContent } from '@tiptap/core';
 import { Plugin } from '@tiptap/pm/state';
@@ -29,7 +29,9 @@ import type { SlashCommand, SlashMenuState } from '../articleEditorConfig';
 import { BoardEmbedNode, CalloutNode } from '../articleEditorExtensions';
 import { filterSlashCommands, nextSlashIndex, slashMenuKeyAction } from '../slashCommands';
 import type { ArticleLibraryProps } from '../types';
+import { useDismiss } from '../useDismiss';
 import { ArticleBubbleMenu } from './ArticleBubbleMenu';
+import { ArticleLinkPopover, articleLinkPopoverWidth } from './ArticleLinkPopover';
 import { ArticleEditorSkeleton } from './ArticleSkeletons';
 
 const articleEditorSurfaceClassName = [
@@ -132,6 +134,11 @@ export function ArticleEditor({
   // TipTap reads editorProps once; this ref always points at the latest handler.
   const slashKeyHandlerRef = useRef<(event: KeyboardEvent) => boolean>(() => false);
   const slashMenuRef = useRef<HTMLDivElement>(null);
+  const [linkPopover, setLinkPopover] = useState<{ url: string; hasLink: boolean; x: number; y: number } | null>(null);
+  const boardPickerRef = useRef<HTMLDivElement>(null);
+  const aiPromptRef = useRef<HTMLDivElement>(null);
+  useDismiss(boardPickerOpen, () => setBoardPickerOpen(false), boardPickerRef);
+  useDismiss(aiPromptOpen && !generatingContent, () => setAiPromptOpen(false), aiPromptRef);
   const articleChangeVersionRef = useRef(0);
   const lastSavedArticleVersionRef = useRef(0);
   const articleLoadingRef = useRef(Boolean(articleId));
@@ -189,6 +196,7 @@ export function ArticleEditor({
           setBoardPickerOpen(false);
           setAiPromptOpen(false);
           setColorMenuOpen(null);
+          setLinkPopover(null);
           return true;
         }
         if (event.key === 'ArrowUp') {
@@ -375,16 +383,26 @@ export function ArticleEditor({
   const setSelectedLink = () => {
     if (!editor) return;
 
-    const previousUrl = editor.getAttributes('link').href as string | undefined;
-    const url = window.prompt(t.linkPrompt, previousUrl ?? '');
-    if (url === null) return;
+    const { from, to } = editor.state.selection;
+    const start = editor.view.coordsAtPos(from);
+    const end = editor.view.coordsAtPos(to);
+    const margin = 12;
+    setLinkPopover({
+      url: (editor.getAttributes('link').href as string | undefined) ?? '',
+      hasLink: editor.isActive('link'),
+      x: Math.min(Math.max(start.left, margin), window.innerWidth - articleLinkPopoverWidth - margin),
+      y: Math.min(end.bottom + 8, window.innerHeight - 140),
+    });
+  };
 
-    if (!url.trim()) {
-      editor.chain().focus().unsetLink().run();
-      return;
-    }
+  const applySelectedLink = (href: string) => {
+    editor?.chain().focus().extendMarkRange('link').setLink({ href }).run();
+    setLinkPopover(null);
+  };
 
-    editor.chain().focus().extendMarkRange('link').setLink({ href: url.trim() }).run();
+  const removeSelectedLink = () => {
+    editor?.chain().focus().extendMarkRange('link').unsetLink().run();
+    setLinkPopover(null);
   };
 
   const generateContent = async () => {
@@ -860,8 +878,20 @@ export function ArticleEditor({
             setImageInsertOpen={setImageInsertOpen}
           />
         ) : null}
+        {linkPopover && !articleLoading ? (
+          <ArticleLinkPopover
+            initialUrl={linkPopover.url}
+            hasLink={linkPopover.hasLink}
+            x={linkPopover.x}
+            y={linkPopover.y}
+            t={t}
+            onApply={applySelectedLink}
+            onRemove={removeSelectedLink}
+            onClose={() => setLinkPopover(null)}
+          />
+        ) : null}
         {aiPromptOpen && !articleLoading ? (
-          <div className="fixed left-1/2 top-28 z-[130] grid w-[min(520px,calc(100vw-40px))] -translate-x-1/2 gap-2 rounded-lg border border-slate-200 bg-white p-4 shadow-xl" role="dialog" aria-label={t.commandAiWrite}>
+          <div ref={aiPromptRef} className="fixed left-1/2 top-28 z-[130] grid w-[min(520px,calc(100vw-40px))] -translate-x-1/2 gap-2 rounded-lg border border-slate-200 bg-white p-4 shadow-xl" role="dialog" aria-label={t.commandAiWrite}>
             <div>
               <Sparkles size={16} />
               <strong>{t.commandAiWrite}</strong>
@@ -890,7 +920,18 @@ export function ArticleEditor({
           </div>
         ) : null}
         {boardPickerOpen && !articleLoading ? (
-          <div className="fixed left-1/2 top-28 z-[130] grid w-[min(520px,calc(100vw-40px))] -translate-x-1/2 gap-2 rounded-lg border border-slate-200 bg-white p-2 shadow-xl">
+          <div
+            ref={boardPickerRef}
+            role="dialog"
+            aria-label={t.insertBoard}
+            className="fixed left-1/2 top-28 z-[130] grid w-[min(520px,calc(100vw-40px))] -translate-x-1/2 gap-2 rounded-lg border border-slate-200 bg-white p-2 shadow-xl"
+          >
+            <div className="flex items-center justify-between gap-2 px-2 pt-1">
+              <strong className="text-sm font-semibold text-slate-900">{t.insertBoard}</strong>
+              <Button type="button" variant="ghost" size="icon-sm" aria-label={t.close} title={t.close} onClick={() => setBoardPickerOpen(false)}>
+                <X size={14} />
+              </Button>
+            </div>
             {availableBoards.length === 0 ? <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">{t.noAvailableBoards}</div> : null}
             {availableBoards.map((board) => (
               <Button key={board.boardId} type="button" variant="ghost" className={articleCommandItemClassName} onClick={() => insertBoardEmbed(board)}>
