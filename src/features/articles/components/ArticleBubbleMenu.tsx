@@ -1,11 +1,13 @@
 import type { Dispatch, SetStateAction } from 'react';
 import type { Editor } from '@tiptap/core';
+import { useEditorState } from '@tiptap/react';
 import { BubbleMenu } from '@tiptap/react/menus';
 import { Bold, ImagePlus, Italic, Link as LinkIcon, List as ListIcon, ListOrdered, Minus, Palette, Quote, Sparkles, Table2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import type { Messages } from '@/i18n';
 import { fontFamilies, highlightColors, textColors } from '../articleEditorConfig';
+import { readFormatState, toggleButtonState } from '../articleFormatState';
 
 type ArticleBubbleMenuProps = {
   activeHighlightColor: string;
@@ -32,10 +34,12 @@ export function ArticleBubbleMenu({
   setColorMenuOpen,
   setImageInsertOpen,
 }: ArticleBubbleMenuProps) {
+  const formatState = useEditorState({ editor, selector: ({ editor: current }) => readFormatState(current) });
+
   return (
     <BubbleMenu editor={editor} options={{ placement: 'top', offset: 8 }} className="fixed z-[130] flex items-center gap-1.5 rounded-xl glass-strong p-1.5">
       <Select
-        value={editor.isActive('heading', { level: 1 }) ? 'h1' : editor.isActive('heading', { level: 2 }) ? 'h2' : editor.isActive('heading', { level: 3 }) ? 'h3' : 'paragraph'}
+        value={formatState.block}
         disabled={toolbarDisabled}
         onValueChange={(value) => {
           if (value === 'h1') editor.chain().focus().toggleHeading({ level: 1 }).run();
@@ -67,33 +71,33 @@ export function ArticleBubbleMenu({
         </SelectContent>
       </Select>
       <span className="h-4 w-px bg-slate-200 dark:bg-slate-800" />
-      <Button type="button" variant="ghost" size="icon-sm" title="Bold" disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleBold().run()}>
+      <Button type="button" variant="ghost" size="icon-sm" title={t.formatBold} aria-label={t.formatBold} {...toggleButtonState(formatState.bold)} disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleBold().run()}>
         <Bold size={14} />
       </Button>
-      <Button type="button" variant="ghost" size="icon-sm" title="Italic" disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleItalic().run()}>
+      <Button type="button" variant="ghost" size="icon-sm" title={t.formatItalic} aria-label={t.formatItalic} {...toggleButtonState(formatState.italic)} disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleItalic().run()}>
         <Italic size={14} />
       </Button>
       <span className="h-4 w-px bg-slate-200 dark:bg-slate-800" />
-      <Button type="button" variant="ghost" size="icon-sm" title="Bullet list" disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleBulletList().run()}>
+      <Button type="button" variant="ghost" size="icon-sm" title={t.commandBulletedList} aria-label={t.commandBulletedList} {...toggleButtonState(formatState.bulletList)} disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleBulletList().run()}>
         <ListIcon size={14} />
       </Button>
-      <Button type="button" variant="ghost" size="icon-sm" title="Numbered list" disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleOrderedList().run()}>
+      <Button type="button" variant="ghost" size="icon-sm" title={t.commandNumberedList} aria-label={t.commandNumberedList} {...toggleButtonState(formatState.orderedList)} disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleOrderedList().run()}>
         <ListOrdered size={14} />
       </Button>
-      <Button type="button" variant="ghost" size="icon-sm" title="Quote" disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleBlockquote().run()}>
+      <Button type="button" variant="ghost" size="icon-sm" title={t.commandQuote} aria-label={t.commandQuote} {...toggleButtonState(formatState.blockquote)} disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleBlockquote().run()}>
         <Quote size={14} />
       </Button>
       <span className="h-4 w-px bg-slate-200 dark:bg-slate-800" />
-      <Button type="button" variant="ghost" size="icon-sm" title={t.setLink} disabled={toolbarDisabled} onClick={onSetSelectedLink}>
+      <Button type="button" variant="ghost" size="icon-sm" title={t.setLink} aria-label={t.setLink} {...toggleButtonState(formatState.link)} disabled={toolbarDisabled} onClick={onSetSelectedLink}>
         <LinkIcon size={14} />
       </Button>
-      <Button type="button" variant="ghost" size="icon-sm" title={t.removeLink} disabled={toolbarDisabled || !editor.isActive('link')} onClick={() => editor.chain().focus().unsetLink().run()}>
+      <Button type="button" variant="ghost" size="icon-sm" title={t.removeLink} aria-label={t.removeLink} disabled={toolbarDisabled || !formatState.link} onClick={() => editor.chain().focus().extendMarkRange('link').unsetLink().run()}>
         <Minus size={14} />
       </Button>
-      <Button type="button" variant="ghost" size="icon-sm" title={t.commandImage} disabled={toolbarDisabled} onClick={() => setImageInsertOpen(true)}>
+      <Button type="button" variant="ghost" size="icon-sm" title={t.commandImage} aria-label={t.commandImage} disabled={toolbarDisabled} onClick={() => setImageInsertOpen(true)}>
         <ImagePlus size={14} />
       </Button>
-      <Button type="button" variant="ghost" size="icon-sm" title={t.commandTable} disabled={toolbarDisabled} onClick={() => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()}>
+      <Button type="button" variant="ghost" size="icon-sm" title={t.commandTable} aria-label={t.commandTable} disabled={toolbarDisabled} onClick={() => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()}>
         <Table2 size={14} />
       </Button>
       <span className="h-4 w-px bg-slate-200 dark:bg-slate-800" />
@@ -197,8 +201,9 @@ export function ArticleBubbleMenu({
           </div>
         ) : null}
       </div>
-      <Button type="button" disabled={toolbarDisabled} onClick={onOptimizeSelection}>
+      <Button type="button" size="sm" title={t.optimizeSelectedText} aria-label={t.optimizeSelectedText} disabled={toolbarDisabled} onClick={onOptimizeSelection}>
         <Sparkles size={14} />
+        {t.aiImproveShort}
       </Button>
     </BubbleMenu>
   );
