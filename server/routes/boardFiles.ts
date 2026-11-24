@@ -1,0 +1,113 @@
+import * as Sentry from '@sentry/bun';
+import { and, eq } from 'drizzle-orm';
+import { Hono } from 'hono';
+import type { Context } from 'hono';
+import { db } from '../db/client';
+import { boardFiles } from '../db/schema';
+import { logger } from '../logger';
+import { getAuthScope } from '../lib/auth';
+import { deleteAsset, isStorageEnabled, publicUrl, uploadAsset } from '../storage';
+import {
+  BOARD_FILE_IMMUTABLE_CACHE,
+  boardFileStorageKey,
+  createBoardFileId,
+  decodeBoardFileDataUrl,
+  isBoardFileId,
+  isBoardFileOwnerId,
+  serializeBoardFile,
+} from '../boardFiles';
+
+export const boardFilesRoutes = new Hono();
+
+const fileSummaryColumns = {
+  fileId: boardFiles.fileId,
+  mimeType: boardFiles.mimeType,
+  byteSize: boardFiles.byteSize,
+  storageKey: boardFiles.storageKey,
+};
+
+const notFound = (context: Context) => context.json({ error: 'Not found' }, 404);
+
+async function findBySha256(ownerId: string, sha256: string) {
+  const [existing] = await db
+    .select(fileSummaryColumns)
+    .from(boardFiles)
+    .where(and(eq(boardFiles.ownerId, ownerId), eq(boardFiles.sha256, sha256)))
+    .limit(1);
+  return existing;
+}
+
+boardFilesRoutes.post('/board-files', async (context) => {
+  try {
+    const body = (await context.req.json().catch(() => ({}))) as { dataUrl?: unknown; workspaceId?: unknown };
+    const auth = await getAuthScope(context.req.header('authorization'), typeof body.workspaceId === 'string' ? body.workspaceId : undefined);
+    if (!auth.ok) return context.json({ error: auth.error }, auth.status);
+
+    const decoded = decodeBoardFileDataUrl(body.dataUrl);
+    if (!decoded.ok) return context.json({ error: decoded.error }, decoded.error === 'file_too_large' ? 413 : 400);
+
+    const ownerId = auth.scope.dataOwnerId;
+    const { bytes, mimeType, extension, sha256 } = decoded.file;
+
+    const existing = await findBySha256(ownerId, sha256);
+    if (existing) return context.json(serializeBoardFile(existing, ownerId, publicUrl));
+
+    const fileId = createBoardFileId();
+    // The extension comes from the sniffed/allowlisted type, never from the client.
+    const storageKey = isStorageEnabled() ? boardFileStorageKey(ownerId, fileId, extension) : null;
+    if (storageKey) await uploadAsset(storageKey, Buffer.from(bytes), mimeType, BOARD_FILE_IMMUTABLE_CACHE);
+
+    const inserted = await db
+      .insert(boardFiles)
+      .values({ ownerId, fileId, mimeType, byteSize: bytes.length, sha256, storageKey, data: storageKey ? null : Buffer.from(bytes) })
+      .onConflictDoNothing({ target: [boardFiles.ownerId, boardFiles.sha256] })
+      .returning(fileSummaryColumns);
+
+    if (inserted[0]) return context.json(serializeBoardFile(inserted[0], ownerId, publicUrl));
+
+    // A concurrent upload of the same bytes won the (owner_id, sha256) race.
+    // Keeping a second copy would defeat dedupe, so save ours only if the row exists.
+    if (storageKey) await deleteAsset(storageKey).catch((error) => logger.error(error));
+    const winner = await findBySha256(ownerId, sha256);
+    if (!winner) return context.json({ error: 'Failed to save board file' }, 500);
+    return context.json(serializeBoardFile(winner, ownerId, publicUrl));
+  } catch (error) {
+    logger.error(error);
+    Sentry.captureException(error);
+    return context.json({ error: 'Failed to save board file' }, 500);
+  }
+});
+
+// Public by design: shared boards render these images without a session, and
+// the PNG exporter needs a CORS-readable response. The 128-bit id is the secret.
+boardFilesRoutes.get('/board-files/:ownerId/:fileId', async (context) => {
+  try {
+    const ownerId = context.req.param('ownerId');
+    const fileId = context.req.param('fileId');
+    if (!isBoardFileOwnerId(ownerId) || !isBoardFileId(fileId)) return notFound(context);
+
+    const [record] = await db
+      .select({ mimeType: boardFiles.mimeType, storageKey: boardFiles.storageKey, data: boardFiles.data })
+      .from(boardFiles)
+      .where(and(eq(boardFiles.ownerId, ownerId), eq(boardFiles.fileId, fileId)))
+      .limit(1);
+    if (!record) return notFound(context);
+
+    if (record.storageKey) {
+      context.header('Cache-Control', 'public, max-age=86400');
+      context.header('Access-Control-Allow-Origin', '*');
+      return context.redirect(publicUrl(record.storageKey), 302);
+    }
+
+    if (!record.data) return notFound(context);
+    return context.body(new Uint8Array(record.data), 200, {
+      'Content-Type': record.mimeType,
+      'Cache-Control': BOARD_FILE_IMMUTABLE_CACHE,
+      'Access-Control-Allow-Origin': '*',
+    });
+  } catch (error) {
+    logger.error(error);
+    Sentry.captureException(error);
+    return context.json({ error: 'Failed to load board file' }, 500);
+  }
+});

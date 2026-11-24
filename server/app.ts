@@ -19,6 +19,7 @@ import { boardsRoutes } from './routes/boards';
 import { articlesRoutes } from './routes/articles';
 import { publicRoutes } from './routes/public';
 import { assetsRoutes } from './routes/assets';
+import { boardFilesRoutes } from './routes/boardFiles';
 
 export const app = new Hono();
 
@@ -107,6 +108,7 @@ app.route('/', boardsRoutes);
 app.route('/', articlesRoutes);
 app.route('/', publicRoutes);
 app.route('/', assetsRoutes);
+app.route('/', boardFilesRoutes);
 
 // Serve frontend only when dist/ exists (skipped in API-only deploys)
 if (existsSync('./dist/index.html')) {

@@ -180,6 +180,13 @@ export function buildGeneratedDiagramShapes(diagram: GeneratedDiagram, name: str
       strokeWidth: 3,
       routing: 'curve',
       lineStyle: 'solid',
+      ...(edge.label?.trim() ? {
+        label: edge.label.trim().slice(0, 60),
+        fontSize: 15,
+        textColor: '#334155',
+        fontFamily: 'Inter, ui-sans-serif, system-ui',
+      } : {}),
+
       startBindingId: `diagram-node-${edge.from}`,
       endBindingId: `diagram-node-${edge.to}`,
     };

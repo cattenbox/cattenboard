@@ -37,6 +37,8 @@ type ImageInsertModalProps = {
   t: Messages;
   onClose: () => void;
   onInsert: (src: string, name: string) => void;
+  /** Batch-aware board insertion; callers without it (articles) keep their original single-image path. */
+  onInsertFiles?: (files: File[]) => void;
   onUsageLimitExceeded: () => void;
 };
 
@@ -277,7 +279,7 @@ function AuthenticatedImageTabs({
   return null;
 }
 
-export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInsert, onUsageLimitExceeded }: ImageInsertModalProps) {
+export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInsert, onInsertFiles, onUsageLimitExceeded }: ImageInsertModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [activeTab, setActiveTab] = useState<'library' | 'upload' | 'generate'>('library');
   const [dragActive, setDragActive] = useState(false);
@@ -292,9 +294,19 @@ export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInser
   };
 
   const uploadFiles = async (files: FileList | File[] | null) => {
-    const file = Array.from(files ?? [])[0];
-    if (!file) return;
+    const selected = Array.from(files ?? []);
+    if (selected.length === 0) return;
 
+    if (onInsertFiles) {
+      // App owns validation, compression, upload and fallback toasts; the modal
+      // can close once its files are handed off.
+      onInsertFiles(selected);
+      onClose();
+      return;
+    }
+
+    // ArticleEditor inserts inline article images, explicitly out of board-file scope.
+    const file = selected[0];
     const validation = validateFile(file, ['image']);
     if (!validation.isValid) {
       const errorKey = validation.errorKey;
@@ -302,11 +314,9 @@ export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInser
       setRequestStatus(errorMsg || t.unsupportedAsset, 'warning');
       return;
     }
-
     setLoading(true);
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      onInsert(dataUrl, file.name);
+      onInsert(await readFileAsDataUrl(file), file.name);
       showToast(t.imported, 'success');
       onClose();
     } catch {
@@ -349,6 +359,7 @@ export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInser
           className="hidden"
           type="file"
           accept={IMAGE_ACCEPT}
+          multiple
           onChange={(event) => {
             void uploadFiles(event.target.files);
             event.target.value = '';

@@ -1,3 +1,4 @@
+import { resolveConnectorStoredPoints } from './canvasGeometry';
 import type { BoardShape } from '@/types';
 
 /**
@@ -12,6 +13,7 @@ export function cloneShapes(
   shapes: BoardShape[],
   offset: { x: number; y: number },
   createId: (prefix: string) => string,
+  sourceShapes: BoardShape[] = shapes,
 ): BoardShape[] {
   const idMap = new Map(shapes.map((shape) => [shape.id, createId(shape.type)]));
   const groupIdMap = new Map<string, string>();
@@ -38,11 +40,13 @@ export function cloneShapes(
       return {
         ...shape,
         id,
-        points: shiftPoints(shape.points, offset),
+        points: shiftPoints(resolveConnectorStoredPoints(shape, sourceShapes), offset),
         startBindingId,
         startBindingPoint: startBindingId ? shape.startBindingPoint : undefined,
+        startAnchor: startBindingId ? shape.startAnchor : undefined,
         endBindingId,
         endBindingPoint: endBindingId ? shape.endBindingPoint : undefined,
+        endAnchor: endBindingId ? shape.endAnchor : undefined,
       };
     }
 
@@ -82,7 +86,7 @@ export function insertCopiesBehind(
 ): BoardShape[] {
   const sources = collectShapesForCopy(shapes, selectedIds);
   if (sources.length === 0) return shapes;
-  const copies = cloneShapes(sources, { x: 0, y: 0 }, createId);
+  const copies = cloneShapes(sources, { x: 0, y: 0 }, createId, shapes);
   const copyBySourceId = new Map(sources.map((source, index) => [source.id, copies[index]]));
   return shapes.flatMap((shape) => {
     const copy = copyBySourceId.get(shape.id);

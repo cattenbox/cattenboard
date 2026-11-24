@@ -1,4 +1,5 @@
 import type { Messages } from '@/i18n';
+import type { PngExportResult } from './pngExport';
 import type { BoardShape, BoardStyle, Point, Tool } from '@/types';
 import type { BoardCommand } from './canvasShortcuts';
 import type { TextBearingShape } from './shapeKinds';
@@ -28,7 +29,7 @@ export type CanvasBoardProps = {
    * Hands the parent a function that renders the board content to a PNG data
    * URL (null when the board is empty), and `null` again on unmount.
    */
-  onRegisterPngExporter?: (exporter: (() => string | null) | null) => void;
+  onRegisterPngExporter?: (exporter: (() => PngExportResult) | null) => void;
   /** Keep the current drawing tool after placing a shape instead of returning to select. */
   toolLocked?: boolean;
   onToolLockChange?: (locked: boolean) => void;
@@ -40,10 +41,10 @@ export type CanvasBoardProps = {
    */
   onRegisterCommandRunner?: (run: ((command: BoardCommand) => void) | null) => void;
   /**
-   * An image file was pasted or dropped on the canvas. `point` is where it
-   * should be centred, in board coordinates.
+   * Image files were pasted or dropped together. `point` is where their batch
+   * should be centred, in board coordinates. Selection/undo belong to the parent.
    */
-  onInsertImageFile?: (file: File, point: Point) => void;
+  onInsertImageFiles?: (files: File[], point: Point) => void;
 };
 
 

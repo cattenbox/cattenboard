@@ -27,7 +27,7 @@ export function publicUrl(key: string): string {
   return `${publicUrlBase}/${key}`;
 }
 
-export async function uploadAsset(key: string, data: Buffer, mimeType: string): Promise<void> {
+export async function uploadAsset(key: string, data: Buffer, mimeType: string, cacheControl?: string): Promise<void> {
   if (!s3) throw new Error('S3 storage not configured');
   await s3.send(
     new PutObjectCommand({
@@ -35,6 +35,7 @@ export async function uploadAsset(key: string, data: Buffer, mimeType: string): 
       Key: key,
       Body: data,
       ContentType: mimeType,
+      ...(cacheControl ? { CacheControl: cacheControl } : {}),
     }),
   );
 }

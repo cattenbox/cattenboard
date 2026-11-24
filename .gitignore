@@ -13,3 +13,8 @@ vite.config.d.ts
 .codegraph/
 
 backups/
+
+.playwright-cli/
+playwright-report/
+test-results/
+output/playwright/*.log

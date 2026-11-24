@@ -1,8 +1,11 @@
-import { useAuth } from '@clerk/clerk-react';
 import { DEFAULT_BOARD_STYLE } from '@/features/board/defaultStyle';
+import { useBoardHistory } from '@/features/board/useBoardHistory';
 import { applyStylePatch } from '@/features/board/shapeStyle';
 import { isTextBearingShape } from '@/features/board/shapeKinds';
-import { validateFile } from '@/lib/fileValidation';
+import { useAppAuth } from '@/lib/appAuth';
+import { useBoardImages } from '@/features/board/useBoardImages';
+import type { PngExportResult } from '@/features/board/pngExport';
+import { boardFileClient } from '@/features/board/boardFileClient';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Outlet, useNavigate, useRouteContext } from '@tanstack/react-router';
@@ -64,7 +67,7 @@ export function App() {
   };
   const { authEnabled, apiEndpoint, language, t, onLanguageChange } = ctx;
   const navigate = useNavigate();
-  const { getToken, isSignedIn, orgId } = useAuth();
+  const { getToken, isSignedIn, orgId, userId } = useAppAuth();
   const importInputRef = useRef<HTMLInputElement>(null);
   const initialShapes = useMemo(() => createSeedShapes(t), []);
   const [boardId, setBoardId] = useState(() => createBoardId());
@@ -72,9 +75,6 @@ export function App() {
   const [projectId, setProjectId] = useState('default');
   const [boardName, setBoardName] = useState<string>(() => t.appTitle);
   const [activeTool, setActiveTool] = useState<Tool>('select');
-  const [shapes, setShapes] = useState<BoardShape[]>(initialShapes);
-  const [history, setHistory] = useState<BoardShape[][]>([initialShapes]);
-  const [historyIndex, setHistoryIndex] = useState(0);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const setSelectedId = useCallback((id?: string) => setSelectedIds(id ? [id] : []), []);
   const [style, setStyle] = useState<BoardStyle>(DEFAULT_BOARD_STYLE);
@@ -98,8 +98,8 @@ export function App() {
   // True while the server holds a newer copy of this board than this tab.
   // Autosave pauses until the user picks which copy to keep.
   const boardConflictRef = useRef(false);
-  const pngExporterRef = useRef<(() => string | null) | null>(null);
-  const registerPngExporter = useCallback((exporter: (() => string | null) | null) => {
+  const pngExporterRef = useRef<(() => PngExportResult) | null>(null);
+  const registerPngExporter = useCallback((exporter: (() => PngExportResult) | null) => {
     pngExporterRef.current = exporter;
   }, []);
   // The board held in state, updated synchronously (state lags a render behind).
@@ -208,6 +208,42 @@ export function App() {
     boardChangeVersionRef.current += 1;
     setBoardChangeVersion(boardChangeVersionRef.current);
   }, []);
+
+  const {
+    shapes,
+    canUndo,
+    canRedo,
+    previewShapes,
+    commitShapes,
+    undoHistory,
+    redoHistory,
+    resetHistory,
+    replaceCurrentShapes,
+    getShapes,
+    rewriteHistory,
+  } = useBoardHistory({ initialShapes, markBoardDirty });
+
+  const imageOwnerId = workspaceId !== 'default' ? workspaceId : userId ?? 'anonymous';
+  const { insertImageFiles, insertImageFromSource } = useBoardImages({
+    ownerId: imageOwnerId,
+    enabled: authEnabled && Boolean(apiEndpoint) && Boolean(isSignedIn) && Boolean(userId),
+    boardId,
+    getBoardId: () => currentBoardIdRef.current,
+    getShapes,
+    getViewCenter: () => ({
+      x: (window.innerWidth / 2 - position.x) / scale,
+      y: (window.innerHeight / 2 - position.y) / scale,
+    }),
+    t,
+    canUpload: authEnabled && Boolean(apiEndpoint) && Boolean(isSignedIn) && Boolean(userId),
+    notify,
+    select: setSelectedIds,
+    finishTool: () => setActiveTool('select'),
+    commit: commitShapes,
+    rewrite: rewriteHistory,
+    markDirty: markBoardDirty,
+    upload: async (dataUrl) => boardFileClient.upload({ endpoint: apiEndpoint.replace(/\/$/, ''), dataUrl, workspaceId, ownerId: imageOwnerId, getToken: getActiveWorkspaceToken }),
+  });
 
   const markBoardSaved = useCallback(
     (version = boardChangeVersionRef.current) => {
@@ -402,9 +438,7 @@ export function App() {
     setWorkspaceId(nextSnapshot.workspaceId || 'default');
     setProjectId(nextSnapshot.projectId || 'default');
     setBoardName(nextSnapshot.name || t.appTitle);
-    setShapes(nextSnapshot.shapes);
-    setHistory([nextSnapshot.shapes]);
-    setHistoryIndex(0);
+    resetHistory(nextSnapshot.shapes);
     setScale(nextSnapshot.viewport.scale);
     setPosition(nextSnapshot.viewport.position);
     setSelectedId(undefined);
@@ -542,62 +576,17 @@ export function App() {
       });
 
     const nextShapes = translateSeedContent(shapes);
-    setShapes(nextShapes);
-    setHistory((current) =>
-      current.map((entry, index) =>
-        index === historyIndex ? nextShapes : entry,
-      ),
-    );
+    replaceCurrentShapes(nextShapes);
     markBoardDirty();
     onLanguageChange(nextLanguage);
   };
 
-  // Live gesture updates (drag/draw/typing). Keeps the canvas responsive
-  // without flooding undo history or the autosave timer; the gesture's final
-  // state arrives through commitShapes.
-  const previewShapes = useCallback((nextShapes: BoardShape[]) => {
-    setShapes(nextShapes);
-  }, []);
-
-  // Mirrors historyIndex but advances synchronously, so several commits in
-  // one event (before React re-renders) each append after the previous one
-  // instead of all branching from the same stale index.
-  const historyIndexRef = useRef(historyIndex);
-  historyIndexRef.current = historyIndex;
-
-  const commitShapes = useCallback(
-    (nextShapes: BoardShape[]) => {
-      const baseIndex = historyIndexRef.current;
-      const nextIndex = Math.min(baseIndex + 1, 79);
-      historyIndexRef.current = nextIndex;
-      setShapes(nextShapes);
-      setHistory((current) => {
-        const next = current.slice(0, baseIndex + 1);
-        next.push(nextShapes);
-        return next.slice(-80);
-      });
-      setHistoryIndex(nextIndex);
-      markBoardDirty();
-    },
-    [markBoardDirty],
-  );
-
   const handleUndo = () => {
-    if (historyIndex === 0) return;
-    const nextIndex = historyIndex - 1;
-    setHistoryIndex(nextIndex);
-    setShapes(history[nextIndex]);
-    setSelectedId(undefined);
-    markBoardDirty();
+    if (undoHistory()) setSelectedId(undefined);
   };
 
   const handleRedo = () => {
-    if (historyIndex >= history.length - 1) return;
-    const nextIndex = historyIndex + 1;
-    setHistoryIndex(nextIndex);
-    setShapes(history[nextIndex]);
-    setSelectedId(undefined);
-    markBoardDirty();
+    if (redoHistory()) setSelectedId(undefined);
   };
 
   const updateViewport = ({
@@ -640,9 +629,7 @@ export function App() {
     applyBoardId(emptyBoardId);
     setWorkspaceId(scope?.workspaceId || 'default');
     setProjectId(scope?.projectId || 'default');
-    setShapes(emptyShapes);
-    setHistory([emptyShapes]);
-    setHistoryIndex(0);
+    resetHistory(emptyShapes);
     setSelectedId(undefined);
     setActiveTool('select');
     setBoardName(t.appTitle);
@@ -668,12 +655,16 @@ export function App() {
 
   const exportBoardPng = () => {
     try {
-      const dataUrl = pngExporterRef.current?.();
-      if (!dataUrl) {
+      const result = pngExporterRef.current?.() ?? ({ status: 'empty' } as PngExportResult);
+      if (result.status === 'empty') {
         notify(t.exportPngEmpty, 'info');
         return;
       }
-      downloadFile(dataUrl, `${sanitizeFileName(boardName)}.png`);
+      if (result.status === 'blocked') {
+        notify(t.exportPngBlocked, 'error');
+        return;
+      }
+      downloadFile(result.dataUrl, `${sanitizeFileName(boardName)}.png`);
       notify(t.exported, 'success');
     } catch {
       // Images loaded from another origin without CORS headers taint the canvas.
@@ -735,62 +726,6 @@ export function App() {
       importBoard(file);
     }
     event.target.value = '';
-  };
-
-  // `at` is where to centre the image, in board coordinates; the middle of
-  // the view when omitted.
-  const insertImageFromSource = (src: string, name: string, at?: Point) => {
-    const image = new Image();
-
-    image.onload = () => {
-      const maxSize = 320;
-      const ratio = Math.min(
-        maxSize / image.naturalWidth,
-        maxSize / image.naturalHeight,
-        1,
-      );
-      const width = Math.max(80, image.naturalWidth * ratio);
-      const height = Math.max(80, image.naturalHeight * ratio);
-      const center = at ?? {
-        x: (window.innerWidth / 2 - position.x) / scale,
-        y: (window.innerHeight / 2 - position.y) / scale,
-      };
-      const id = `image-${Math.random().toString(36).slice(2, 9)}`;
-
-      commitShapes([
-        ...shapes,
-        {
-          id,
-          type: 'image',
-          x: center.x - width / 2,
-          y: center.y - height / 2,
-          width,
-          height,
-          src,
-          name,
-          opacity: 1,
-        },
-      ]);
-      setSelectedId(id);
-      setActiveTool('select');
-    };
-
-    image.src = src;
-  };
-
-  // An image pasted from the clipboard or dropped on the canvas: same checks
-  // and same storage (a data URL in the board) as the insert-image dialog.
-  const insertImageFile = (file: File, at: Point) => {
-    const validation = validateFile(file, ['image']);
-    if (!validation.isValid) {
-      const message = validation.errorKey ? (t as unknown as Record<string, string>)[validation.errorKey] : undefined;
-      notify(message || t.unsupportedAsset, 'warning');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => insertImageFromSource(String(reader.result), file.name || 'image', at);
-    reader.onerror = () => notify(t.unsupportedAsset, 'warning');
-    reader.readAsDataURL(file);
   };
 
   const insertArticleReference = (article: ArticleSummary) => {
@@ -955,9 +890,7 @@ export function App() {
           setWorkspaceId(workspaceId);
           setProjectId(projectId);
           setBoardName(generatedName);
-          setShapes(nextShapes);
-          setHistory([nextShapes]);
-          setHistoryIndex(0);
+          resetHistory(nextShapes);
           setSelectedId(undefined);
           setActiveTool('select');
           setScale(1);
@@ -1008,8 +941,8 @@ export function App() {
       activeTool,
       boardName,
       boardSaving,
-      canRedo: historyIndex < history.length - 1,
-      canUndo: historyIndex > 0,
+      canRedo,
+      canUndo,
       position,
       saveStatus,
       scale,
@@ -1029,7 +962,7 @@ export function App() {
       onArticleOpen: (articleId: string) =>
         void navigate({ to: '/articles/$articleId', params: { articleId } }),
       onImageInsert: () => setImageInsertOpen(true),
-      onInsertImageFile: insertImageFile,
+      onInsertImageFiles: insertImageFiles,
       onImport: () => importInputRef.current?.click(),
       onAIGenerateBoard: () => setAiBoardOpen(true),
       onOpenAssets: () => void navigate({ to: '/assets' }),
@@ -1059,10 +992,10 @@ export function App() {
       notify,
     }),
     [
-      activeTool, apiEndpoint, authEnabled, boardName, boardSaving, clearBoard,
+      activeTool, apiEndpoint, authEnabled, boardName, boardSaving, canRedo, canUndo, clearBoard,
       commitShapes, createNewBoard, exportBoard, handleBoardNameChange,
       handleLanguageChange, handleRedo, handleStyleChange, handleTextChange,
-      handleUndo, handleUsageLimitExceeded, history.length, historyIndex,
+      handleUndo, handleUsageLimitExceeded,
       language, navigate, notify, position, previewShapes, projectId, resetView,
       saveBoard, saveStatus, scale, selectedIds, selectedShape, selectedShapes, setSelectedId, shapes, snapshot, style, t,
       updateViewport, workspaceId,
@@ -1087,6 +1020,7 @@ export function App() {
           t={t}
           onClose={() => setImageInsertOpen(false)}
           onInsert={insertImageFromSource}
+          onInsertFiles={insertImageFiles}
           onUsageLimitExceeded={handleUsageLimitExceeded}
         />
       ) : null}

@@ -1,5 +1,5 @@
-import { useAuth } from '@clerk/clerk-react';
 import { useCallback, useEffect, useState } from 'react';
+import { useAppAuth } from '@/lib/appAuth';
 
 export type BillingStatus = {
   userId: string;
@@ -12,7 +12,7 @@ export type BillingStatus = {
 };
 
 export function useBillingStatus(apiEndpoint?: string) {
-  const { getToken, isSignedIn } = useAuth();
+  const { getToken, isSignedIn } = useAppAuth();
   const [status, setStatus] = useState<BillingStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const endpoint = apiEndpoint?.replace(/\/$/, '');

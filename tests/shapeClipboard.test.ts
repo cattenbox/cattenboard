@@ -15,6 +15,13 @@ const counter = () => {
 };
 
 describe('cloneShapes', () => {
+  test('labels survive copy, while anchors are dropped together with lost bindings', () => {
+    const source: BoardShape = { id: 'c', type: 'connector', points: [0, 0, 50, 50], stroke: '#000', strokeWidth: 2, startBindingId: 'a', endBindingId: 'b', startAnchor: { x: 1, y: 0.3 }, endAnchor: { x: 0.2, y: 0 }, label: 'Yes' };
+    const [copy] = cloneShapes([source], { x: 0, y: 0 }, counter());
+    expect(copy).toMatchObject({ label: 'Yes' });
+    expect((copy as { startAnchor?: unknown }).startAnchor).toBeUndefined();
+    expect((copy as { endAnchor?: unknown }).endAnchor).toBeUndefined();
+  });
   test('gives copies new ids and shifts them, leaving the originals untouched', () => {
     const original = rect('a', 10, 20);
     const [copy] = cloneShapes([original], { x: 24, y: 24 }, counter());

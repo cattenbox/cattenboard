@@ -1,8 +1,8 @@
-import { useAuth } from '@clerk/clerk-react';
 import { AlertTriangle, Check, CreditCard, Sparkles, X, Zap } from 'lucide-react';
 import { useCallback, useState } from 'react';
 import { Dialog } from 'radix-ui';
 import { Button } from '@/components/ui/button';
+import { useAppAuth } from '@/lib/appAuth';
 import { showToast } from '@/lib/notifications';
 import {
   modalHeaderClassName,
@@ -26,7 +26,7 @@ const dialogOverlayClassName = 'fixed inset-0 z-[110] bg-slate-950/35 backdrop-b
 const dialogContentClassName = 'fixed left-1/2 top-1/2 z-[110] grid max-h-[min(840px,calc(100vh-40px))] w-[min(620px,calc(100vw-40px))] -translate-x-1/2 -translate-y-1/2 gap-5 overflow-auto rounded-lg glass-strong p-5 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95';
 
 export function BillingModal({ open, urgentMode, apiEndpoint, billingStatus, t, onClose, onRefresh }: BillingModalProps) {
-  const { getToken } = useAuth();
+  const { getToken } = useAppAuth();
   const [loading, setLoading] = useState<'premium' | 'credits' | null>(null);
   const [actionLoading, setActionLoading] = useState<'portal' | 'cancel' | 'pause' | null>(null);
   const endpoint = apiEndpoint?.replace(/\/$/, '');

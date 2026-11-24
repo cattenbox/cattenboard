@@ -9,7 +9,8 @@ import { moderatePrompt } from '../creem';
 import { logger } from '../logger';
 import { parseBaseRevision } from '../boardSave';
 import { saveBoardSnapshot } from '../lib/services';
-import { isBoardSnapshot, normalizeBoardId, normalizeProjectId, ensureDefaultProject, extractReferencedArticleIds } from '../lib/validation';
+import { isBoardSnapshot, normalizeBoardId, normalizeProjectId, ensureDefaultProject } from '../lib/validation';
+import { normalizeReferencedArticleIds, referencedArticleIdsExpression } from '../boardArticleRefs';
 import { getAuthScope, getUserId } from '../lib/auth';
 import { normalizeGeneratedDiagramContent } from '../lib/diagram';
 import { readRequestedAgentId, resolveGenerationAgent, getGenerationInstruction } from '../lib/generationAgents';
@@ -33,7 +34,7 @@ boardsRoutes.get('/boards', async (context) => {
         workspaceId: boards.workspaceId,
         projectId: boards.projectId,
         name: boards.name,
-        snapshot: boards.snapshot,
+        referencedArticleIdsJson: referencedArticleIdsExpression(),
         createdAt: boards.createdAt,
         updatedAt: boards.updatedAt,
       })
@@ -46,7 +47,7 @@ boardsRoutes.get('/boards', async (context) => {
         workspaceId: board.workspaceId,
         projectId: board.projectId,
         name: board.name,
-        referencedArticleIds: extractReferencedArticleIds(board.snapshot),
+        referencedArticleIds: normalizeReferencedArticleIds(board.referencedArticleIdsJson),
         createdAt: board.createdAt,
         updatedAt: board.updatedAt,
       })),

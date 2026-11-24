@@ -13,6 +13,16 @@ const all = [rect, sticky, pen, text, curve, image];
 const ids = (...list: string[]) => new Set(list);
 
 describe('applyStylePatch', () => {
+  test('elbow routing also drops a stored curve control point', () => {
+    expect(applyStylePatch(all, ids('c'), { connectorRouting: 'elbow' })[4]).toMatchObject({ routing: 'elbow', points: [0, 0, 100, 0] });
+  });
+
+  test('connector labels use the text colour, font and size controls but not text alignment', () => {
+    const next = applyStylePatch(all, ids('c'), { fontSize: 15, textColor: '#123456', fontFamily: 'Georgia', textAlign: 'center', verticalAlign: 'middle' });
+    expect(next[4]).toMatchObject({ fontSize: 15, textColor: '#123456', fontFamily: 'Georgia' });
+    expect('textAlign' in next[4]).toBe(false);
+    expect('verticalAlign' in next[4]).toBe(false);
+  });
   test('changes only the patched setting and leaves the rest of each shape alone', () => {
     const [nextRect] = applyStylePatch(all, ids('r'), { stroke: '#ff0000' });
     expect(nextRect).toEqual({ ...rect, stroke: '#ff0000' });
