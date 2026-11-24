@@ -1,3 +1,4 @@
+import { getConnectorLabelExtent } from './connectorLabel';
 import type { BoardShape, Point } from '@/types';
 import { getShapeBounds, hasBounds, shapeLocalToBoard } from './canvasGeometry';
 import type { PositionedShape } from './canvasGeometry';
@@ -109,8 +110,13 @@ export function filterVisibleShapes(
   alwaysIncludeIds: ReadonlySet<string>,
   rectsById?: ReadonlyMap<string, Rect>,
 ): BoardShape[] {
-  return shapes.filter((shape) => (
-    alwaysIncludeIds.has(shape.id) ||
-    rectsIntersect(viewport, rectsById?.get(shape.id) ?? getBoardShapeRect(shape))
-  ));
+  return shapes.filter((shape) => {
+    if (alwaysIncludeIds.has(shape.id)) return true;
+    const rect = rectsById?.get(shape.id) ?? getBoardShapeRect(shape);
+    if (rectsIntersect(viewport, rect)) return true;
+    // The geometric rect follows the path, but its label can extend past it.
+    if (shape.type !== 'connector') return false;
+    const extent = getConnectorLabelExtent(shape);
+    return extent ? rectsIntersect(viewport, { x: rect.x - extent.x, y: rect.y - extent.y, width: rect.width + extent.x * 2, height: rect.height + extent.y * 2 }) : false;
+  });
 }

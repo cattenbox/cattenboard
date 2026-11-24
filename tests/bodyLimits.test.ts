@@ -19,6 +19,8 @@ describe('maxBodyBytesFor', () => {
 
   test('asset uploads fit a 10MB file encoded as base64', () => {
     expect(maxBodyBytesFor('POST', '/assets')).toBe(ASSET_BODY_LIMIT);
+    expect(maxBodyBytesFor('POST', '/board-files')).toBe(ASSET_BODY_LIMIT);
+    expect(maxBodyBytesFor('GET', '/board-files/user_1/' + 'a'.repeat(32))).toBe(DEFAULT_BODY_LIMIT);
     expect(ASSET_BODY_LIMIT).toBeGreaterThan(Math.ceil((10 * 1024 * 1024 * 4) / 3));
   });
 

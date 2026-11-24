@@ -26,6 +26,7 @@ function fieldFor(type: BoardShape['type'], key: StyleKey): string | undefined {
     case 'textColor':
     case 'fontFamily':
     case 'fontSize':
+      return TEXT_TYPES.has(type) || type === 'connector' ? key : undefined;
     case 'textAlign':
     case 'verticalAlign':
       return TEXT_TYPES.has(type) ? key : undefined;
@@ -66,7 +67,7 @@ export function applyStylePatch(shapes: BoardShape[], ids: ReadonlySet<string>, 
       next ??= { ...shape };
       next[field] = value;
       // A straight connector has no control point to keep.
-      if (key === 'connectorRouting' && value === 'straight' && shape.type === 'connector' && shape.points.length > 4) {
+      if (key === 'connectorRouting' && value !== 'curve' && shape.type === 'connector' && shape.points.length > 4) {
         next.points = [...shape.points.slice(0, 2), ...shape.points.slice(-2)];
       }
     }

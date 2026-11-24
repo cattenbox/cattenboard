@@ -2,6 +2,7 @@ import { createContext, useContext } from 'react';
 import type { AgentSummary, BoardShape, BoardSnapshot, BoardStyle, Language, Point, Tool } from './types';
 import type { Messages } from './i18n';
 import type { ToastKind } from '@/lib/notifications';
+import type { PngExportResult } from '@/features/board/pngExport';
 
 export type AppContextValue = {
   // Auth & config
@@ -39,12 +40,12 @@ export type AppContextValue = {
   onOpenShare: () => void;
   onExport: () => void;
   onExportPng: () => void;
-  onRegisterPngExporter: (exporter: (() => string | null) | null) => void;
+  onRegisterPngExporter: (exporter: (() => PngExportResult) | null) => void;
   onArticleInsert: () => void;
   onArticleOpen: (articleId: string) => void;
   onImageInsert: () => void;
-  /** Inserts an image file centred on a board-coordinate point. */
-  onInsertImageFile: (file: File, at: Point) => void;
+  /** Inserts all valid files in one undoable batch, centred on a board-coordinate point. */
+  onInsertImageFiles: (files: File[], at: Point) => void;
   onImport: () => void;
   onAIGenerateBoard: () => void;
   onOpenAssets: () => void;

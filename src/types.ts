@@ -19,7 +19,13 @@ export type Point = {
   y: number;
 };
 
-export type ConnectorRouting = 'straight' | 'curve';
+export type ConnectorSide = 'top' | 'bottom' | 'left' | 'right';
+export type ConnectorAnchor = {
+  /** Position in the bound shape's own (unrotated) bounding box, normalised to 0–1. */
+  x: number;
+  y: number;
+};
+export type ConnectorRouting = 'straight' | 'curve' | 'elbow';
 export type LineStyle = 'solid' | 'dashed' | 'dotted';
 export type ConnectorArrowHead = 'none' | 'end' | 'both';
 export type TextHorizontalAlign = 'left' | 'center' | 'right';
@@ -112,8 +118,15 @@ export type BoardShape = ShapeMeta & (
       arrowHead?: ConnectorArrowHead;
       startBindingId?: string;
       endBindingId?: string;
-      startBindingPoint?: 'top' | 'bottom' | 'left' | 'right';
-      endBindingPoint?: 'top' | 'bottom' | 'left' | 'right';
+      startBindingPoint?: ConnectorSide;
+      endBindingPoint?: ConnectorSide;
+      /** Exact outline attachment; takes priority over the side midpoint. */
+      startAnchor?: ConnectorAnchor;
+      endAnchor?: ConnectorAnchor;
+      label?: string;
+      textColor?: string;
+      fontFamily?: string;
+      fontSize?: number;
     }
   | {
       id: string;
@@ -123,6 +136,8 @@ export type BoardShape = ShapeMeta & (
       width: number;
       height: number;
       src: string;
+      /** Board-file id once src has been uploaded; legacy snapshots have only src. */
+      fileId?: string;
       name: string;
       opacity: number;
     }

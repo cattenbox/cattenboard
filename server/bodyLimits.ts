@@ -5,14 +5,14 @@ const MB = 1024 * 1024;
 
 /** Prompts, settings and other small JSON payloads. */
 export const DEFAULT_BODY_LIMIT = 1 * MB;
-/** One uploaded file: the client caps files at 10MB, base64 adds ~33%. */
+/** One uploaded file (asset or board file): the client caps files at 10MB, base64 adds ~33%. */
 export const ASSET_BODY_LIMIT = 16 * MB;
 /** Board snapshots and articles, which may embed images as data URLs. */
 export const DOCUMENT_BODY_LIMIT = 32 * MB;
 
 export function maxBodyBytesFor(method: string, path: string): number {
   const verb = method.toUpperCase();
-  if (verb === 'POST' && path === '/assets') return ASSET_BODY_LIMIT;
+  if (verb === 'POST' && (path === '/assets' || path === '/board-files')) return ASSET_BODY_LIMIT;
   if (verb === 'PUT' && /^\/(boards|articles)\/[^/]+$/.test(path)) return DOCUMENT_BODY_LIMIT;
   return DEFAULT_BODY_LIMIT;
 }

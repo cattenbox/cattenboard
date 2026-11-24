@@ -3,7 +3,9 @@ import { useBoardHistory } from '@/features/board/useBoardHistory';
 import { applyStylePatch } from '@/features/board/shapeStyle';
 import { isTextBearingShape } from '@/features/board/shapeKinds';
 import { useAppAuth } from '@/lib/appAuth';
-import { validateFile } from '@/lib/fileValidation';
+import { useBoardImages } from '@/features/board/useBoardImages';
+import type { PngExportResult } from '@/features/board/pngExport';
+import { boardFileClient } from '@/features/board/boardFileClient';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Outlet, useNavigate, useRouteContext } from '@tanstack/react-router';
@@ -65,7 +67,7 @@ export function App() {
   };
   const { authEnabled, apiEndpoint, language, t, onLanguageChange } = ctx;
   const navigate = useNavigate();
-  const { getToken, isSignedIn, orgId } = useAppAuth();
+  const { getToken, isSignedIn, orgId, userId } = useAppAuth();
   const importInputRef = useRef<HTMLInputElement>(null);
   const initialShapes = useMemo(() => createSeedShapes(t), []);
   const [boardId, setBoardId] = useState(() => createBoardId());
@@ -96,8 +98,8 @@ export function App() {
   // True while the server holds a newer copy of this board than this tab.
   // Autosave pauses until the user picks which copy to keep.
   const boardConflictRef = useRef(false);
-  const pngExporterRef = useRef<(() => string | null) | null>(null);
-  const registerPngExporter = useCallback((exporter: (() => string | null) | null) => {
+  const pngExporterRef = useRef<(() => PngExportResult) | null>(null);
+  const registerPngExporter = useCallback((exporter: (() => PngExportResult) | null) => {
     pngExporterRef.current = exporter;
   }, []);
   // The board held in state, updated synchronously (state lags a render behind).
@@ -217,7 +219,31 @@ export function App() {
     redoHistory,
     resetHistory,
     replaceCurrentShapes,
+    getShapes,
+    rewriteHistory,
   } = useBoardHistory({ initialShapes, markBoardDirty });
+
+  const imageOwnerId = workspaceId !== 'default' ? workspaceId : userId ?? 'anonymous';
+  const { insertImageFiles, insertImageFromSource } = useBoardImages({
+    ownerId: imageOwnerId,
+    enabled: authEnabled && Boolean(apiEndpoint) && Boolean(isSignedIn) && Boolean(userId),
+    boardId,
+    getBoardId: () => currentBoardIdRef.current,
+    getShapes,
+    getViewCenter: () => ({
+      x: (window.innerWidth / 2 - position.x) / scale,
+      y: (window.innerHeight / 2 - position.y) / scale,
+    }),
+    t,
+    canUpload: authEnabled && Boolean(apiEndpoint) && Boolean(isSignedIn) && Boolean(userId),
+    notify,
+    select: setSelectedIds,
+    finishTool: () => setActiveTool('select'),
+    commit: commitShapes,
+    rewrite: rewriteHistory,
+    markDirty: markBoardDirty,
+    upload: async (dataUrl) => boardFileClient.upload({ endpoint: apiEndpoint.replace(/\/$/, ''), dataUrl, workspaceId, ownerId: imageOwnerId, getToken: getActiveWorkspaceToken }),
+  });
 
   const markBoardSaved = useCallback(
     (version = boardChangeVersionRef.current) => {
@@ -629,12 +655,16 @@ export function App() {
 
   const exportBoardPng = () => {
     try {
-      const dataUrl = pngExporterRef.current?.();
-      if (!dataUrl) {
+      const result = pngExporterRef.current?.() ?? ({ status: 'empty' } as PngExportResult);
+      if (result.status === 'empty') {
         notify(t.exportPngEmpty, 'info');
         return;
       }
-      downloadFile(dataUrl, `${sanitizeFileName(boardName)}.png`);
+      if (result.status === 'blocked') {
+        notify(t.exportPngBlocked, 'error');
+        return;
+      }
+      downloadFile(result.dataUrl, `${sanitizeFileName(boardName)}.png`);
       notify(t.exported, 'success');
     } catch {
       // Images loaded from another origin without CORS headers taint the canvas.
@@ -696,62 +726,6 @@ export function App() {
       importBoard(file);
     }
     event.target.value = '';
-  };
-
-  // `at` is where to centre the image, in board coordinates; the middle of
-  // the view when omitted.
-  const insertImageFromSource = (src: string, name: string, at?: Point) => {
-    const image = new Image();
-
-    image.onload = () => {
-      const maxSize = 320;
-      const ratio = Math.min(
-        maxSize / image.naturalWidth,
-        maxSize / image.naturalHeight,
-        1,
-      );
-      const width = Math.max(80, image.naturalWidth * ratio);
-      const height = Math.max(80, image.naturalHeight * ratio);
-      const center = at ?? {
-        x: (window.innerWidth / 2 - position.x) / scale,
-        y: (window.innerHeight / 2 - position.y) / scale,
-      };
-      const id = `image-${Math.random().toString(36).slice(2, 9)}`;
-
-      commitShapes([
-        ...shapes,
-        {
-          id,
-          type: 'image',
-          x: center.x - width / 2,
-          y: center.y - height / 2,
-          width,
-          height,
-          src,
-          name,
-          opacity: 1,
-        },
-      ]);
-      setSelectedId(id);
-      setActiveTool('select');
-    };
-
-    image.src = src;
-  };
-
-  // An image pasted from the clipboard or dropped on the canvas: same checks
-  // and same storage (a data URL in the board) as the insert-image dialog.
-  const insertImageFile = (file: File, at: Point) => {
-    const validation = validateFile(file, ['image']);
-    if (!validation.isValid) {
-      const message = validation.errorKey ? (t as unknown as Record<string, string>)[validation.errorKey] : undefined;
-      notify(message || t.unsupportedAsset, 'warning');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => insertImageFromSource(String(reader.result), file.name || 'image', at);
-    reader.onerror = () => notify(t.unsupportedAsset, 'warning');
-    reader.readAsDataURL(file);
   };
 
   const insertArticleReference = (article: ArticleSummary) => {
@@ -988,7 +962,7 @@ export function App() {
       onArticleOpen: (articleId: string) =>
         void navigate({ to: '/articles/$articleId', params: { articleId } }),
       onImageInsert: () => setImageInsertOpen(true),
-      onInsertImageFile: insertImageFile,
+      onInsertImageFiles: insertImageFiles,
       onImport: () => importInputRef.current?.click(),
       onAIGenerateBoard: () => setAiBoardOpen(true),
       onOpenAssets: () => void navigate({ to: '/assets' }),
@@ -1046,6 +1020,7 @@ export function App() {
           t={t}
           onClose={() => setImageInsertOpen(false)}
           onInsert={insertImageFromSource}
+          onInsertFiles={insertImageFiles}
           onUsageLimitExceeded={handleUsageLimitExceeded}
         />
       ) : null}

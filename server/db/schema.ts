@@ -1,4 +1,11 @@
-import { boolean, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
+import { boolean, customType, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
+
+// node-postgres returns bytea as Buffer and serialises Buffer parameters.
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType() {
+    return 'bytea';
+  },
+});
 
 export const workspaces = pgTable(
   'workspaces',
@@ -72,6 +79,29 @@ export const assets = pgTable(
   (table) => ({
     pk: primaryKey({ columns: [table.userId, table.assetId] }),
     userIdx: index('assets_user_idx').on(table.userId),
+  }),
+);
+
+// Images referenced by board snapshots. Not part of the asset library: a board
+// file has no name/prompt and never appears in GET /assets.
+// `data` holds the bytes only when S3 is not configured; rows created while S3
+// is enabled keep them in object storage under `storageKey`.
+export const boardFiles = pgTable(
+  'board_files',
+  {
+    ownerId: text('owner_id').notNull(),
+    fileId: text('file_id').notNull(),
+    mimeType: text('mime_type').notNull(),
+    byteSize: integer('byte_size').notNull(),
+    sha256: text('sha256').notNull(),
+    storageKey: text('storage_key'),
+    data: bytea('data'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.ownerId, table.fileId] }),
+    // One copy per identical file per owner, also resolving concurrent uploads.
+    sha256Idx: uniqueIndex('board_files_owner_sha256_unique').on(table.ownerId, table.sha256),
   }),
 );
 

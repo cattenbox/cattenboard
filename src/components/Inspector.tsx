@@ -26,6 +26,7 @@ import {
   Lock,
   LockOpen,
   Spline,
+  CornerDownRight,
   GripHorizontal,
   Square,
   SquareRoundCorner,
@@ -289,7 +290,7 @@ export function Inspector({ selectedShapes, style: defaultStyle, t, shapeCount, 
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-500 dark:text-slate-400">{t.connectorRoutingLabel}</span>
                   <div className={segmentedClassName}>
-                    {([['straight', t.routingStraight, Minus], ['curve', t.routingCurve, Spline]] as const).map(([routing, label, Icon]) => (
+                    {([['straight', t.routingStraight, Minus], ['curve', t.routingCurve, Spline], ['elbow', t.routingElbow, CornerDownRight]] as const).map(([routing, label, Icon]) => (
                       <Button
                         key={routing}
                         type="button"

@@ -118,11 +118,50 @@ describe('board history controller', () => {
 
     const next = controller.replaceCurrent(translated);
 
-    expect(next).toEqual({
-      shapes: translated,
-      history: [[], translated, second],
-      historyIndex: 1,
-    });
+    expect(next).toEqual({ shapes: translated, history: [[], translated, second], historyIndex: 1 });
     expect(controller.redo()?.shapes).toBe(second);
+  });
+
+  test('rewriteAll changes every entry, not just the current undo checkpoint', () => {
+    const controller = createBoardHistoryController([]);
+    controller.commit(shapes('first'));
+    controller.commit(shapes('second'));
+    controller.undo();
+
+    const next = controller.rewriteAll((current) => current.map((shape) => ({ ...shape, text: shape.text.toUpperCase() })));
+
+    expect(next.historyIndex).toBe(1);
+    expect(next.shapes).toBe(next.history[1]);
+    expect(next.history.map((entry) => entry[0]?.text)).toEqual([undefined, 'FIRST', 'SECOND']);
+    expect(next.shapes[0]?.id).toBe('first');
+    expect(controller.undo()?.shapes).toEqual([]);
+    expect(controller.redo()?.shapes).toEqual(shapes('first').map((shape) => ({ ...shape, text: 'FIRST' })));
+    expect(controller.redo()?.shapes).toEqual(shapes('second').map((shape) => ({ ...shape, text: 'SECOND' })));
+  });
+
+  test('rewriteAll preserves the index and does not add an undo step', () => {
+    const controller = createBoardHistoryController([]);
+    controller.commit(shapes('first'));
+    controller.commit(shapes('second'));
+    controller.undo();
+
+    controller.rewriteAll((current) => current.map((shape) => ({ ...shape, text: 'rewritten' })));
+
+    expect(controller.getState().historyIndex).toBe(1);
+    expect(controller.undo()?.shapes).toEqual([]);
+    expect(controller.redo()?.shapes[0]?.text).toBe('rewritten');
+  });
+
+  test('rewriteAll keeps state identity when the transform changes nothing', () => {
+    const controller = createBoardHistoryController([]);
+    controller.commit(shapes('first'));
+    const before = controller.getState();
+    const historyBefore = before.history;
+
+    const next = controller.rewriteAll((current) => current);
+
+    expect(next).toBe(before);
+    expect(next.history).toBe(historyBefore);
+    expect(controller.getState()).toBe(before);
   });
 });

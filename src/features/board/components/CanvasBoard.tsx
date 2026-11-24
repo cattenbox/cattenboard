@@ -1,3 +1,10 @@
+import { CONNECTOR_LABEL_NODE_NAME, getConnectorLabelCenter, getConnectorLabelEditorRect, getConnectorLabelEditorStyle, withConnectorLabel } from '../connectorLabel';
+import { isSecondConnectorClick } from '../drawGesture';
+import type { ClickSample } from '../drawGesture';
+import { getConnectorSnap } from '../connectorAnchors';
+import type { ConnectorSnap } from '../connectorAnchors';
+import { createLinkedNode, getViewportToReveal } from '../linkedNode';
+import type { LinkedNodeDirection } from '../linkedNode';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { flushSync } from 'react-dom';
@@ -7,9 +14,9 @@ import { Map as MapIcon, MousePointer2 } from 'lucide-react';
 import { Textarea } from '@/components/ui/textarea';
 import { showToast } from '@/lib/notifications';
 import type { BoardShape, Point, Tool } from '@/types';
-import { GRID_SIZE, MAX_SCALE, createId, getFitViewport, getConnectorEndpointsForShapes, getPointer, getRenderedBounds, getShapeBounds, hasPosition, hasBounds, movePositionedShapeInShapes, translateConnectorPoints, getCardinalSide, getCardinalPointForSide, getConnectorPointsForShapes, getShapeCenter } from '../canvasGeometry';
+import { GRID_SIZE, MAX_SCALE, createId, getFitViewport, getConnectorEndpointsForShapes, getPointer, getRenderedBounds, getShapeBounds, hasPosition, hasBounds, movePositionedShapeInShapes, translateConnectorPoints, getConnectorPointsForShapes, getShapeCenter, resolveConnectorStoredPoints } from '../canvasGeometry';
 import type { ConnectorShape } from '../canvasGeometry';
-import type { CanvasBoardProps, EditableShape, SnapPreview, TextEditorState } from '../types';
+import type { CanvasBoardProps, EditableShape, SnapPreview, TextEditorState, BoundedShape } from '../types';
 import { updateShapeTextAndAutoHeight, estimateMarkdownTextHeight } from '../textSizing';
 import { ShapeNode } from './ShapeNode';
 import type { ShapeNodeCallbacks } from './ShapeNode';
@@ -33,6 +40,9 @@ import type { Rect as MarqueeRect } from '../selectionGeometry';
 import { filterVisibleShapes, getBoardShapeRects, screenToWorldRect } from '../boardVisibility';
 import type { BoardShapeRectCache } from '../boardVisibility';
 import { CanvasMinimap } from './CanvasMinimap';
+import { loadBoardImage } from '../imageLoader';
+import { isCanvasTaintedError } from '../pngExport';
+import type { PngExportResult } from '../pngExport';
 
 // Konva lets the middle button drag shapes by default; here it pans the canvas.
 Konva.dragButtons = [0];
@@ -157,7 +167,7 @@ export function CanvasBoard({
   onToolLockChange,
   onOpenShortcuts,
   onRegisterCommandRunner,
-  onInsertImageFile,
+  onInsertImageFiles,
 }: CanvasBoardProps) {
   const canvasInstructionsId = useId();
   const activeTool: Tool = readOnly ? 'hand' : activeToolProp;
@@ -196,6 +206,7 @@ export function CanvasBoard({
   } | null>(null);
   // The last plain click on empty canvas. Konva's own dblclick also fires for
   // a click that follows the end of a drag elsewhere, so this is tracked here.
+  const lastConnectorClickRef = useRef<ClickSample | null>(null);
   const lastCanvasClickRef = useRef<{ time: number; screen: Point } | null>(null);
   const marqueeRafRef = useRef<number | null>(null);
   // Set while several selected shapes are dragged together.
@@ -248,8 +259,8 @@ export function CanvasBoard({
   const touchPointsRef = useRef(new Map<number, Point>());
   const pinchRef = useRef<PinchStart | null>(null);
 
-  const propsRef = useRef({ onShapesChange, onShapesPreview, onSelectionChange, onToolChange, onArticleOpen, onViewportChange, onUndo, onRedo, toolLocked, onToolLockChange, onOpenShortcuts, onInsertImageFile });
-  propsRef.current = { onShapesChange, onShapesPreview, onSelectionChange, onToolChange, onArticleOpen, onViewportChange, onUndo, onRedo, toolLocked, onToolLockChange, onOpenShortcuts, onInsertImageFile };
+  const propsRef = useRef({ onShapesChange, onShapesPreview, onSelectionChange, onToolChange, onArticleOpen, onViewportChange, onUndo, onRedo, toolLocked, onToolLockChange, onOpenShortcuts, onInsertImageFiles });
+  propsRef.current = { onShapesChange, onShapesPreview, onSelectionChange, onToolChange, onArticleOpen, onViewportChange, onUndo, onRedo, toolLocked, onToolLockChange, onOpenShortcuts, onInsertImageFiles };
   const activeToolRef = useRef(activeTool);
   activeToolRef.current = activeTool;
   const readOnlyRef = useRef(readOnly);
@@ -427,15 +438,14 @@ export function CanvasBoard({
       if (shape.type !== 'image' || loadedImages[shape.id] || pendingImagesRef.current.has(shape.id)) return;
 
       pendingImagesRef.current.add(shape.id);
-      const image = new window.Image();
-      image.onload = () => {
-        pendingImagesRef.current.delete(shape.id);
-        setLoadedImages((current) => ({ ...current, [shape.id]: image }));
-      };
-      image.onerror = () => {
-        pendingImagesRef.current.delete(shape.id);
-      };
-      image.src = shape.src;
+      loadBoardImage(shape.src)
+        .then((image) => {
+          pendingImagesRef.current.delete(shape.id);
+          setLoadedImages((current) => ({ ...current, [shape.id]: image }));
+        })
+        .catch(() => {
+          pendingImagesRef.current.delete(shape.id);
+        });
     });
   }, [loadedImages, shapes]);
 
@@ -617,8 +627,9 @@ export function CanvasBoard({
       const id = createId('connector');
       const free = tool === 'line';
       const snapTarget = free ? undefined : findSnapTarget(point);
-      const startBindingId = snapTarget?.id;
-      const startBindingPoint = snapTarget && hasBounds(snapTarget) ? getCardinalSide(snapTarget, point) : undefined;
+      const startSnap = snapTarget ? getConnectorSnap(snapTarget, point, scaleRef.current, { x: point.x + 1, y: point.y + 1 }) : undefined;
+      const startBindingId = startSnap?.shapeId;
+      const startBindingPoint = startSnap?.bindingPoint;
       const shape: BoardShape = {
         id,
         type: 'connector',
@@ -630,6 +641,7 @@ export function CanvasBoard({
         arrowHead: free ? 'none' : style.connectorArrowHead,
         startBindingId,
         startBindingPoint,
+        startAnchor: startSnap?.anchor,
       };
       if (mode === 'draw') {
         draftIdRef.current = id;
@@ -680,51 +692,56 @@ export function CanvasBoard({
     }
   };
 
+  const connectorTowardPoint = (connector: ConnectorShape, handle: 'start' | 'end'): Point => {
+    if (handle === 'start') {
+      const other = latestShapes().find((shape) => shape.id === connector.endBindingId);
+      return other && hasBounds(other)
+        ? getShapeCenter(other)
+        : { x: connector.points[connector.points.length - 2] ?? 0, y: connector.points[connector.points.length - 1] ?? 0 };
+    }
+    const other = latestShapes().find((shape) => shape.id === connector.startBindingId);
+    return other && hasBounds(other)
+      ? getShapeCenter(other)
+      : { x: connector.points[0] ?? 0, y: connector.points[1] ?? 0 };
+  };
+
+  const snapConnectorEnd = (connector: ConnectorShape, handle: 'start' | 'end', point: Point): { target?: BoundedShape; snap?: ConnectorSnap } => {
+    const target = findSnapTarget(point, handle === 'start' ? connector.endBindingId : connector.startBindingId);
+    if (!target || !hasBounds(target)) return {};
+    return { target, snap: getConnectorSnap(target, point, scaleRef.current, connectorTowardPoint(connector, handle)) };
+  };
+
   const updateConnectorEndpoint = (connectorId: string, handle: 'start' | 'end', point: Point, commit = false) => {
     const connector = findConnector(connectorId);
     if (!connector) return;
-
     const rawStart = { x: connector.points[0] ?? 0, y: connector.points[1] ?? 0 };
     const rawEnd = { x: connector.points[connector.points.length - 2] ?? rawStart.x, y: connector.points[connector.points.length - 1] ?? rawStart.y };
-    const snapTarget = commit ? findSnapTarget(point, handle === 'start' ? connector.endBindingId : connector.startBindingId) : undefined;
-    const side = snapTarget && hasBounds(snapTarget) ? getCardinalSide(snapTarget, point) : undefined;
-    const nextPoint = snapTarget && hasBounds(snapTarget) && side ? getCardinalPointForSide(snapTarget, side) : point;
-
-    // Preserve interior control points (if any)
+    const { snap } = commit ? snapConnectorEnd(connector, handle, point) : { snap: undefined };
+    const nextPoint = snap?.point ?? point;
     const storedInterior = connector.points.length > 4 ? connector.points.slice(2, -2) : [];
-
     const apply = commit ? updateShapeCommit : updateShapePreview;
+    const bindingPatch = handle === 'start'
+      ? { startBindingId: snap?.shapeId, startBindingPoint: snap?.bindingPoint, startAnchor: snap?.anchor }
+      : { endBindingId: snap?.shapeId, endBindingPoint: snap?.bindingPoint, endAnchor: snap?.anchor };
     apply(connector.id, {
       points: handle === 'start'
         ? [nextPoint.x, nextPoint.y, ...storedInterior, rawEnd.x, rawEnd.y]
         : [rawStart.x, rawStart.y, ...storedInterior, nextPoint.x, nextPoint.y],
-      ...(handle === 'start'
-        ? { startBindingId: snapTarget?.id, startBindingPoint: side }
-        : { endBindingId: snapTarget?.id, endBindingPoint: side }),
+      ...bindingPatch,
     } as Partial<BoardShape>);
   };
 
   const updateSnapPreview = (connectorId: string, handle: 'start' | 'end', point: Point) => {
     const connector = findConnector(connectorId);
     if (!connector) return;
-
-    const snapTarget = findSnapTarget(point, handle === 'start' ? connector.endBindingId : connector.startBindingId);
-    if (!snapTarget || !hasBounds(snapTarget)) {
-      setSnapPreview(null);
-      return;
-    }
-
-    const side = getCardinalSide(snapTarget, point);
-    setSnapPreview({
-      targetId: snapTarget.id,
-      point: getCardinalPointForSide(snapTarget, side),
-    });
+    const { target, snap } = snapConnectorEnd(connector, handle, point);
+    setSnapPreview(target && snap ? { targetId: target.id, point: snap.point } : null);
   };
 
   // Shapes are rendered as groups, so the node under the pointer is usually a child.
   const findShapeIdForNode = (node: Konva.Node | null): string | undefined => {
     for (let current: Konva.Node | null = node; current; current = current.getParent()) {
-      const id = current.id().replace(/-hit$/, '');
+      const id = current.id().replace(/-(hit|label)$/, '');
       if (id && shapeRefs.current[id]) return id;
     }
     return undefined;
@@ -938,18 +955,15 @@ export function CanvasBoard({
     }
 
     if (draft.type === 'connector') {
-      const snapTarget = draftFreeRef.current ? undefined : findSnapTarget(point, draft.startBindingId);
-      const bounded = snapTarget && hasBounds(snapTarget) ? snapTarget : undefined;
-      const side = bounded ? getCardinalSide(bounded, point) : undefined;
-      // Shift keeps a free end on 15° steps.
+      const { target: bounded, snap } = draftFreeRef.current ? {} : snapConnectorEnd({ ...draft, endBindingId: undefined }, 'end', point);
       const freePoint = event.evt?.shiftKey ? snapPointToAngle({ x: draft.points[0], y: draft.points[1] }, point) : point;
-      const endPoint = bounded && side ? getCardinalPointForSide(bounded, side) : freePoint;
+      const endPoint = snap?.point ?? freePoint;
       schedulePreview(() => {
-        setSnapPreview(bounded ? { targetId: bounded.id, point: endPoint } : null);
+        setSnapPreview(bounded && snap ? { targetId: bounded.id, point: snap.point } : null);
         previewShapes(
           latestShapes().map((shape) =>
             shape.id === draftId && shape.type === 'connector'
-              ? { ...shape, points: [shape.points[0], shape.points[1], endPoint.x, endPoint.y], endBindingId: bounded?.id, endBindingPoint: side }
+              ? { ...shape, points: [shape.points[0], shape.points[1], endPoint.x, endPoint.y], endBindingId: snap?.shapeId, endBindingPoint: snap?.bindingPoint, endAnchor: snap?.anchor }
               : shape,
           ),
         );
@@ -1141,9 +1155,9 @@ export function CanvasBoard({
     if (readOnly) return;
     const point = getCanvasPointFromClient(event.clientX, event.clientY);
 
-    const imageFile = Array.from(event.dataTransfer.files).find((file) => file.type.startsWith('image/'));
-    if (imageFile) {
-      onInsertImageFile?.(imageFile, point);
+    const imageFiles = Array.from(event.dataTransfer.files).filter((file) => file.type.startsWith('image/'));
+    if (imageFiles.length > 0) {
+      onInsertImageFiles?.(imageFiles, point);
       return;
     }
 
@@ -1187,12 +1201,61 @@ export function CanvasBoard({
   const openTextEditorRef = useRef(openTextEditor);
   openTextEditorRef.current = openTextEditor;
 
+  const openConnectorLabelEditor = (connector: ConnectorShape) => {
+    if (readOnlyRef.current || activeToolRef.current !== 'select' || connector.locked) return;
+    const currentShapes = latestShapes();
+    const byId = new Map(currentShapes.map((shape) => [shape.id, shape]));
+    const points = getConnectorPointsForShapes(connector, byId);
+    const center = getConnectorLabelCenter(points, connector.routing);
+    const labelStyle = getConnectorLabelEditorStyle(connector, style);
+    const rect = getConnectorLabelEditorRect(center, { scale, stagePosition: position, fontSize: labelStyle.fontSize });
+    originalTextRef.current = connector.label ?? '';
+    originalHeightRef.current = null;
+    selectPlaceholderRef.current = false;
+    setTextEditor({
+      shapeId: connector.id,
+      value: connector.label ?? '',
+      color: labelStyle.textColor,
+      fontFamily: labelStyle.fontFamily,
+      fontSize: labelStyle.fontSize,
+      ...rect,
+    });
+    onSelect(connector.id);
+  };
+  const openConnectorLabelEditorRef = useRef(openConnectorLabelEditor);
+  openConnectorLabelEditorRef.current = openConnectorLabelEditor;
+
+  const trackConnectorClick = (connectorId: string, additive = false, primary = true) => {
+    if (!primary) { lastConnectorClickRef.current = null; return; }
+    if (readOnlyRef.current || activeToolRef.current !== 'select' || lockedIdsRef.current.has(connectorId)) return;
+    const connector = latestShapes().find((shape): shape is ConnectorShape => shape.id === connectorId && shape.type === 'connector');
+    if (!connector) return;
+    if (additive) {
+      toggleSelectionRef.current(connectorId);
+      lastConnectorClickRef.current = null;
+      return;
+    }
+    selectSingleRef.current(connectorId);
+    const screen = stageRef.current?.getPointerPosition() ?? { x: 0, y: 0 };
+    const sample: ClickSample = { time: performance.now(), screen, shapeId: connectorId };
+    if (isSecondConnectorClick(lastConnectorClickRef.current, sample)) {
+      lastConnectorClickRef.current = null;
+      openConnectorLabelEditorRef.current(connector);
+    } else {
+      lastConnectorClickRef.current = sample;
+    }
+  };
+  const trackConnectorClickRef = useRef(trackConnectorClick);
+  trackConnectorClickRef.current = trackConnectorClick;
+
   const applyTextToShapes = (shapesList: BoardShape[], shapeId: string, text: string) =>
-    shapesList.map((shape) =>
-      shape.id === shapeId && isTextBearingShape(shape)
-        ? updateShapeTextAndAutoHeight(shape, text, originalHeightRef.current ?? undefined)
-        : shape,
-    );
+    shapesList.map((shape) => {
+      if (shape.id !== shapeId) return shape;
+      if (shape.type === 'connector') {
+        return withConnectorLabel(shape, text, getConnectorLabelEditorStyle(shape, style)) as BoardShape;
+      }
+      return isTextBearingShape(shape) ? updateShapeTextAndAutoHeight(shape, text, originalHeightRef.current ?? undefined) : shape;
+    });
 
   const commitTextEditor = () => {
     if (!textEditor) return;
@@ -1468,11 +1531,13 @@ export function CanvasBoard({
         current.id === shape.id && current.type === 'connector'
           ? {
               ...current,
-              points: translateConnectorPoints(current.points, dx, dy),
+              points: translateConnectorPoints(resolveConnectorStoredPoints(current, latestShapes()), dx, dy),
               startBindingId: undefined,
               endBindingId: undefined,
               startBindingPoint: undefined,
               endBindingPoint: undefined,
+              startAnchor: undefined,
+              endAnchor: undefined,
             }
           : current,
       ),
@@ -1509,6 +1574,7 @@ export function CanvasBoard({
     onShapeDragEnd: handleShapeDragEnd,
     onShapeTransformEnd: handleShapeTransformEnd,
     onConnectorTranslateEnd: handleConnectorTranslateEnd,
+    onConnectorClick: (id, additive, primary) => trackConnectorClickRef.current(id, additive, primary),
     onHoverShape: (id) => setHoveredId(readOnlyRef.current || activeToolRef.current !== 'select' || (id !== undefined && lockedIdsRef.current.has(id)) ? undefined : id),
     onOpenTextEditor: (shape) => { if (!readOnlyRef.current && activeToolRef.current === 'select' && !shape.locked) openTextEditorRef.current(shape); },
     onOpenArticle: (articleId) => propsRef.current.onArticleOpen?.(articleId),
@@ -1672,15 +1738,28 @@ export function CanvasBoard({
             <Circle
               radius={cpHitRadius}
               fill="transparent"
-              onClick={(event) => { event.cancelBubble = true; }}
-              onTap={(event) => { event.cancelBubble = true; }}
+              onClick={(event) => {
+                event.cancelBubble = true;
+                if (event.evt.button !== 0) return;
+                if (isCurve) {
+                  lastConnectorClickRef.current = null;
+                  onSelect(connector.id);
+                } else trackConnectorClickRef.current(connector.id, Boolean(event.evt.shiftKey || event.evt.metaKey || event.evt.ctrlKey));
+              }}
+              onTap={(event) => {
+                event.cancelBubble = true;
+                if (isCurve) {
+                  lastConnectorClickRef.current = null;
+                  onSelect(connector.id);
+                } else trackConnectorClickRef.current(connector.id);
+              }}
               onDblClick={(event) => {
                 event.cancelBubble = true;
-                resetToStraight();
+                if (isCurve) resetToStraight();
               }}
               onDblTap={(event) => {
                 event.cancelBubble = true;
-                resetToStraight();
+                if (isCurve) resetToStraight();
               }}
             />
             {/* Visual handle - different style for straight midpoint vs curve control point */}
@@ -1699,7 +1778,7 @@ export function CanvasBoard({
 
     return (
       <>
-        {renderConnectorControlPoint()}
+        {connector.routing === 'elbow' ? null : renderConnectorControlPoint()}
         {renderHandle(start, 'start')}
         {renderHandle(end, 'end')}
       </>
@@ -1794,12 +1873,30 @@ export function CanvasBoard({
       onSelectionChange(selectable.length > 0 ? selectable : pasted.slice(0, 1).map((shape) => shape.id));
     };
 
+    const linkedDirection: LinkedNodeDirection | undefined =
+      command === 'addLinkedNodeRight' ? 'right' :
+      command === 'addLinkedNodeLeft' ? 'left' :
+      command === 'addLinkedNodeUp' ? 'up' :
+      command === 'addLinkedNodeDown' ? 'down' : undefined;
+    if (linkedDirection) {
+      // Cmd/Ctrl+Arrow now creates instead of nudging, and only for one editable node.
+      if (ids.length !== 1 || editable.size !== 1) return false;
+      const result = createLinkedNode(current, ids[0], linkedDirection, style, { createId });
+      if (!result) return false;
+      commitShapes(result.shapes);
+      onSelectionChange(result.selectionIds);
+      const rect = { x: result.node.x, y: result.node.y, width: result.node.width, height: result.node.height };
+      const nextPosition = getViewportToReveal(rect, pendingViewportRef.current ?? { scale, position }, stageSize);
+      if (nextPosition) onViewportChange({ position: nextPosition });
+      return true;
+    }
+
     switch (command) {
       case 'copy':
       case 'cut': {
         const source = command === 'cut' ? [...editable] : ids;
         if (source.length === 0) return false;
-        shapeClipboard.shapes = collectShapesForCopy(current, source).map((shape) => (shape.locked ? { ...shape, locked: undefined } : shape));
+        shapeClipboard.shapes = collectShapesForCopy(current, source).map((shape) => ({ ...shape, locked: undefined, ...(shape.type === 'connector' ? { points: resolveConnectorStoredPoints(shape, current) } : {}) }));
         // A cut pastes back in place; a copy lands offset from the original.
         shapeClipboard.pasteCount = command === 'cut' ? -1 : 0;
         if (command === 'cut') {
@@ -1819,7 +1916,7 @@ export function CanvasBoard({
       }
       case 'duplicate': {
         if (editable.size === 0) return false;
-        const duplicated = cloneShapes(collectShapesForCopy(current, [...editable]), { x: PASTE_OFFSET, y: PASTE_OFFSET }, createId);
+        const duplicated = cloneShapes(collectShapesForCopy(current, [...editable]), { x: PASTE_OFFSET, y: PASTE_OFFSET }, createId, current);
         commitShapes([...current, ...duplicated]);
         selectPasted(duplicated);
         return true;
@@ -1940,10 +2037,10 @@ export function CanvasBoard({
       if (belongsElsewhere(event)) return;
       const data = event.clipboardData;
 
-      const imageFile = data ? Array.from(data.files).find((file) => file.type.startsWith('image/')) : undefined;
-      if (imageFile) {
+      const imageFiles = data ? Array.from(data.files).filter((file) => file.type.startsWith('image/')) : [];
+      if (imageFiles.length > 0) {
         event.preventDefault();
-        propsRef.current.onInsertImageFile?.(imageFile, clipboardHandlersRef.current.viewCenter());
+        propsRef.current.onInsertImageFiles?.(imageFiles, clipboardHandlersRef.current.viewCenter());
         return;
       }
 
@@ -2040,20 +2137,25 @@ export function CanvasBoard({
 
   // Renders every shape, including content outside the current viewport. The
   // content layer has no editing chrome, so export stays clean at any zoom.
-  const exportPng = (): string | null => {
-    if (!contentLayerRef.current) return null;
+  const exportPng = (): PngExportResult => {
+    if (!contentLayerRef.current) return { status: 'empty' };
     flushScheduledPreview();
     flushSync(() => setRenderAllForExport(true));
 
     try {
       const layer = contentLayerRef.current;
-      if (!layer) return null;
+      if (!layer) return { status: 'empty' };
       layer.batchDraw();
       const rects = latestShapes()
-        .map((shape) => shapeRefs.current[shape.id])
+        .flatMap((shape) => {
+          const node = shapeRefs.current[shape.id];
+          if (!node) return [];
+          const label = shape.type === 'connector' ? node.getParent()?.findOne(`.${CONNECTOR_LABEL_NODE_NAME}`) : undefined;
+          return label ? [node, label] : [node];
+        })
         .filter((node): node is Konva.Node => node != null)
         .map((node) => node.getClientRect());
-      if (rects.length === 0) return null;
+      if (rects.length === 0) return { status: 'empty' };
 
       const padding = PNG_EXPORT_PADDING * scale;
       const x = Math.min(...rects.map((rect) => rect.x)) - padding;
@@ -2067,11 +2169,15 @@ export function CanvasBoard({
       output.width = content.width;
       output.height = content.height;
       const context = output.getContext('2d');
-      if (!context) return null;
+      if (!context) return { status: 'empty' };
       context.fillStyle = '#ffffff';
       context.fillRect(0, 0, output.width, output.height);
       context.drawImage(content, 0, 0);
-      return output.toDataURL('image/png');
+      return { status: 'ok', dataUrl: output.toDataURL('image/png') };
+    } catch (error) {
+      // Cross-origin images without CORS taint canvases; other errors are not user-fixable.
+      if (isCanvasTaintedError(error)) return { status: 'blocked' };
+      throw error;
     } finally {
       flushSync(() => setRenderAllForExport(false));
     }
@@ -2115,7 +2221,7 @@ export function CanvasBoard({
         if (event.button === 1) event.preventDefault();
       }}
       onDragOver={(event) => {
-        if (event.dataTransfer.types.includes('application/x-whiteboard-tool') || (onInsertImageFile && event.dataTransfer.types.includes('Files'))) {
+        if (event.dataTransfer.types.includes('application/x-whiteboard-tool') || (onInsertImageFiles && event.dataTransfer.types.includes('Files'))) {
           event.preventDefault();
           event.dataTransfer.dropEffect = 'copy';
         }
@@ -2237,9 +2343,11 @@ export function CanvasBoard({
             dynamicHeight = Math.max(120, textHeight) * scale;
           }
         }
+        const editingConnector = editingShape?.type === 'connector';
         const dynamicStyle = {
           ...getTextEditorTextareaStyle(textEditor, scale),
           height: dynamicHeight,
+          ...(editingConnector ? { textAlign: 'center' as const, backgroundColor: '#f7f8fa', borderRadius: 6, padding: 6 } : {}),
         };
         return (
           <Textarea

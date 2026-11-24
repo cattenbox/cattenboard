@@ -1,6 +1,7 @@
 import type Konva from 'konva';
 import { getArticleReferenceLayout } from '@/articleLayout';
-import type { BoardShape, Point } from '@/types';
+import { headingFromVector, routeElbow } from './elbowRouting';
+import type { BoardShape, ConnectorAnchor, ConnectorRouting, Point } from '@/types';
 import type { BoundedShape } from './types';
 
 export const GRID_SIZE = 40;
@@ -72,7 +73,7 @@ export function boardToShapeLocal(shape: PositionedShape, point: Point): Point {
 }
 
 /** The shape's box in its own frame, with left <= right and top <= bottom. */
-function getLocalBounds(shape: BoundedShape) {
+export function getLocalBounds(shape: BoundedShape) {
   const { width, height } = getRenderedBounds(shape);
   return {
     left: Math.min(0, width),
@@ -212,7 +213,9 @@ export function getConnectorPointsForShapes(connector: ConnectorShape, shapes: S
 
   let start = rawStart;
   if (startTarget) {
-    if (connector.startBindingPoint) {
+    if (connector.startAnchor) {
+      start = getConnectorAnchorPoint(startTarget, connector.startAnchor);
+    } else if (connector.startBindingPoint) {
       start = getCardinalPointForSide(startTarget, connector.startBindingPoint);
     } else {
       const startToward = endTarget ? getShapeCenter(endTarget) : rawEnd;
@@ -222,12 +225,23 @@ export function getConnectorPointsForShapes(connector: ConnectorShape, shapes: S
 
   let end = rawEnd;
   if (endTarget) {
-    if (connector.endBindingPoint) {
+    if (connector.endAnchor) {
+      end = getConnectorAnchorPoint(endTarget, connector.endAnchor);
+    } else if (connector.endBindingPoint) {
       end = getCardinalPointForSide(endTarget, connector.endBindingPoint);
     } else {
       const endToward = startTarget ? getShapeCenter(startTarget) : rawStart;
       end = getCardinalAnchorPoint(endTarget, endToward);
     }
+  }
+
+  if (connector.routing === 'elbow') {
+    const startSide = connector.startAnchor ? getSideForConnectorAnchor(connector.startAnchor) : connector.startBindingPoint ?? (startTarget ? getCardinalSide(startTarget, endTarget ? getShapeCenter(endTarget) : rawEnd) : undefined);
+    const endSide = connector.endAnchor ? getSideForConnectorAnchor(connector.endAnchor) : connector.endBindingPoint ?? (endTarget ? getCardinalSide(endTarget, startTarget ? getShapeCenter(startTarget) : rawStart) : undefined);
+    return pointListToNumbers(routeElbow(
+      { point: start, heading: startTarget && startSide ? getHeadingForShapeSide(startTarget, startSide) : headingFromVector({ x: end.x - start.x, y: end.y - start.y }), box: startTarget ? getShapeBounds(startTarget) : undefined },
+      { point: end, heading: endTarget && endSide ? getHeadingForShapeSide(endTarget, endSide) : headingFromVector({ x: start.x - end.x, y: start.y - end.y }), box: endTarget ? getShapeBounds(endTarget) : undefined },
+    ));
   }
 
   // For curves with user-customized control point (stored as 3 points = 6 numbers: start, Q, end)
@@ -238,6 +252,27 @@ export function getConnectorPointsForShapes(connector: ConnectorShape, shapes: S
   }
 
   return makeConnectorPoints(start, end, connector.routing);
+}
+
+/** Converts a normalised anchor on a bound shape back to the board. */
+export function getConnectorAnchorPoint(shape: BoundedShape, anchor: ConnectorAnchor): Point {
+  const local = getLocalBounds(shape);
+  return shapeLocalToBoard(shape, {
+    x: local.left + anchor.x * (local.right - local.left),
+    y: local.top + anchor.y * (local.bottom - local.top),
+  });
+}
+
+/** Heading near an anchor's outline side, in the shape's own frame. */
+export function getSideForConnectorAnchor(anchor: ConnectorAnchor): 'top' | 'bottom' | 'left' | 'right' {
+  return Math.abs(anchor.y - 0.5) >= Math.abs(anchor.x - 0.5) ? (anchor.y >= 0.5 ? 'bottom' : 'top') : anchor.x >= 0.5 ? 'right' : 'left';
+}
+
+/** Board-facing cardinal direction for a side of a possibly rotated shape. */
+export function getHeadingForShapeSide(shape: BoundedShape, side: 'top' | 'bottom' | 'left' | 'right') {
+  const local = side === 'right' ? { x: 1, y: 0 } : side === 'left' ? { x: -1, y: 0 } : side === 'bottom' ? { x: 0, y: 1 } : { x: 0, y: -1 };
+  const angle = (shape.rotation ?? 0) * Math.PI / 180;
+  return headingFromVector({ x: local.x * Math.cos(angle) - local.y * Math.sin(angle), y: local.x * Math.sin(angle) + local.y * Math.cos(angle) });
 }
 
 export function getConnectorEndpointsForShapes(connector: ConnectorShape, shapes: ShapeCollection) {
@@ -294,7 +329,7 @@ export function quadraticToCubicBezier(start: Point, q: Point, end: Point): numb
   ];
 }
 
-export function makeConnectorPoints(start: Point, end: Point, routing: 'straight' | 'curve' = 'straight') {
+export function makeConnectorPoints(start: Point, end: Point, routing: ConnectorRouting = 'straight') {
   const dx = end.x - start.x;
   const dy = end.y - start.y;
 
@@ -348,4 +383,11 @@ export function getFitViewport(
     scale,
     position: { x: viewport.width / 2 - centerX * scale, y: viewport.height / 2 - centerY * scale },
   };
+}
+
+/** Resolve dynamic bound ends while retaining the stored quadratic control point. */
+export function resolveConnectorStoredPoints(connector: ConnectorShape, shapes: ShapeCollection): number[] {
+  const { start, end } = getConnectorEndpointsForShapes(connector, shapes);
+  const interior = connector.routing === 'curve' && connector.points.length >= 6 ? connector.points.slice(2, 4) : [];
+  return [start.x, start.y, ...interior, end.x, end.y];
 }

@@ -67,6 +67,23 @@ export function createBoardHistoryController(initialShapes: BoardShape[]) {
       };
       return state;
     },
+
+    /**
+     * Rewrites the live shapes and every undo/redo entry without adding an
+     * entry. Used by background image-file migration, which must not leave a
+     * data URL waiting behind an undo. The transform may return the same array
+     * when nothing matches; unchanged states then keep their identity.
+     */
+    rewriteAll(transform: (shapes: BoardShape[]) => BoardShape[]): BoardHistoryState {
+      const nextShapes = transform(state.shapes);
+      const nextHistory = state.history.map((entry, index) =>
+        index === state.historyIndex && entry === state.shapes ? nextShapes : transform(entry),
+      );
+      const changed = nextShapes !== state.shapes || nextHistory.some((entry, index) => entry !== state.history[index]);
+      if (!changed) return state;
+      state = { ...state, shapes: nextShapes, history: nextHistory };
+      return state;
+    },
   };
 }
 
@@ -118,8 +135,21 @@ export function useBoardHistory({ initialShapes, markBoardDirty }: UseBoardHisto
     setState(controller.replaceCurrent(nextShapes));
   }, [controller]);
 
+  // Synchronous reads, including between an event and the next render, for
+  // inserts/uploads that finish after React's latest committed render.
+  const getShapes = useCallback(() => controller.getState().shapes, [controller]);
+
+  const rewriteHistory = useCallback((transform: (shapes: BoardShape[]) => BoardShape[]) => {
+    const previous = controller.getState();
+    const next = controller.rewriteAll(transform);
+    if (next === previous) return false;
+    setState(next);
+    return true;
+  }, [controller]);
+
   return {
     shapes: state.shapes,
+    getShapes,
     canUndo: state.historyIndex > 0,
     canRedo: state.historyIndex < state.history.length - 1,
     previewShapes,
@@ -128,5 +158,6 @@ export function useBoardHistory({ initialShapes, markBoardDirty }: UseBoardHisto
     redoHistory,
     resetHistory,
     replaceCurrentShapes,
+    rewriteHistory,
   };
 }

@@ -50,7 +50,11 @@ export type BoardCommand =
   | 'alignCenterY'
   | 'alignBottom'
   | 'distributeHorizontal'
-  | 'distributeVertical';
+  | 'distributeVertical'
+  | 'addLinkedNodeUp'
+  | 'addLinkedNodeDown'
+  | 'addLinkedNodeLeft'
+  | 'addLinkedNodeRight';
 
 export type ViewCommand = 'zoomIn' | 'zoomOut' | 'zoomReset' | 'zoomToFit' | 'zoomToSelection';
 
@@ -91,6 +95,10 @@ export function commandForKey(event: KeyLike): CanvasCommand | undefined {
   if (key === 'l' && event.shiftKey) return 'toggleLock';
 
   if (event.shiftKey) return undefined;
+  if (key === 'arrowup') return 'addLinkedNodeUp';
+  if (key === 'arrowdown') return 'addLinkedNodeDown';
+  if (key === 'arrowleft') return 'addLinkedNodeLeft';
+  if (key === 'arrowright') return 'addLinkedNodeRight';
   if (key === 'a') return 'selectAll';
   if (key === 'y') return 'redo';
   if (key === 'c') return 'copy';

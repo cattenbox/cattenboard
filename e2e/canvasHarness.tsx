@@ -4,6 +4,7 @@ import type { BoardShape, Point, Tool } from '../src/types';
 import { CanvasBoard } from '../src/features/board/components/CanvasBoard';
 import { DEFAULT_BOARD_STYLE } from '../src/features/board/defaultStyle';
 import { useBoardHistory } from '../src/features/board/useBoardHistory';
+import type { PngExportResult } from '../src/features/board/pngExport';
 import { messages } from '../src/i18n';
 import '../src/tailwind.css';
 
@@ -66,20 +67,20 @@ function CanvasHarness() {
     position: { x: window.innerWidth / 2 - 60, y: window.innerHeight / 2 + 24 },
   }));
   const [pngSize, setPngSize] = useState({ width: 0, height: 0 });
-  const pngExporterRef = useRef<(() => string | null) | null>(null);
+  const pngExporterRef = useRef<(() => PngExportResult) | null>(null);
   const markBoardDirty = useCallback(() => {}, []);
   const history = useBoardHistory({ initialShapes, markBoardDirty });
 
-  const registerPngExporter = useCallback((exporter: (() => string | null) | null) => {
+  const registerPngExporter = useCallback((exporter: (() => PngExportResult) | null) => {
     pngExporterRef.current = exporter;
   }, []);
 
   const exportPng = () => {
-    const dataUrl = pngExporterRef.current?.();
-    if (!dataUrl) return;
+    const result = pngExporterRef.current?.();
+    if (result?.status !== 'ok') return;
     const image = new Image();
     image.onload = () => setPngSize({ width: image.width, height: image.height });
-    image.src = dataUrl;
+    image.src = result.dataUrl;
   };
 
   return (

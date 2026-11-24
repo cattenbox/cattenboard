@@ -40,6 +40,7 @@ export function ShortcutsDialog({ open, t, onOpenChange }: ShortcutsDialogProps)
         { label: labels.selectAll, keys: `${MOD} + A` },
         { label: labels.delete, keys: keys.delete },
         { label: labels.nudge, keys: keys.arrows },
+{ label: labels.addLinkedNode, keys: `${MOD} + ${keys.arrows}` },
         { label: labels.cycle, keys: 'Tab / Shift + Tab' },
         { label: labels.deselect, keys: 'Esc' },
       ],
@@ -78,6 +79,7 @@ export function ShortcutsDialog({ open, t, onOpenChange }: ShortcutsDialogProps)
         { label: labels.addToSelection, keys: keys.modClick },
         { label: labels.marquee, keys: keys.dragCanvas },
         { label: labels.newText, keys: keys.dblClickCanvas },
+{ label: labels.editConnectorLabel, keys: keys.dblClickConnector },
       ],
     },
   ];

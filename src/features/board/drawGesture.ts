@@ -44,3 +44,13 @@ export function snapPointToAngle(start: Point, point: Point, stepDegrees = 15): 
 export function isClickSizedDrag(start: Point, point: Point, scale: number, threshold = 4): boolean {
   return Math.max(Math.abs(point.x - start.x), Math.abs(point.y - start.y)) * scale < threshold;
 }
+
+export const CONNECTOR_DOUBLE_CLICK_MS = 400;
+export const CONNECTOR_DOUBLE_CLICK_DISTANCE = 6;
+
+export type ClickSample = { time: number; screen: Point; shapeId: string };
+
+/** Own double-click tracking for connectors: selection chrome can appear between the two clicks. */
+export function isSecondConnectorClick(previous: ClickSample | null, next: ClickSample): boolean {
+  return Boolean(previous && previous.shapeId === next.shapeId && next.time - previous.time < CONNECTOR_DOUBLE_CLICK_MS && Math.hypot(next.screen.x - previous.screen.x, next.screen.y - previous.screen.y) < CONNECTOR_DOUBLE_CLICK_DISTANCE);
+}

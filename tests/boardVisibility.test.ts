@@ -60,6 +60,12 @@ describe('getBoardShapeRect', () => {
 });
 
 describe('filterVisibleShapes', () => {
+  test('keeps a connector whose label extends into the viewport even when its path rect is outside', () => {
+    const labelled: BoardShape = { id: 'labelled', type: 'connector', points: [0, 0, 120, 0], stroke: '#111', strokeWidth: 2, label: 'A visible label' };
+    const viewport = { x: 0, y: 12, width: 120, height: 100 };
+    expect(filterVisibleShapes([labelled], viewport, new Set())).toEqual([labelled]);
+    expect(filterVisibleShapes([{ ...labelled, label: undefined }], viewport, new Set())).toEqual([]);
+  });
   test('keeps intersecting and explicitly retained shapes in board order', () => {
     const inside = rectangle('inside', 20, 20);
     const outside = rectangle('outside', 500, 500);

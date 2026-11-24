@@ -1,3 +1,5 @@
+import { ConnectorLabel } from './ConnectorLabel';
+import { getConnectorLabelCenter } from '../connectorLabel';
 import { memo } from 'react';
 import { Arrow, Ellipse, Group, Image as KonvaImage, Line, Rect, Text } from 'react-konva';
 import type Konva from 'konva';
@@ -9,6 +11,7 @@ import { dashForLineStyle, isBoxShape } from '../shapeKinds';
 import { MarkdownText } from './MarkdownText';
 
 export type ShapeNodeCallbacks = {
+  onConnectorClick: (id: string, additive?: boolean, primary?: boolean) => void;
   registerNode: (id: string, node: Konva.Node | null) => void;
   /** `additive` is true for Shift/Cmd/Ctrl clicks, which add to or remove from the selection. */
   onSelectShape: (id: string, additive?: boolean) => void;
@@ -89,6 +92,12 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
     const isCurve = shape.routing === 'curve';
     const visualProps = {
       ...common,
+      draggable: false,
+      onClick: undefined,
+      onTap: undefined,
+      onDragStart: undefined,
+      onDragMove: undefined,
+      onDragEnd: undefined,
       points,
       stroke: shape.stroke,
       fill: shape.stroke,
@@ -99,9 +108,15 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
       bezier: isCurve,
       perfectDrawEnabled: false,
     };
+    const labelCenter = shape.label ? getConnectorLabelCenter(points, shape.routing) : null;
 
     return (
-      <Group {...connectorDragHandlers} opacity={(shape.opacity ?? 1) * fade}>
+      <Group {...connectorDragHandlers} opacity={(shape.opacity ?? 1) * fade}
+        onMouseEnter={() => callbacks.onHoverShape(shape.id)}
+        onMouseLeave={() => callbacks.onHoverShape(undefined)}
+        onClick={(event) => callbacks.onConnectorClick(shape.id, isAdditiveClick(event), isPrimaryClick(event))}
+        onTap={(event) => callbacks.onConnectorClick(shape.id, isAdditiveClick(event))}
+      >
         <Line
           id={`${shape.id}-hit`}
           points={points}
@@ -111,24 +126,23 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
           lineJoin="round"
           bezier={isCurve}
           perfectDrawEnabled={false}
-          onClick={(event) => {
-            if (isPrimaryClick(event)) callbacks.onSelectShape(shape.id, isAdditiveClick(event));
-          }}
-          onTap={(event) => callbacks.onSelectShape(shape.id, isAdditiveClick(event))}
-          onMouseEnter={() => callbacks.onHoverShape(shape.id)}
-          onMouseLeave={() => callbacks.onHoverShape(undefined)}
         />
         {shape.arrowHead === 'none' ? (
           <Line {...visualProps} />
         ) : (
-          <Arrow
-            {...visualProps}
-            pointerAtBeginning={shape.arrowHead === 'both'}
-            pointerAtEnding={shape.arrowHead === 'end' || shape.arrowHead === 'both'}
-            pointerLength={15}
-            pointerWidth={15}
-          />
+          <Arrow {...visualProps} pointerAtBeginning={shape.arrowHead === 'both'} pointerAtEnding={shape.arrowHead === 'end' || shape.arrowHead === 'both'} pointerLength={15} pointerWidth={15} />
         )}
+        {shape.label && showText && labelCenter ? (
+          <ConnectorLabel
+            connectorId={shape.id}
+            text={shape.label}
+            center={labelCenter}
+            fontSize={shape.fontSize}
+            textColor={shape.textColor}
+            fontFamily={shape.fontFamily}
+            onHover={callbacks.onHoverShape}
+          />
+        ) : null}
       </Group>
     );
   }
