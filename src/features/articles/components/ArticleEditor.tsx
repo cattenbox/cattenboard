@@ -24,6 +24,7 @@ import { useAppContext } from '@/AppContext';
 import type { ArticleDocument, BoardSummary } from '@/types';
 import { emptyContent, createArticleId, extractEmbeddedBoardIds, looksLikeMarkdown, makeExcerpt, textToArticleBlocks } from '../articleContent';
 import { articleJsonToMarkdown } from '../articleMarkdown';
+import { hasUnsavedChanges, isSaveShortcut, resolveSaveStatusLabel } from '../articleSaveState';
 import { AUTOSAVE_DELAY_MS, closedSlashMenu, highlightColors, slashMenuMaxHeight, slashMenuWidth, textColors } from '../articleEditorConfig';
 import type { SlashCommand, SlashMenuState } from '../articleEditorConfig';
 import { BoardEmbedNode, CalloutNode } from '../articleEditorExtensions';
@@ -108,7 +109,7 @@ export function ArticleEditor({
   const [currentArticleId, setCurrentArticleId] = useState(articleId || createArticleId());
   const [articleWorkspaceId, setArticleWorkspaceId] = useState(globalWorkspaceId);
   const [articleProjectId, setArticleProjectId] = useState('default');
-  const [title, setTitle] = useState<string>(t.untitledArticle);
+  const [title, setTitle] = useState('');
   const [boards, setBoards] = useState<BoardSummary[]>([]);
 
   // Sync workspace when global org changes (e.g. user switches or creates organization)
@@ -142,7 +143,6 @@ export function ArticleEditor({
   const articleChangeVersionRef = useRef(0);
   const lastSavedArticleVersionRef = useRef(0);
   const articleLoadingRef = useRef(Boolean(articleId));
-  const lastLoadedIdRef = useRef<string | null>(null);
 
   const markArticleDirty = useCallback(() => {
     if (articleLoadingRef.current) return;
@@ -553,7 +553,7 @@ export function ArticleEditor({
       });
       if (response.status === 404) {
         setCurrentArticleId(nextArticleId);
-        setTitle(t.untitledArticle);
+        setTitle('');
         setPublicArticleUrl('');
         editor.commands.setContent(emptyContent, { emitUpdate: false });
         markArticleClean();
@@ -571,13 +571,9 @@ export function ArticleEditor({
       setPublicArticleUrl(data.article.publicShareId ? buildPublicArticleUrl(data.article.publicShareId) : '');
       editor.commands.setContent(data.article.content as JSONContent, { emitUpdate: false });
       markArticleClean();
-      if (lastLoadedIdRef.current !== nextArticleId) {
-        lastLoadedIdRef.current = nextArticleId;
-        onNotify?.(t.loaded, 'success');
-      }
     } catch {
       setCurrentArticleId(nextArticleId);
-      setTitle(t.untitledArticle);
+      setTitle('');
       setPublicArticleUrl('');
       editor.commands.setContent(emptyContent, { emitUpdate: false });
       markArticleClean();
@@ -806,7 +802,7 @@ export function ArticleEditor({
       setArticleLoading(false);
       setArticleSaveStatus('');
       setCurrentArticleId(createArticleId());
-      setTitle(t.untitledArticle);
+      setTitle('');
       setPublicArticleUrl('');
       editor.commands.setContent(emptyContent, { emitUpdate: false });
       markArticleClean();
@@ -815,6 +811,42 @@ export function ArticleEditor({
   }, [articleId, editor]);
 
   const toolbarDisabled = !editor || articleLoading || saving || sharing || optimizing || generatingContent;
+
+  const dirty = hasUnsavedChanges(articleChangeVersion, lastSavedArticleVersionRef.current);
+  const saveStatusLabel = resolveSaveStatusLabel({
+    dirty,
+    saving,
+    status: articleSaveStatus,
+    unsavedLabel: t.unsavedChanges,
+    failedLabel: t.articleSaveFailed,
+  });
+
+  const saveShortcutRef = useRef<() => void>(() => undefined);
+  saveShortcutRef.current = () => {
+    if (articleLoading || saving || sharing) return;
+    void saveArticle('manual');
+  };
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!isSaveShortcut(event)) return;
+      // Stop the browser's "Save page as" dialog even while a save is running.
+      event.preventDefault();
+      saveShortcutRef.current();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  useEffect(() => {
+    if (!dirty && !saving) return undefined;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [dirty, saving]);
 
   useEffect(() => {
     const titleInput = titleInputRef.current;
@@ -998,9 +1030,11 @@ export function ArticleEditor({
       <aside className="sticky top-6 z-20 grid w-48 grid-cols-1 gap-3 rounded-lg glass-subtle p-3 max-[1100px]:static max-[1100px]:order-first max-[1100px]:mx-auto max-[1100px]:w-[min(860px,100%)] max-[1100px]:grid-cols-[auto_auto_minmax(0,1fr)] max-[680px]:grid-cols-1" aria-label={t.articleActions}>
         <div className="grid gap-1 max-[1100px]:col-span-3 max-[680px]:col-span-1">
           <span className="text-xs font-black uppercase tracking-[0.16em] text-slate-500">{t.articleActions}</span>
-          {articleSaveStatus ? <span className="text-xs font-semibold text-slate-500">{articleSaveStatus}</span> : null}
+          <span className="min-h-4 text-xs font-semibold text-slate-500" aria-live="polite">
+            {saveStatusLabel}
+          </span>
         </div>
-        <Button type="button" className="w-full justify-start" disabled={articleLoading || saving || sharing} onClick={() => void saveArticle('manual')}>
+        <Button type="button" className="w-full justify-start" disabled={articleLoading || saving || sharing} title={`${t.save} (⌘S / Ctrl+S)`} onClick={() => void saveArticle('manual')}>
           <Save size={16} />
           {articleLoading || saving ? t.loading : t.save}
         </Button>
