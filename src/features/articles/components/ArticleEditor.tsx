@@ -887,7 +887,11 @@ export function ArticleEditor({
             t={t}
             onApply={applySelectedLink}
             onRemove={removeSelectedLink}
-            onClose={() => setLinkPopover(null)}
+            onClose={(reason) => {
+              setLinkPopover(null);
+              // Outside clicks keep the focus target the user chose; Esc and Cancel return to the editor.
+              if (reason !== 'outside') editor.commands.focus();
+            }}
           />
         ) : null}
         {aiPromptOpen && !articleLoading ? (

@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import type { Messages } from '@/i18n';
 import { normalizeLinkUrl } from '../articleLink';
-import { useDismiss } from '../useDismiss';
+import { type DismissReason, useDismiss } from '../useDismiss';
 
 export const articleLinkPopoverWidth = 320;
 
@@ -15,7 +15,7 @@ type ArticleLinkPopoverProps = {
   t: Messages;
   onApply: (href: string) => void;
   onRemove: () => void;
-  onClose: () => void;
+  onClose: (reason?: DismissReason) => void;
 };
 
 export function ArticleLinkPopover({ initialUrl, hasLink, x, y, t, onApply, onRemove, onClose }: ArticleLinkPopoverProps) {
@@ -68,7 +68,7 @@ export function ArticleLinkPopover({ initialUrl, hasLink, x, y, t, onApply, onRe
             {t.removeLink}
           </Button>
         ) : null}
-        <Button type="button" variant="outline" size="sm" onClick={onClose}>
+        <Button type="button" variant="outline" size="sm" onClick={() => onClose()}>
           {t.cancel}
         </Button>
         <Button type="submit" size="sm">
