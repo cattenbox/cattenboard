@@ -27,6 +27,7 @@ import { articleJsonToMarkdown } from '../articleMarkdown';
 import { AUTOSAVE_DELAY_MS, closedSlashMenu, highlightColors, slashMenuMaxHeight, slashMenuWidth, textColors } from '../articleEditorConfig';
 import type { SlashCommand, SlashMenuState } from '../articleEditorConfig';
 import { BoardEmbedNode, CalloutNode } from '../articleEditorExtensions';
+import { filterSlashCommands, nextSlashIndex, slashMenuKeyAction } from '../slashCommands';
 import type { ArticleLibraryProps } from '../types';
 import { ArticleBubbleMenu } from './ArticleBubbleMenu';
 import { ArticleEditorSkeleton } from './ArticleSkeletons';
@@ -127,6 +128,10 @@ export function ArticleEditor({
   const [boardPickerOpen, setBoardPickerOpen] = useState(false);
   const [imageInsertOpen, setImageInsertOpen] = useState(false);
   const [colorMenuOpen, setColorMenuOpen] = useState<'text' | 'highlight' | null>(null);
+  const [slashActiveIndex, setSlashActiveIndex] = useState(0);
+  // TipTap reads editorProps once; this ref always points at the latest handler.
+  const slashKeyHandlerRef = useRef<(event: KeyboardEvent) => boolean>(() => false);
+  const slashMenuRef = useRef<HTMLDivElement>(null);
   const articleChangeVersionRef = useRef(0);
   const lastSavedArticleVersionRef = useRef(0);
   const articleLoadingRef = useRef(Boolean(articleId));
@@ -178,6 +183,7 @@ export function ArticleEditor({
         class: articleEditorSurfaceClassName,
       },
       handleKeyDown: (_view, event) => {
+        if (slashKeyHandlerRef.current(event)) return true;
         if (event.key === 'Escape') {
           setSlashMenu(closedSlashMenu);
           setBoardPickerOpen(false);
@@ -337,7 +343,25 @@ export function ArticleEditor({
     { id: 'board', label: t.commandBoard, description: t.commandBoardDescription, icon: FolderOpen },
   ];
 
-  const visibleSlashCommands = slashCommands.filter((command) => command.label.toLowerCase().includes(slashMenu.query) || command.description.toLowerCase().includes(slashMenu.query));
+  const visibleSlashCommands = filterSlashCommands(slashCommands, slashMenu.query);
+  const activeSlashIndex = Math.min(slashActiveIndex, Math.max(visibleSlashCommands.length - 1, 0));
+
+  slashKeyHandlerRef.current = (event) => {
+    if (!slashMenu.open) return false;
+    const action = slashMenuKeyAction(event);
+    if (!action) return false;
+    if (action === 'run') {
+      const command = visibleSlashCommands[activeSlashIndex];
+      // With no match, let Enter insert a normal line break.
+      if (!command) return false;
+      event.preventDefault();
+      runSlashCommand(command.id);
+      return true;
+    }
+    event.preventDefault();
+    setSlashActiveIndex(nextSlashIndex(activeSlashIndex, action === 'next' ? 1 : -1, visibleSlashCommands.length));
+    return true;
+  };
   const availableBoards = boards.filter((board) => !board.referencedArticleIds?.includes(currentArticleId));
   const activeTextColor = (editor?.getAttributes('textStyle').color as string | undefined) ?? textColors[0];
   const activeHighlightColor = (editor?.getAttributes('highlight').color as string | undefined) ?? highlightColors[0];
@@ -741,6 +765,14 @@ export function ArticleEditor({
   };
 
   useEffect(() => {
+    setSlashActiveIndex(0);
+  }, [slashMenu.open, slashMenu.query]);
+
+  useEffect(() => {
+    slashMenuRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [activeSlashIndex, slashMenu.open]);
+
+  useEffect(() => {
     void loadBoards();
   }, []);
 
@@ -872,12 +904,30 @@ export function ArticleEditor({
           </div>
         ) : null}
         {slashMenu.open && !articleLoading ? (
-          <div className="fixed z-[130] grid max-h-[360px] w-[280px] gap-2 overflow-auto rounded-lg border border-slate-200 bg-white p-2 shadow-xl" style={{ left: slashMenu.x, top: slashMenu.y }}>
+          <div
+            ref={slashMenuRef}
+            className="fixed z-[130] grid max-h-[360px] w-[280px] gap-2 overflow-auto rounded-lg border border-slate-200 bg-white p-2 shadow-xl"
+            style={{ left: slashMenu.x, top: slashMenu.y }}
+            role="listbox"
+            aria-label={t.slashCommands}
+          >
             <div className="text-xs font-semibold text-slate-500">{t.slashCommands}</div>
-            {(visibleSlashCommands.length ? visibleSlashCommands : slashCommands).map((command) => {
+            {visibleSlashCommands.length === 0 ? <div className="px-2 py-3 text-sm text-slate-500">{t.slashNoResults}</div> : null}
+            {visibleSlashCommands.map((command, index) => {
               const Icon = command.icon;
+              const active = index === activeSlashIndex;
               return (
-                <Button key={command.id} type="button" variant="ghost" className={articleCommandItemClassName} onMouseDown={(event) => event.preventDefault()} onClick={() => runSlashCommand(command.id)}>
+                <Button
+                  key={command.id}
+                  type="button"
+                  variant="ghost"
+                  role="option"
+                  aria-selected={active}
+                  className={active ? `${articleCommandItemClassName} bg-slate-100` : articleCommandItemClassName}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onMouseEnter={() => setSlashActiveIndex(index)}
+                  onClick={() => runSlashCommand(command.id)}
+                >
                   <Icon size={16} className={articleCommandIconClassName} />
                   <span className={articleCommandCopyClassName}>
                     <strong className={articleCommandTitleClassName}>{command.label}</strong>
