@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider } from '@tanstack/react-router';
 import { createRoot } from 'react-dom/client';
 import { router } from './routeTree';
+import { ClerkAppAuthProvider } from './lib/appAuth';
 import { applyThemeColor, getInitialThemeColor } from './components/ThemeToggle';
 import { getInitialLanguage } from './i18n';
 import { messages } from './i18n';
@@ -100,7 +101,9 @@ function Root() {
       signInFallbackRedirectUrl="/app"
       signUpFallbackRedirectUrl="/app"
     >
-      <AuthenticatedRouter language={language} onLanguageChange={setLanguage} />
+      <ClerkAppAuthProvider>
+        <AuthenticatedRouter language={language} onLanguageChange={setLanguage} />
+      </ClerkAppAuthProvider>
     </ClerkProvider>
   );
 }

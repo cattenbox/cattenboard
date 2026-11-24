@@ -499,6 +499,7 @@ export const messages = {
     dropImageTitle: 'Drop an image here',
     dropImageSubtitle: 'or click to choose an image',
     objects: 'objects',
+    boardStatus: 'Board status',
     newIdea: 'New idea',
     newText: 'Double click to edit',
     shapeLabels: {
@@ -1036,6 +1037,7 @@ export const messages = {
     dropImageTitle: '拖拽图片到这里',
     dropImageSubtitle: '也可以点击选择图片',
     objects: '个对象',
+    boardStatus: '画板状态',
     newIdea: '新想法',
     newText: '双击编辑文字',
     shapeLabels: {

@@ -1,8 +1,8 @@
-import { useAuth } from '@clerk/clerk-react';
 import { DEFAULT_BOARD_STYLE } from '@/features/board/defaultStyle';
 import { useBoardHistory } from '@/features/board/useBoardHistory';
 import { applyStylePatch } from '@/features/board/shapeStyle';
 import { isTextBearingShape } from '@/features/board/shapeKinds';
+import { useAppAuth } from '@/lib/appAuth';
 import { validateFile } from '@/lib/fileValidation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
@@ -65,7 +65,7 @@ export function App() {
   };
   const { authEnabled, apiEndpoint, language, t, onLanguageChange } = ctx;
   const navigate = useNavigate();
-  const { getToken, isSignedIn, orgId } = useAuth();
+  const { getToken, isSignedIn, orgId } = useAppAuth();
   const importInputRef = useRef<HTMLInputElement>(null);
   const initialShapes = useMemo(() => createSeedShapes(t), []);
   const [boardId, setBoardId] = useState(() => createBoardId());

@@ -291,7 +291,7 @@ const boardRoute = createRoute({
           onTextChange={ctx.onTextChange}
           onClear={ctx.clearBoard}
         />
-        <div className="fixed bottom-4 left-5 z-40 flex items-center gap-3 rounded-lg glass-subtle px-4 py-2 text-sm font-semibold text-slate-500 dark:text-slate-400">
+        <div role="group" aria-label={ctx.t.boardStatus} className="fixed bottom-4 left-5 z-40 flex items-center gap-3 rounded-lg glass-subtle px-4 py-2 text-sm font-semibold text-slate-500 dark:text-slate-400">
           <span className="text-cyan-700">{ctx.t.tools[ctx.activeTool]}</span>
           <span>{Math.round(ctx.scale * 100)}%</span>
           <span>
