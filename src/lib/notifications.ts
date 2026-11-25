@@ -4,6 +4,12 @@ export type ToastKind = 'success' | 'error' | 'info' | 'warning' | 'loading';
 
 let activeLoadingToastId: string | number | undefined;
 
+export function dismissLoadingToast() {
+  if (activeLoadingToastId === undefined) return;
+  toast.dismiss(activeLoadingToastId);
+  activeLoadingToastId = undefined;
+}
+
 export function showToast(message: string, kind: ToastKind = 'info') {
   if (!message) return;
 

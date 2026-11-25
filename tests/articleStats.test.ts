@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { StepMap } from '@tiptap/pm/transform';
 import { canApplyRewrite, countArticleWords, mapRewriteRange } from '../src/features/articles/articleStats';
 
 describe('canApplyRewrite', () => {
@@ -14,15 +15,22 @@ describe('canApplyRewrite', () => {
 });
 
 describe('mapRewriteRange', () => {
-  // Mimics inserting 3 characters at position 2: positions at or after it shift by 3.
-  const insertAt2 = (pos: number) => (pos >= 2 ? pos + 3 : pos);
+  const mapWith = (map: StepMap) => (pos: number, assoc: -1 | 1) => map.map(pos, assoc);
 
   test('shifts the range when text is inserted before it', () => {
-    expect(mapRewriteRange({ from: 5, to: 9 }, insertAt2)).toEqual({ from: 8, to: 12 });
+    expect(mapRewriteRange({ from: 5, to: 9 }, mapWith(new StepMap([2, 0, 3])))).toEqual({ from: 8, to: 12 });
   });
 
-  test('returns null when the range collapses', () => {
-    expect(mapRewriteRange({ from: 5, to: 9 }, () => 4)).toBeNull();
+  test('an insertion exactly at from shifts the range instead of growing it', () => {
+    expect(mapRewriteRange({ from: 5, to: 9 }, mapWith(new StepMap([5, 0, 3])))).toEqual({ from: 8, to: 12 });
+  });
+
+  test('an insertion exactly at to does not grow the range', () => {
+    expect(mapRewriteRange({ from: 5, to: 9 }, mapWith(new StepMap([9, 0, 3])))).toEqual({ from: 5, to: 9 });
+  });
+
+  test('returns null when a deletion collapses the range', () => {
+    expect(mapRewriteRange({ from: 5, to: 9 }, mapWith(new StepMap([4, 6, 0])))).toBeNull();
   });
 });
 

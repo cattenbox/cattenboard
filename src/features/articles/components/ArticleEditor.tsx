@@ -1,3 +1,4 @@
+import { dismissLoadingToast } from '@/lib/notifications';
 import { useAuth } from '@clerk/clerk-react';
 import Color from '@tiptap/extension-color';
 import FontFamily from '@tiptap/extension-font-family';
@@ -134,13 +135,14 @@ export function ArticleEditor({
   const [imageInsertOpen, setImageInsertOpen] = useState(false);
   const [colorMenuOpen, setColorMenuOpen] = useState<'text' | 'highlight' | null>(null);
   const [slashActiveIndex, setSlashActiveIndex] = useState(0);
-  // TipTap reads editorProps once; this ref always points at the latest handler.
+  // The ref keeps the key handler independent of when TipTap refreshes its options.
   const slashKeyHandlerRef = useRef<(event: KeyboardEvent) => boolean>(() => false);
   const slashMenuRef = useRef<HTMLDivElement>(null);
   const [linkPopover, setLinkPopover] = useState<{ url: string; hasLink: boolean; x: number; y: number } | null>(null);
   const [rewritePreview, setRewritePreview] = useState<{ original: string; text: string; x: number; y: number } | null>(null);
   // The range the pending AI rewrite targets, kept attached to its text across edits. Null when stale.
   const rewriteRangeRef = useRef<{ from: number; to: number } | null>(null);
+  const rewritePreviewOpenRef = useRef(false);
   // Bumped whenever a pending rewrite must be abandoned (new request, article switch).
   const rewriteRequestRef = useRef(0);
   const boardPickerRef = useRef<HTMLDivElement>(null);
@@ -204,8 +206,10 @@ export function ArticleEditor({
           setAiPromptOpen(false);
           setColorMenuOpen(null);
           setLinkPopover(null);
-          rewriteRangeRef.current = null;
-          setRewritePreview(null);
+          if (rewritePreviewOpenRef.current) {
+            rewriteRangeRef.current = null;
+            setRewritePreview(null);
+          }
           return true;
         }
         if (event.key === 'ArrowUp') {
@@ -787,7 +791,10 @@ export function ArticleEditor({
       if (!data.text) throw new Error('Missing optimized text');
 
       // The article changed while the request was running: drop the result.
-      if (requestId !== rewriteRequestRef.current) return;
+      if (requestId !== rewriteRequestRef.current) {
+        dismissLoadingToast();
+        return;
+      }
       // The user may have edited the document while the request was running.
       const range = rewriteRangeRef.current;
       if (!range || !canApplyRewrite(readRangeText(range.from, range.to), selectedText)) throw new Error(t.rewriteSelectionChanged);
@@ -805,7 +812,8 @@ export function ArticleEditor({
       });
       onNotify?.(t.rewriteReady, 'success');
     } catch (err) {
-      onNotify?.(err instanceof Error ? err.message : t.textOptimizeFailed, 'error');
+      if (requestId !== rewriteRequestRef.current) dismissLoadingToast();
+      else onNotify?.(err instanceof Error ? err.message : t.textOptimizeFailed, 'error');
     } finally {
       setOptimizing(false);
     }
@@ -822,7 +830,7 @@ export function ArticleEditor({
       onNotify?.(t.rewriteSelectionChanged, 'warning');
       return;
     }
-    editor.chain().focus().insertContentAt(range, text).run();
+    editor.chain().focus().insertContentAt(range, text.includes('\n') ? textToArticleBlocks(text) : { type: 'text', text }).run();
     onNotify?.(t.textOptimized, 'success');
   };
 
@@ -843,6 +851,10 @@ export function ArticleEditor({
   useEffect(() => {
     void loadBoards();
   }, []);
+
+  useEffect(() => {
+    rewritePreviewOpenRef.current = rewritePreview !== null;
+  }, [rewritePreview]);
 
   useEffect(() => {
     articleLoadingRef.current = articleLoading;
