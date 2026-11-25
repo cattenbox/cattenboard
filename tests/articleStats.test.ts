@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { canApplyRewrite, mapRewriteRange } from '../src/features/articles/articleStats';
+import { canApplyRewrite, countArticleWords, mapRewriteRange } from '../src/features/articles/articleStats';
 
 describe('canApplyRewrite', () => {
   test('applies when the range still holds the original text', () => {
@@ -23,5 +23,26 @@ describe('mapRewriteRange', () => {
 
   test('returns null when the range collapses', () => {
     expect(mapRewriteRange({ from: 5, to: 9 }, () => 4)).toBeNull();
+  });
+});
+
+describe('countArticleWords', () => {
+  test('empty and whitespace-only text count zero', () => {
+    expect(countArticleWords('')).toBe(0);
+    expect(countArticleWords('  \n\t ')).toBe(0);
+  });
+
+  test('latin text counts words, keeping contractions and hyphens together', () => {
+    expect(countArticleWords('Hello world')).toBe(2);
+    expect(countArticleWords("don't stop-me now")).toBe(3);
+  });
+
+  test('CJK characters count one each', () => {
+    expect(countArticleWords('你好世界')).toBe(4);
+    expect(countArticleWords('こんにちは')).toBe(5);
+  });
+
+  test('mixed text adds both', () => {
+    expect(countArticleWords('React 19 很好用')).toBe(5);
   });
 });

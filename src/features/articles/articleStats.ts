@@ -12,3 +12,13 @@ export function mapRewriteRange(range: RewriteRange, map: (pos: number, assoc: -
   const to = map(range.to, -1);
   return to > from ? { from, to } : null;
 }
+
+// Hiragana/Katakana, CJK ideographs and Hangul have no spaces between words.
+const cjkCharacterPattern = /[぀-ヿ㐀-䶿一-鿿豈-﫿가-힯]/g;
+const wordPattern = /[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu;
+
+export function countArticleWords(text: string): number {
+  const cjkCount = text.match(cjkCharacterPattern)?.length ?? 0;
+  const wordCount = text.replace(cjkCharacterPattern, ' ').match(wordPattern)?.length ?? 0;
+  return cjkCount + wordCount;
+}

@@ -13,7 +13,7 @@ import { TextStyle } from '@tiptap/extension-text-style';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { Check, ClipboardCopy, Code2, Copy, FolderOpen, Heading1, Heading2, Heading3, ImagePlus, List as ListIcon, ListOrdered, MessageSquare, Minus, Pilcrow, Quote, Save, Share2, Sparkles, Table2, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Extension, type JSONContent } from '@tiptap/core';
 import { Plugin } from '@tiptap/pm/state';
 import { Button } from '@/components/ui/button';
@@ -28,7 +28,7 @@ import { hasUnsavedChanges, isSaveShortcut, resolveSaveStatusLabel } from '../ar
 import { AUTOSAVE_DELAY_MS, closedSlashMenu, highlightColors, slashMenuMaxHeight, slashMenuWidth, textColors } from '../articleEditorConfig';
 import type { SlashCommand, SlashMenuState } from '../articleEditorConfig';
 import { BoardEmbedNode, CalloutNode } from '../articleEditorExtensions';
-import { canApplyRewrite, mapRewriteRange } from '../articleStats';
+import { canApplyRewrite, countArticleWords, mapRewriteRange } from '../articleStats';
 import { filterSlashCommands, nextSlashIndex, slashMenuKeyAction } from '../slashCommands';
 import type { ArticleLibraryProps } from '../types';
 import { useDismiss } from '../useDismiss';
@@ -891,6 +891,12 @@ export function ArticleEditor({
     unsavedLabel: t.unsavedChanges,
     failedLabel: t.articleSaveFailed,
   });
+  // articleChangeVersion bumps on every edit; loading toggles when content is replaced without an update event.
+  const wordCount = useMemo(
+    () => (editor && !articleLoading ? countArticleWords(editor.getText()) : 0),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [articleChangeVersion, articleLoading, editor],
+  );
 
   const saveShortcutRef = useRef<() => void>(() => undefined);
   saveShortcutRef.current = () => {
@@ -1115,6 +1121,7 @@ export function ArticleEditor({
           <span className="min-h-4 text-xs font-semibold text-slate-500" aria-live="polite">
             {saveStatusLabel}
           </span>
+          {!articleLoading ? <span className="text-xs text-slate-500">{t.wordCount(wordCount)}</span> : null}
         </div>
         <Button type="button" className="w-full justify-start" disabled={articleLoading || saving || sharing} title={`${t.save} (⌘S / Ctrl+S)`} onClick={() => void saveArticle('manual')}>
           <Save size={16} />
