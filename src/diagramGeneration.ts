@@ -1,4 +1,12 @@
-import type { AgentLayout, BoardShape } from './types';
+import type { AgentLayout, BoardShape, Point } from './types';
+import {
+  buildMindmapShapes,
+  findFreeCanvasSpot,
+  offsetGeneratedShapesToPoint,
+  type GeneratedMindmapNode,
+} from './features/board/mindmapLayout';
+
+export { findFreeCanvasSpot, offsetGeneratedShapesToPoint, type GeneratedMindmapNode };
 
 export type GeneratedDiagramNode = {
   id: string;
@@ -29,11 +37,12 @@ export type GeneratedSequenceMessage = {
 };
 
 export type GeneratedDiagram = {
-  type?: 'flowchart' | 'sequence';
-  nodes: GeneratedDiagramNode[];
-  edges: GeneratedDiagramEdge[];
+  type?: 'flowchart' | 'sequence' | 'mindmap';
+  nodes?: GeneratedDiagramNode[];
+  edges?: GeneratedDiagramEdge[];
   participants?: GeneratedSequenceParticipant[];
   messages?: GeneratedSequenceMessage[];
+  root?: GeneratedMindmapNode;
 };
 
 const NODE_WIDTH = 300;
@@ -69,6 +78,7 @@ function getConnectorColor(layout: AgentLayout) {
 
 export function hasGeneratedDiagramContent(diagram?: GeneratedDiagram): diagram is GeneratedDiagram {
   if (!diagram) return false;
+  if (diagram.type === 'mindmap' || diagram.root?.title) return Boolean(diagram.root?.title);
   if (diagram.nodes?.length) return true;
   return Boolean(diagram.participants?.length && diagram.messages?.length);
 }
@@ -117,15 +127,20 @@ function groupNodesByGraphLevel(nodes: GeneratedDiagramNode[], edges: GeneratedD
 }
 
 export function buildGeneratedDiagramShapes(diagram: GeneratedDiagram, name: string, layout: AgentLayout): BoardShape[] {
+  if (diagram.type === 'mindmap' || (diagram.root && !diagram.nodes?.length && !diagram.participants?.length)) {
+    if (!diagram.root) return [];
+    return buildMindmapShapes(diagram.root, name);
+  }
+
   if (diagram.type === 'sequence' || (diagram.participants?.length && diagram.messages?.length && !diagram.nodes?.length)) {
     return buildGeneratedSequenceShapes(diagram, name);
   }
 
-  const nodes = diagram.nodes.slice(0, 12);
+  const nodes = (diagram.nodes ?? []).slice(0, 12);
   if (!nodes.length) return [];
 
   const nodeIds = new Set(nodes.map((node) => node.id));
-  const edges = diagram.edges.filter((edge) => nodeIds.has(edge.from) && nodeIds.has(edge.to) && edge.from !== edge.to).slice(0, 18);
+  const edges = (diagram.edges ?? []).filter((edge) => nodeIds.has(edge.from) && nodeIds.has(edge.to) && edge.from !== edge.to).slice(0, 18);
   const levels = groupNodesByGraphLevel(nodes, edges);
   const totalWidth = levels.length * NODE_WIDTH + (levels.length - 1) * GAP_X;
   const startX = -totalWidth / 2;

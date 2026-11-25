@@ -1,12 +1,13 @@
 import { AuthUpstreamError } from './clerkAuth';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNotNull } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { serveStatic } from 'hono/bun';
 import { cors } from 'hono/cors';
 import { db } from './db/client';
-import { articles } from './db/schema';
-import { renderPublicArticleHtml } from './seo';
+import { articles, boards } from './db/schema';
+import { renderPublicArticleHtml, renderPublicBoardHtml } from './seo';
 import { readFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { logger } from './logger';
 import { rateLimit } from './rateLimit';
 import { requestBodyLimit } from './bodyLimits';
@@ -20,125 +21,279 @@ import { articlesRoutes } from './routes/articles';
 import { publicRoutes } from './routes/public';
 import { assetsRoutes } from './routes/assets';
 import { boardFilesRoutes } from './routes/boardFiles';
-
-export const app = new Hono();
-
-app.onError((error, context) => {
-  if (error instanceof AuthUpstreamError) {
-    return context.json({ error: 'Authentication service unavailable' }, 503);
-  }
-  logger.error({ err: error, path: context.req.path }, 'Unhandled request error');
-  return context.json({ error: 'Internal server error' }, 500);
-});
-
-app.use('*', securityHeaders);
+import { apiTokensRoutes } from './routes/apiTokens';
+import { mcpRoutes } from './routes/mcp';
+import { unfurlRoutes } from './routes/unfurl';
+import { boardVersionsRoutes } from './routes/boardVersions';
+import { boardCommentsRoutes } from './routes/boardComments';
 
 // Block automated scanner probes before they hit CORS, rate-limit, or auth.
 // These paths never exist in our app; early-returning avoids Sentry noise.
 const SCANNER_PATH_RE = /\.(php|asp|aspx|jsp|cgi|env|git|bak|sql|ini|log|yml|yaml|toml|config|conf|old|orig|save|swp|dist|DS_Store)$/i;
 const SCANNER_PREFIX_RE = /^\/(wp-|xmlrpc|phpmyadmin|admin\.php|setup\.php|install\.php|schedule\.php|verify$|actuator|api-docs|swagger|solr|manager|console|jmx-console|invoker|status$|server-status|server-info|cgi-bin|\.env|\.git)/i;
 
-app.use('*', async (c, next) => {
-  const path = c.req.path;
-  if (SCANNER_PATH_RE.test(path) || SCANNER_PREFIX_RE.test(path)) {
-    return c.text('', 404);
-  }
-  await next();
-});
+const HASHED_ASSET_RE = /-[A-Za-z0-9_-]{8,}\.(js|css|woff2|png|svg|webp|jpg|jpeg|gif)$/i;
 
-const allowedOrigins = process.env.CORS_ORIGINS
-  ? process.env.CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean)
-  : ['http://localhost:5173', 'http://127.0.0.1:5173'];
-
-app.use(
-  '*',
-  cors({
-    origin: allowedOrigins,
-    credentials: true,
-    allowHeaders: ['Content-Type', 'Authorization', 'baggage', 'sentry-trace'],
-    allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  }),
-);
-
-// General rate limit: 200 requests per minute
-app.use('*', rateLimit({ windowMs: 60_000, max: 200 }));
-
-// Reject oversized bodies before any handler buffers them.
-app.use('*', requestBodyLimit);
-
-const AI_ENDPOINTS = [
-  '/boards/generate-content',
-  '/articles/generate-document',
-  '/articles/generate-content',
-  '/assets/generate-image',
-  '/agents/optimize-prompt',
-  '/articles/optimize-selection',
-  '/assets/optimize-prompt',
+const API_ONLY_PREFIXES = [
+  '/api/',
+  '/board-files/',
+  '/public-boards/',
+  '/public-articles/',
+  '/billing/',
+  '/links/',
 ];
 
-for (const path of AI_ENDPOINTS) {
-  // Stricter limit on AI generation endpoints: 20 per minute
-  app.use(path, rateLimit({ windowMs: 60_000, max: 20 }));
-  // Give the generation back when the request fails after being charged.
-  app.use(path, aiUsageRefund.refundOnFailure);
+const API_ONLY_EXACT = new Set(['/api', '/health', '/mcp', '/search', '/workspaces', '/projects', '/api-tokens']);
+
+/**
+ * Distinguishes top-level browser HTML page navigations (e.g. refreshing `/boards/123`
+ * or `/articles/456` on a single-origin Railway deploy) from programmatic API `fetch()` calls.
+ */
+export function isSpaDocumentNavigation(req: {
+  method: string;
+  path: string;
+  header: (name: string) => string | undefined;
+}): boolean {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  const path = req.path;
+
+  if (API_ONLY_EXACT.has(path)) return false;
+  if (API_ONLY_PREFIXES.some((prefix) => path.startsWith(prefix))) return false;
+  if (path.endsWith('/meta')) return false;
+
+  // Authenticated fetch/MCP clients carry Authorization; browser page loads never do.
+  if (req.header('authorization')) return false;
+
+  if (req.header('sec-fetch-mode') === 'navigate' || req.header('sec-fetch-dest') === 'document') {
+    return true;
+  }
+
+  const accept = req.header('accept') ?? '';
+  return accept.includes('text/html');
 }
 
-app.use('/public-boards/*', rateLimit({ windowMs: 60_000, max: 60 }));
+export type CreateAppOptions = {
+  distDir?: string;
+  findPublicArticle?: (shareId: string) => Promise<{ title: string; excerpt: string; publicShareId: string } | null>;
+  findPublicBoard?: (shareId: string) => Promise<{ name: string; publicShareId: string } | null>;
+};
 
-app.use('/public/boards/*', rateLimit({ windowMs: 60_000, max: 60 }));
+export function createApp(options: CreateAppOptions = {}) {
+  const distDir = options.distDir ?? './dist';
+  const indexHtmlPath = join(distDir, 'index.html');
 
-app.use('*', async (c, next) => {
-  const start = Date.now();
-  await next();
-  const duration = Date.now() - start;
-  logger.info({
-    method: c.req.method,
-    path: c.req.path,
-    status: c.res.status,
-    duration,
-  }, `${c.req.method} ${c.req.path} ${c.res.status} ${duration}ms`);
-});
-
-app.get('/health', (context) => context.json({ ok: true }));
-
-app.route('/', billingRoutes);
-app.route('/', workspacesRoutes);
-app.route('/', agentsRoutes);
-app.route('/', boardsRoutes);
-app.route('/', articlesRoutes);
-app.route('/', publicRoutes);
-app.route('/', assetsRoutes);
-app.route('/', boardFilesRoutes);
-
-// Serve frontend only when dist/ exists (skipped in API-only deploys)
-if (existsSync('./dist/index.html')) {
-  app.use('/assets/*', serveStatic({ root: './dist' }));
-  app.use('/favicon.ico', serveStatic({ root: './dist' }));
-
-  const indexHtml = readFileSync('./dist/index.html', 'utf-8');
-
-  // Dynamic OG tags for public articles (for social media crawlers)
-  app.get('/public/articles/:shareId', async (context) => {
-    try {
-      const shareId = context.req.param('shareId');
-      const article = await db.query.articles.findFirst({
-        where: eq(articles.publicShareId, decodeURIComponent(shareId)),
+  const findPublicArticle =
+    options.findPublicArticle ??
+    (async (shareId: string) => {
+      const row = await db.query.articles.findFirst({
+        where: eq(articles.publicShareId, shareId),
         columns: { title: true, excerpt: true, publicShareId: true },
       });
-      if (article) {
-        return context.html(renderPublicArticleHtml(indexHtml, article));
-      }
-    } catch {
-      // Fall through to default SPA
+      return row && row.publicShareId
+        ? { title: row.title, excerpt: row.excerpt, publicShareId: row.publicShareId }
+        : null;
+    });
+
+  const findPublicBoard =
+    options.findPublicBoard ??
+    (async (shareId: string) => {
+      const row = await db.query.boards.findFirst({
+        where: and(eq(boards.publicShareId, shareId), isNotNull(boards.sharedAt)),
+        columns: { name: true, publicShareId: true },
+      });
+      return row && row.publicShareId ? { name: row.name, publicShareId: row.publicShareId } : null;
+    });
+
+  const app = new Hono();
+
+  app.onError((error, context) => {
+    if (error instanceof AuthUpstreamError) {
+      return context.json({ error: 'Authentication service unavailable' }, 503);
     }
-    return context.html(indexHtml);
+    logger.error({ err: error, path: context.req.path }, 'Unhandled request error');
+    return context.json({ error: 'Internal server error' }, 500);
   });
 
-  // Static pages
-  app.get('/terms.html', serveStatic({ path: './dist/terms.html' }));
-  app.get('/privacy.html', serveStatic({ path: './dist/privacy.html' }));
-  app.get('/aup.html', serveStatic({ path: './dist/aup.html' }));
+  app.use('*', securityHeaders);
 
-  // SPA catch-all
-  app.get('*', (context) => context.html(indexHtml));
+  app.use('*', async (c, next) => {
+    const path = c.req.path;
+    if (SCANNER_PATH_RE.test(path) || SCANNER_PREFIX_RE.test(path)) {
+      return c.text('', 404);
+    }
+    await next();
+  });
+
+  const configuredOrigins = new Set(
+    process.env.CORS_ORIGINS
+      ? process.env.CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean)
+      : ['http://localhost:5173', 'http://127.0.0.1:5173'],
+  );
+  if (process.env.RAILWAY_PUBLIC_DOMAIN) {
+    configuredOrigins.add(`https://${process.env.RAILWAY_PUBLIC_DOMAIN.trim()}`);
+  }
+
+  app.use(
+    '*',
+    cors({
+      origin: (origin, c) => {
+        if (!origin) return undefined;
+        if (configuredOrigins.has(origin)) return origin;
+        try {
+          if (origin === new URL(c.req.url).origin) return origin;
+        } catch {
+          // Ignore malformed request URLs
+        }
+        return undefined;
+      },
+      credentials: true,
+      allowHeaders: ['Content-Type', 'Authorization', 'baggage', 'sentry-trace'],
+      allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    }),
+  );
+
+  // General rate limit: 200 requests per minute
+  app.use('*', rateLimit({ windowMs: 60_000, max: 200 }));
+
+  // Reject oversized bodies before any handler buffers them.
+  app.use('*', requestBodyLimit);
+
+  const AI_ENDPOINTS = [
+    '/boards/generate-content',
+    '/boards/ai-cluster',
+    '/boards/ai-synthesize-article',
+    '/articles/generate-document',
+    '/articles/generate-content',
+    '/articles/ai-selection-to-diagram',
+    '/assets/generate-image',
+    '/agents/optimize-prompt',
+    '/articles/optimize-selection',
+    '/assets/optimize-prompt',
+  ];
+
+  for (const path of AI_ENDPOINTS) {
+    for (const prefix of ['', '/api']) {
+      // Stricter limit on AI generation endpoints: 20 per minute
+      app.use(`${prefix}${path}`, rateLimit({ windowMs: 60_000, max: 20 }));
+      // Give the generation back when the request fails after being charged.
+      app.use(`${prefix}${path}`, aiUsageRefund.refundOnFailure);
+    }
+  }
+
+  for (const prefix of ['', '/api']) {
+    app.post(`${prefix}/public-boards/:shareId/comments`, rateLimit({ windowMs: 60_000, max: 15 }));
+    app.use(`${prefix}/public-boards/*`, rateLimit({ windowMs: 60_000, max: 60 }));
+    app.use(`${prefix}/public/boards/*`, rateLimit({ windowMs: 60_000, max: 60 }));
+  }
+
+  app.use('*', async (c, next) => {
+    const start = Date.now();
+    await next();
+    const duration = Date.now() - start;
+    logger.info(
+      {
+        method: c.req.method,
+        path: c.req.path,
+        status: c.res.status,
+        duration,
+      },
+      `${c.req.method} ${c.req.path} ${c.res.status} ${duration}ms`,
+    );
+  });
+
+  app.get('/health', (context) => context.json({ ok: true }));
+  app.get('/api/health', (context) => context.json({ ok: true }));
+
+  const apiRoutes = new Hono();
+  apiRoutes.route('/', billingRoutes);
+  apiRoutes.route('/', workspacesRoutes);
+  apiRoutes.route('/', agentsRoutes);
+  apiRoutes.route('/', boardsRoutes);
+  apiRoutes.route('/', articlesRoutes);
+  apiRoutes.route('/', publicRoutes);
+  apiRoutes.route('/', assetsRoutes);
+  apiRoutes.route('/', boardFilesRoutes);
+  apiRoutes.route('/', apiTokensRoutes);
+  apiRoutes.route('/', mcpRoutes);
+  apiRoutes.route('/', unfurlRoutes);
+  apiRoutes.route('/', boardVersionsRoutes);
+  apiRoutes.route('/', boardCommentsRoutes);
+
+  // Canonical same-origin prefix for single-service Railway deployments (zero path overlap with SPA routes).
+  app.route('/api', apiRoutes);
+
+  // Serve built Vite SPA when dist/index.html is present.
+  const hasFrontendBuild = existsSync(indexHtmlPath);
+  const indexHtml = hasFrontendBuild ? readFileSync(indexHtmlPath, 'utf-8') : null;
+
+  if (indexHtml !== null) {
+    app.use('/assets/*', async (c, next) => {
+      await next();
+      if (c.res.status === 200) {
+        c.header(
+          'Cache-Control',
+          HASHED_ASSET_RE.test(c.req.path) ? 'public, max-age=31536000, immutable' : 'public, max-age=86400',
+        );
+      }
+    });
+    app.use('/assets/*', serveStatic({ root: distDir }));
+    app.use('/favicon.ico', serveStatic({ root: distDir }));
+    app.get('/terms.html', serveStatic({ path: join(distDir, 'terms.html') }));
+    app.get('/privacy.html', serveStatic({ path: join(distDir, 'privacy.html') }));
+    app.get('/aup.html', serveStatic({ path: join(distDir, 'aup.html') }));
+
+    // Dynamic Open Graph tags for public shared articles & boards (replaces Cloudflare Pages Functions).
+    app.get('/public/articles/:shareId', async (context) => {
+      context.header('Cache-Control', 'no-cache');
+      try {
+        const shareId = decodeURIComponent(context.req.param('shareId'));
+        const article = await findPublicArticle(shareId);
+        if (article) {
+          return context.html(renderPublicArticleHtml(indexHtml, article));
+        }
+      } catch {
+        // Fall through to default SPA shell
+      }
+      return context.html(indexHtml);
+    });
+
+    app.get('/public/boards/:shareId', async (context) => {
+      context.header('Cache-Control', 'no-cache');
+      try {
+        const shareId = decodeURIComponent(context.req.param('shareId'));
+        const board = await findPublicBoard(shareId);
+        if (board) {
+          return context.html(renderPublicBoardHtml(indexHtml, board));
+        }
+      } catch {
+        // Fall through to default SPA shell
+      }
+      return context.html(indexHtml);
+    });
+
+    // Serve SPA index.html for top-level browser navigations on overlapping paths
+    // (/boards/:id, /articles/:id, /agents/:id, /assets) before root-level API routes run.
+    app.use('*', async (c, next) => {
+      if (isSpaDocumentNavigation(c.req)) {
+        c.header('Cache-Control', 'no-cache');
+        return c.html(indexHtml);
+      }
+      await next();
+    });
+  }
+
+  // Backward-compatible root API mount (local dev VITE_API_ENDPOINT=http://localhost:8787,
+  // POST /mcp, POST /billing/webhook, GET /board-files/:ownerId/:fileId, and existing tests).
+  app.route('/', apiRoutes);
+
+  if (indexHtml !== null) {
+    app.get('*', (context) => {
+      context.header('Cache-Control', 'no-cache');
+      return context.html(indexHtml);
+    });
+  }
+
+  return app;
 }
+
+export const app = createApp();

@@ -1,5 +1,5 @@
 import { dismissLoadingToast } from '@/lib/notifications';
-import { useAuth } from '@clerk/clerk-react';
+import { useAppAuth } from '@/lib/appAuth';
 import Color from '@tiptap/extension-color';
 import FontFamily from '@tiptap/extension-font-family';
 import Highlight from '@tiptap/extension-highlight';
@@ -95,6 +95,16 @@ const MarkdownPaste = Extension.create({
   },
 });
 
+export type ArticleEditorExtraProps = {
+  compactMode?: boolean;
+  initialDraft?: { title: string; content: JSONContent } | null;
+  pendingAppendBlocks?: { id: string; blocks: JSONContent[] } | null;
+  onConsumedAppendBlocks?: (id: string) => void;
+  onSendSelectionToCanvas?: (blocks: JSONContent[], plainText: string) => void;
+  onConvertSelectionToDiagram?: (plainText: string) => void;
+  onArticleMetaChange?: (meta: { articleId: string; title: string; excerpt: string }) => void;
+};
+
 export function ArticleEditor({
   articleId,
   authEnabled,
@@ -104,11 +114,19 @@ export function ArticleEditor({
   t,
   onOpenBoard,
   onUsageLimitExceeded,
-}: Pick<ArticleLibraryProps, 'articleId' | 'authEnabled' | 'apiEndpoint' | 'language' | 'onNotify' | 't' | 'onOpenBoard' | 'onUsageLimitExceeded'>) {
-  const { getToken } = useAuth();
+  compactMode = false,
+  initialDraft,
+  pendingAppendBlocks,
+  onConsumedAppendBlocks,
+  onSendSelectionToCanvas,
+  onConvertSelectionToDiagram,
+  onArticleMetaChange,
+}: Pick<ArticleLibraryProps, 'articleId' | 'authEnabled' | 'apiEndpoint' | 'language' | 'onNotify' | 't' | 'onOpenBoard' | 'onUsageLimitExceeded'> & ArticleEditorExtraProps) {
+  const { getToken, isSignedIn } = useAppAuth();
   const { workspaceId: globalWorkspaceId } = useAppContext();
   const titleInputRef = useRef<HTMLTextAreaElement>(null);
   const endpoint = apiEndpoint?.replace(/\/$/, '');
+  const canSyncRemote = Boolean(endpoint && authEnabled && isSignedIn);
   const [currentArticleId, setCurrentArticleId] = useState(articleId || createArticleId());
   const [articleWorkspaceId, setArticleWorkspaceId] = useState(globalWorkspaceId);
   const [articleProjectId, setArticleProjectId] = useState('default');
@@ -119,7 +137,7 @@ export function ArticleEditor({
   useEffect(() => {
     setArticleWorkspaceId(globalWorkspaceId);
   }, [globalWorkspaceId]);
-  const [articleLoading, setArticleLoading] = useState(Boolean(articleId));
+  const [articleLoading, setArticleLoading] = useState(Boolean(articleId && canSyncRemote));
   const [saving, setSaving] = useState(false);
   const [articleSaveStatus, setArticleSaveStatus] = useState('');
   const [articleChangeVersion, setArticleChangeVersion] = useState(0);
@@ -151,7 +169,7 @@ export function ArticleEditor({
   useDismiss(aiPromptOpen && !generatingContent, () => setAiPromptOpen(false), aiPromptRef);
   const articleChangeVersionRef = useRef(0);
   const lastSavedArticleVersionRef = useRef(0);
-  const articleLoadingRef = useRef(Boolean(articleId));
+  const articleLoadingRef = useRef(Boolean(articleId && canSyncRemote));
 
   const markArticleDirty = useCallback(() => {
     if (articleLoadingRef.current) return;
@@ -530,7 +548,7 @@ export function ArticleEditor({
   };
 
   const loadBoards = async () => {
-    if (!endpoint) return;
+    if (!canSyncRemote || !endpoint) return;
 
     try {
       const token = await getToken();
@@ -549,7 +567,8 @@ export function ArticleEditor({
   };
 
   const loadArticle = async (nextArticleId: string) => {
-    if (!endpoint || !editor) {
+    if (!canSyncRemote || !endpoint || !editor) {
+      articleLoadingRef.current = false;
       setArticleLoading(false);
       return;
     }
@@ -598,8 +617,19 @@ export function ArticleEditor({
   };
 
   const saveArticle = useCallback(async (mode: 'manual' | 'auto' | 'share' = 'manual') => {
-    if (!endpoint || !editor) {
-      if (mode !== 'auto') onNotify?.(t.noDatabase, 'error');
+    if (!canSyncRemote || !endpoint || !editor) {
+      if (mode === 'auto') {
+        if (editor) {
+          lastSavedArticleVersionRef.current = articleChangeVersionRef.current;
+          onArticleMetaChange?.({
+            articleId: currentArticleId,
+            title: title.trim() || t.untitledArticle,
+            excerpt: makeExcerpt(editor.getText()),
+          });
+        }
+        return false;
+      }
+      onNotify?.(authEnabled ? t.authSetupRequired : t.noDatabase, 'error');
       return false;
     }
 
@@ -633,6 +663,11 @@ export function ArticleEditor({
       if (articleChangeVersionRef.current === saveVersion) {
         setArticleSaveStatus(mode === 'auto' ? t.autosaved : t.saved);
       }
+      onArticleMetaChange?.({
+        articleId: currentArticleId,
+        title: title.trim() || t.untitledArticle,
+        excerpt: makeExcerpt(editor.getText()),
+      });
       if (mode === 'manual') onNotify?.(t.saved, 'success');
       return true;
     } catch {
@@ -878,20 +913,27 @@ export function ArticleEditor({
     rewriteRequestRef.current += 1;
     rewriteRangeRef.current = null;
     setRewritePreview(null);
-    if (articleId && editor) {
+    if (articleId && canSyncRemote && editor) {
       void loadArticle(articleId);
     } else if (editor) {
       articleLoadingRef.current = true;
       setArticleLoading(false);
       setArticleSaveStatus('');
-      setCurrentArticleId(createArticleId());
-      setTitle('');
+      setCurrentArticleId(articleId || createArticleId());
       setPublicArticleUrl('');
-      editor.commands.setContent(emptyContent, { emitUpdate: false });
+      if (initialDraft) {
+        setTitle(initialDraft.title);
+        editor.commands.setContent(initialDraft.content, { emitUpdate: false });
+        articleChangeVersionRef.current += 1;
+        setArticleChangeVersion(articleChangeVersionRef.current);
+      } else {
+        setTitle('');
+        editor.commands.setContent(emptyContent, { emitUpdate: false });
+      }
       markArticleClean();
       articleLoadingRef.current = false;
     }
-  }, [articleId, editor]);
+  }, [articleId, canSyncRemote, editor]);
 
   const toolbarDisabled = !editor || articleLoading || saving || sharing || optimizing || generatingContent || rewritePreview !== null;
 
@@ -956,35 +998,91 @@ export function ArticleEditor({
     return () => window.clearTimeout(timer);
   }, [articleChangeVersion, articleLoading, editor, generatingContent, optimizing, saveArticle]);
 
+  useEffect(() => {
+    if (!editor || articleLoading || !initialDraft) return;
+    if (!title && editor.isEmpty) {
+      setTitle(initialDraft.title);
+      editor.commands.setContent(initialDraft.content);
+      markArticleDirty();
+    }
+  }, [articleLoading, editor, initialDraft, markArticleDirty, title]);
+
+  useEffect(() => {
+    if (!editor || articleLoading || !pendingAppendBlocks) return;
+    if (pendingAppendBlocks.blocks.length > 0) {
+      if (editor.isEmpty) {
+        editor.commands.setContent({ type: 'doc', content: pendingAppendBlocks.blocks });
+      } else {
+        editor.commands.insertContentAt(editor.state.doc.content.size, pendingAppendBlocks.blocks);
+      }
+      markArticleDirty();
+    }
+    onConsumedAppendBlocks?.(pendingAppendBlocks.id);
+  }, [articleLoading, editor, markArticleDirty, onConsumedAppendBlocks, pendingAppendBlocks]);
+
+  const handleSendSelectionToCanvas = () => {
+    if (!editor || !onSendSelectionToCanvas) return;
+    const { from, to, empty } = editor.state.selection;
+    if (empty) {
+      onNotify?.(t.noTextSelection, 'warning');
+      return;
+    }
+    const slice = editor.state.doc.slice(from, to);
+    const jsonBlocks = (slice.content.toJSON() as JSONContent[] | null) ?? [];
+    const plainText = editor.state.doc.textBetween(from, to, '\n').trim();
+    onSendSelectionToCanvas(jsonBlocks, plainText);
+  };
+
+  const handleConvertSelectionToDiagram = () => {
+    if (!editor || !onConvertSelectionToDiagram) return;
+    const { from, to, empty } = editor.state.selection;
+    const plainText = empty ? editor.getText().trim() : editor.state.doc.textBetween(from, to, '\n').trim();
+    if (!plainText) {
+      onNotify?.(t.noTextSelection, 'warning');
+      return;
+    }
+    onConvertSelectionToDiagram(plainText);
+  };
+
   return (
-    <section className="grid min-h-[calc(100vh-150px)] w-full grid-cols-[minmax(0,860px)_192px] items-start justify-center gap-4 p-0 max-[1100px]:grid-cols-1">
-      <div className="mx-auto w-full rounded-lg border border-slate-200 bg-white p-10 shadow-sm max-[680px]:p-5" aria-busy={articleLoading}>
-        {articleLoading ? (
-          <ArticleEditorSkeleton />
-        ) : (
-          <>
-            <Textarea
-              ref={titleInputRef}
-              className="mb-6 w-full resize-none border-0 bg-transparent p-0 text-3xl font-black leading-[1.08] text-slate-950 shadow-none outline-none focus-visible:ring-0 md:text-5xl max-[680px]:text-3xl"
-              value={title}
-              rows={1}
-              aria-label={t.articleTitle}
-              placeholder={t.untitledArticle}
-              onChange={(event) => {
-                setTitle(event.target.value);
-                markArticleDirty();
-              }}
-              onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing) return;
-                if (event.key === 'Enter' || event.key === 'ArrowDown') {
-                  event.preventDefault();
-                  editor?.commands.focus('start');
-                }
-              }}
-            />
-            {editor ? <EditorContent editor={editor} /> : null}
-          </>
-        )}
+    <section
+      className={
+        compactMode
+          ? 'flex flex-col gap-3 p-0'
+          : 'grid min-h-[calc(100vh-150px)] w-full grid-cols-[minmax(0,860px)_192px] items-start justify-center gap-4 p-0 max-[1100px]:grid-cols-1'
+      }
+    >
+      <div
+        className={
+          compactMode
+            ? 'w-full rounded-xl border border-slate-200/80 bg-white/95 p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900'
+            : 'mx-auto w-full rounded-lg border border-slate-200 bg-white p-10 shadow-sm max-[680px]:p-5'
+        }
+        aria-busy={articleLoading}
+      >
+        {articleLoading ? <ArticleEditorSkeleton /> : null}
+        <div className={articleLoading ? 'hidden' : undefined}>
+          <Textarea
+            ref={titleInputRef}
+            className="mb-6 w-full resize-none border-0 bg-transparent p-0 text-3xl font-black leading-[1.08] text-slate-950 shadow-none outline-none focus-visible:ring-0 md:text-5xl max-[680px]:text-3xl"
+            value={title}
+            rows={1}
+            aria-label={t.articleTitle}
+            placeholder={t.untitledArticle}
+            onChange={(event) => {
+              setTitle(event.target.value);
+              markArticleDirty();
+            }}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === 'Enter' || event.key === 'ArrowDown') {
+                event.preventDefault();
+                editor?.commands.focus('start');
+              }
+            }}
+          />
+          {editor ? <EditorContent editor={editor} /> : null}
+        </div>
         {editor && !articleLoading ? (
           <ArticleBubbleMenu
             activeHighlightColor={activeHighlightColor}
@@ -995,6 +1093,8 @@ export function ArticleEditor({
             toolbarDisabled={toolbarDisabled}
             onOptimizeSelection={optimizeSelection}
             onSetSelectedLink={setSelectedLink}
+            onSendSelectionToCanvas={onSendSelectionToCanvas ? handleSendSelectionToCanvas : undefined}
+            onConvertSelectionToDiagram={onConvertSelectionToDiagram ? handleConvertSelectionToDiagram : undefined}
             setColorMenuOpen={setColorMenuOpen}
             setImageInsertOpen={setImageInsertOpen}
           />
@@ -1127,7 +1227,14 @@ export function ArticleEditor({
         ) : null}
       </div>
 
-      <aside className="sticky top-6 z-20 grid w-48 grid-cols-1 gap-3 rounded-lg glass-subtle p-3 max-[1100px]:static max-[1100px]:order-first max-[1100px]:mx-auto max-[1100px]:w-[min(860px,100%)] max-[1100px]:grid-cols-[auto_auto_minmax(0,1fr)] max-[680px]:grid-cols-1" aria-label={t.articleActions}>
+      <aside
+        className={
+          compactMode
+            ? 'order-first flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/70 bg-slate-50/80 px-3 py-2 dark:border-slate-800 dark:bg-slate-900/70'
+            : 'sticky top-6 z-20 grid w-48 grid-cols-1 gap-3 rounded-lg glass-subtle p-3 max-[1100px]:static max-[1100px]:order-first max-[1100px]:mx-auto max-[1100px]:w-[min(860px,100%)] max-[1100px]:grid-cols-[auto_auto_minmax(0,1fr)] max-[680px]:grid-cols-1'
+        }
+        aria-label={t.articleActions}
+      >
         <div className="grid gap-1 max-[1100px]:col-span-3 max-[680px]:col-span-1">
           <span className="text-xs font-black uppercase tracking-[0.16em] text-slate-500">{t.articleActions}</span>
           <span className="min-h-4 text-xs font-semibold text-slate-500" aria-live="polite">

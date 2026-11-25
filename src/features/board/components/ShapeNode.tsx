@@ -24,6 +24,11 @@ export type ShapeNodeCallbacks = {
   onConnectorTranslateEnd: (shape: ConnectorShape, event: Konva.KonvaEventObject<DragEvent>) => void;
   onOpenTextEditor: (shape: EditableShape) => void;
   onOpenArticle: (articleId: string) => void;
+  onRenameFrame?: (frame: Extract<BoardShape, { type: 'frame' }>) => void;
+  onOpenBookmark?: (bookmark: Extract<BoardShape, { type: 'bookmark' }>) => void;
+  onOpenVideo?: (video: Extract<BoardShape, { type: 'video' }>) => void;
+  onOpenSubBoard?: (boardRef: Extract<BoardShape, { type: 'boardRef' }>) => void;
+  onOpenPdfPage?: (pdfPage: Extract<BoardShape, { type: 'pdfPage' }>) => void;
 };
 
 type ShapeNodeProps = {
@@ -262,6 +267,160 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
         onDblTap={() => callbacks.onOpenTextEditor(shape)}
       >
         {showText ? <MarkdownText text={shape.text} x={0} y={0} width={420} height={160} baseFontSize={shape.fontSize} fill={shape.textColor ?? shape.fill} fontFamily={shape.fontFamily} align={shape.textAlign} verticalAlign={shape.verticalAlign} /> : null}
+      </Group>
+    );
+  }
+
+  if (shape.type === 'frame') {
+    const w = Math.abs(shape.width);
+    const h = Math.abs(shape.height);
+    const offsetX = shape.width < 0 ? shape.width : 0;
+    const offsetY = shape.height < 0 ? shape.height : 0;
+    const titleText = shape.title?.trim() || 'Frame';
+    const pillWidth = Math.min(Math.max(96, titleText.length * 9 + 28), Math.max(120, w));
+
+    return (
+      <Group
+        {...common}
+        x={shape.x + offsetX}
+        y={shape.y + offsetY}
+        rotation={shape.rotation ?? 0}
+        opacity={(shape.opacity ?? 0.92) * fade}
+        onDblClick={() => callbacks.onRenameFrame?.(shape)}
+        onDblTap={() => callbacks.onRenameFrame?.(shape)}
+      >
+        <Rect
+          width={w}
+          height={h}
+          fill={shape.fill || '#f8fafc'}
+          stroke={shape.stroke || '#cbd5e1'}
+          strokeWidth={1.5}
+          cornerRadius={14}
+          dash={[8, 5]}
+          perfectDrawEnabled={false}
+        />
+        <Rect
+          x={0}
+          y={-28}
+          width={pillWidth}
+          height={24}
+          fill={shape.stroke || '#cbd5e1'}
+          cornerRadius={7}
+          opacity={0.22}
+          perfectDrawEnabled={false}
+        />
+        {showText ? (
+          <Text
+            x={10}
+            y={-22}
+            width={pillWidth - 16}
+            height={18}
+            text={titleText}
+            fontSize={12}
+            fontStyle="bold"
+            fill="#334155"
+            fontFamily="Inter, ui-sans-serif, system-ui"
+            ellipsis
+            wrap="none"
+          />
+        ) : null}
+      </Group>
+    );
+  }
+
+  if (shape.type === 'bookmark') {
+    const w = Math.max(240, Math.abs(shape.width));
+    const h = Math.max(116, Math.abs(shape.height));
+    let hostname = shape.siteName || '';
+    if (!hostname) {
+      try {
+        hostname = new URL(shape.url).hostname.replace(/^www\./, '');
+      } catch {
+        hostname = shape.url;
+      }
+    }
+    return (
+      <Group
+        {...common}
+        x={shape.x}
+        y={shape.y}
+        rotation={shape.rotation ?? 0}
+        opacity={fade}
+        onDblClick={() => callbacks.onOpenBookmark?.(shape)}
+        onDblTap={() => callbacks.onOpenBookmark?.(shape)}
+      >
+        <Rect width={w} height={h} fill="#ffffff" stroke="#cbd5e1" strokeWidth={1.5} cornerRadius={12} shadowColor="#94a3b8" shadowBlur={14} shadowOpacity={0.14} perfectDrawEnabled={false} shadowForStrokeEnabled={false} />
+        <Rect x={14} y={14} width={28} height={28} fill="#eff6ff" stroke="#bfdbfe" strokeWidth={1} cornerRadius={7} perfectDrawEnabled={false} />
+        <Text x={21} y={20} text="↗" fontSize={15} fontStyle="bold" fill="#2563eb" fontFamily="Inter, ui-sans-serif, system-ui" />
+        <Text x={50} y={15} width={w - 64} height={16} text={hostname} fontSize={11} fontStyle="bold" fill="#2563eb" fontFamily="Inter, ui-sans-serif, system-ui" ellipsis wrap="none" />
+        <Text x={50} y={32} width={w - 64} height={36} text={shape.loading ? `${shape.url} …` : shape.title || shape.url} fontSize={14} fontStyle="bold" fill="#0f172a" fontFamily="Inter, ui-sans-serif, system-ui" ellipsis wrap="word" />
+        <Text x={14} y={74} width={w - 28} height={h - 86} text={shape.description || shape.url} fontSize={12} fill="#64748b" fontFamily="Inter, ui-sans-serif, system-ui" ellipsis wrap="word" />
+      </Group>
+    );
+  }
+
+  if (shape.type === 'video') {
+    const w = Math.max(240, Math.abs(shape.width));
+    const h = Math.max(150, Math.abs(shape.height));
+    return (
+      <Group
+        {...common}
+        x={shape.x}
+        y={shape.y}
+        rotation={shape.rotation ?? 0}
+        opacity={(shape.opacity ?? 1) * fade}
+        onDblClick={() => callbacks.onOpenVideo?.(shape)}
+        onDblTap={() => callbacks.onOpenVideo?.(shape)}
+      >
+        <Rect width={w} height={h} fill="#0f172a" stroke="#334155" strokeWidth={1.5} cornerRadius={12} shadowColor="#0f172a" shadowBlur={16} shadowOpacity={0.2} perfectDrawEnabled={false} shadowForStrokeEnabled={false} />
+        <Ellipse x={w / 2} y={h / 2 - 8} radiusX={24} radiusY={24} fill="rgba(255,255,255,0.18)" stroke="rgba(255,255,255,0.45)" strokeWidth={1.5} perfectDrawEnabled={false} />
+        <Line points={[w / 2 - 6, h / 2 - 18, w / 2 + 12, h / 2 - 8, w / 2 - 6, h / 2 + 2]} closed fill="#ffffff" perfectDrawEnabled={false} />
+        <Text x={14} y={h - 30} width={w - 28} height={20} text={`▶ ${shape.name || 'Video'}`} fontSize={12} fontStyle="bold" fill="#f8fafc" fontFamily="Inter, ui-sans-serif, system-ui" ellipsis wrap="none" />
+      </Group>
+    );
+  }
+
+  if (shape.type === 'boardRef') {
+    const w = Math.max(240, Math.abs(shape.width));
+    const h = Math.max(118, Math.abs(shape.height));
+    return (
+      <Group
+        {...common}
+        x={shape.x}
+        y={shape.y}
+        rotation={shape.rotation ?? 0}
+        opacity={fade}
+        onDblClick={() => callbacks.onOpenSubBoard?.(shape)}
+        onDblTap={() => callbacks.onOpenSubBoard?.(shape)}
+      >
+        <Rect width={w} height={h} fill="#ffffff" stroke="#6ee7b7" strokeWidth={2} cornerRadius={12} shadowColor="#94a3b8" shadowBlur={14} shadowOpacity={0.15} perfectDrawEnabled={false} shadowForStrokeEnabled={false} />
+        <Rect x={14} y={14} width={32} height={32} fill="#ecfdf5" stroke="#a7f3d0" strokeWidth={1} cornerRadius={8} perfectDrawEnabled={false} />
+        <Text x={22} y={21} text="⊞" fontSize={18} fontStyle="bold" fill="#059669" fontFamily="Inter, ui-sans-serif, system-ui" />
+        <Text x={56} y={16} width={w - 70} height={36} text={shape.title || 'Untitled board'} fontSize={15} fontStyle="bold" fill="#0f172a" fontFamily="Inter, ui-sans-serif, system-ui" ellipsis wrap="word" />
+        <Text x={14} y={58} width={w - 28} height={h - 82} text={shape.excerpt || `${shape.shapeCount ?? 0} items`} fontSize={12} fill="#64748b" fontFamily="Inter, ui-sans-serif, system-ui" ellipsis wrap="word" />
+        <Text x={14} y={h - 22} text={openArticleText} fontSize={11} fill="#059669" fontFamily="Inter, ui-sans-serif, system-ui" />
+      </Group>
+    );
+  }
+
+  if (shape.type === 'pdfPage') {
+    const w = Math.max(250, Math.abs(shape.width));
+    const h = Math.max(180, Math.abs(shape.height));
+    return (
+      <Group
+        {...common}
+        x={shape.x}
+        y={shape.y}
+        rotation={shape.rotation ?? 0}
+        opacity={fade}
+        onDblClick={() => callbacks.onOpenPdfPage?.(shape)}
+        onDblTap={() => callbacks.onOpenPdfPage?.(shape)}
+      >
+        <Rect width={w} height={h} fill="#fffbeb" stroke="#fcd34d" strokeWidth={1.5} cornerRadius={10} shadowColor="#94a3b8" shadowBlur={12} shadowOpacity={0.15} perfectDrawEnabled={false} shadowForStrokeEnabled={false} />
+        <Rect x={0} y={0} width={w} height={34} fill="#fef3c7" cornerRadius={[10, 10, 0, 0]} perfectDrawEnabled={false} />
+        <Text x={12} y={10} width={w - 84} height={16} text={`PDF · ${shape.fileName}`} fontSize={11} fontStyle="bold" fill="#92400e" fontFamily="Inter, ui-sans-serif, system-ui" ellipsis wrap="none" />
+        <Text x={w - 68} y={10} width={56} height={16} align="right" text={`p.${shape.pageNumber}/${shape.totalPages}`} fontSize={11} fontStyle="bold" fill="#b45309" fontFamily="Inter, ui-sans-serif, system-ui" />
+        <Text x={14} y={44} width={w - 28} height={h - 56} text={shape.excerptText || '(Visual PDF page)'} fontSize={12} lineHeight={1.35} fill="#334155" fontFamily="Inter, ui-sans-serif, system-ui" ellipsis wrap="word" />
       </Group>
     );
   }

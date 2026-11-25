@@ -2,7 +2,7 @@ import type { Dispatch, SetStateAction } from 'react';
 import type { Editor } from '@tiptap/core';
 import { useEditorState } from '@tiptap/react';
 import { BubbleMenu } from '@tiptap/react/menus';
-import { Bold, ImagePlus, Italic, Link as LinkIcon, List as ListIcon, ListOrdered, Minus, Palette, Quote, Sparkles, Table2 } from 'lucide-react';
+import { Bold, GitBranch, ImagePlus, Italic, Link as LinkIcon, List as ListIcon, ListOrdered, Minus, Palette, PanelsTopLeft, Quote, Sparkles, Table2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import type { Messages } from '@/i18n';
@@ -18,6 +18,8 @@ type ArticleBubbleMenuProps = {
   toolbarDisabled: boolean;
   onOptimizeSelection: () => void;
   onSetSelectedLink: () => void;
+  onSendSelectionToCanvas?: () => void;
+  onConvertSelectionToDiagram?: () => void;
   setColorMenuOpen: Dispatch<SetStateAction<'text' | 'highlight' | null>>;
   setImageInsertOpen: (open: boolean) => void;
 };
@@ -31,6 +33,8 @@ export function ArticleBubbleMenu({
   toolbarDisabled,
   onOptimizeSelection,
   onSetSelectedLink,
+  onSendSelectionToCanvas,
+  onConvertSelectionToDiagram,
   setColorMenuOpen,
   setImageInsertOpen,
 }: ArticleBubbleMenuProps) {
@@ -205,6 +209,18 @@ export function ArticleBubbleMenu({
         <Sparkles size={14} />
         {t.aiImproveShort}
       </Button>
+      {onSendSelectionToCanvas ? (
+        <Button type="button" variant="outline" size="sm" title={t.sendToCanvas} aria-label={t.sendToCanvas} disabled={toolbarDisabled} onClick={onSendSelectionToCanvas}>
+          <PanelsTopLeft size={14} />
+          <span className="max-[640px]:hidden">{t.sendToCanvas}</span>
+        </Button>
+      ) : null}
+      {onConvertSelectionToDiagram ? (
+        <Button type="button" variant="outline" size="sm" title={t.selectionToDiagram} aria-label={t.selectionToDiagram} disabled={toolbarDisabled} onClick={onConvertSelectionToDiagram}>
+          <GitBranch size={14} />
+          <span className="max-[640px]:hidden">{t.selectionToDiagram}</span>
+        </Button>
+      ) : null}
     </BubbleMenu>
   );
 }

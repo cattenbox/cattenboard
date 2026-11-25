@@ -1,5 +1,6 @@
 import { AuthUpstreamError, verifyClerkToken } from '../clerkAuth';
 import { logger } from '../logger';
+import { API_TOKEN_PREFIX, verifyApiToken } from './apiTokens';
 import { normalizeWorkspaceId } from './validation';
 
 export type AuthScope = {
@@ -36,10 +37,14 @@ export function readActiveOrgClaim(payload: Record<string, unknown>) {
 }
 
 export async function getAuthScope(authorization?: string, requestedWorkspaceId?: string | null): Promise<AuthResult> {
-  const token = authorization?.replace(/^Bearer\s+/i, '');
+  const token = authorization?.replace(/^Bearer\s+/i, '').trim();
 
   if (!token) {
     return { ok: false, status: 401, error: 'Unauthorized' };
+  }
+
+  if (token.startsWith(API_TOKEN_PREFIX)) {
+    return verifyApiToken(token, requestedWorkspaceId);
   }
 
   try {

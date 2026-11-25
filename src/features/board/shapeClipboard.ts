@@ -1,4 +1,5 @@
 import { resolveConnectorStoredPoints } from './canvasGeometry';
+import { expandIdsWithFrameChildren } from './frames';
 import type { BoardShape } from '@/types';
 
 /**
@@ -27,7 +28,14 @@ export function cloneShapes(
   };
 
   return shapes.map((source) => {
-    const shape: BoardShape = source.groupId ? { ...source, groupId: copyGroupId(source.groupId) } : source;
+    const remappedFrameId = source.frameId ? idMap.get(source.frameId) : undefined;
+    const baseShape: BoardShape = source.groupId ? { ...source, groupId: copyGroupId(source.groupId) } : { ...source };
+    if (remappedFrameId) {
+      baseShape.frameId = remappedFrameId;
+    } else if ('frameId' in baseShape) {
+      delete baseShape.frameId;
+    }
+    const shape = baseShape;
     const id = idMap.get(shape.id)!;
 
     if (shape.type === 'pen') {
@@ -63,7 +71,8 @@ function shiftPoints(points: number[], offset: { x: number; y: number }) {
  * any connector whose two ends are both attached to selected shapes.
  */
 export function collectShapesForCopy(shapes: BoardShape[], selectedIds: string[]): BoardShape[] {
-  const selected = new Set(selectedIds);
+  const expanded = expandIdsWithFrameChildren(shapes, selectedIds);
+  const selected = new Set(expanded);
   return shapes.filter(
     (shape) =>
       selected.has(shape.id) ||

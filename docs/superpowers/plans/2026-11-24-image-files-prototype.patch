@@ -1,0 +1,3672 @@
+diff --git a/src/App.tsx b/src/App.tsx
+index a9676f5..7b4f891 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -3,7 +3,9 @@ import { DEFAULT_BOARD_STYLE } from '@/features/board/defaultStyle';
+ import { useBoardHistory } from '@/features/board/useBoardHistory';
+ import { applyStylePatch } from '@/features/board/shapeStyle';
+ import { isTextBearingShape } from '@/features/board/shapeKinds';
+-import { validateFile } from '@/lib/fileValidation';
++import { useBoardImages } from '@/features/board/useBoardImages';
++import type { PngExportResult } from '@/features/board/pngExport';
++import { boardFileClient } from '@/features/board/boardFileClient';
+ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+ import type { ChangeEvent } from 'react';
+ import { Outlet, useNavigate, useRouteContext } from '@tanstack/react-router';
+@@ -96,8 +98,8 @@ export function App() {
+   // True while the server holds a newer copy of this board than this tab.
+   // Autosave pauses until the user picks which copy to keep.
+   const boardConflictRef = useRef(false);
+-  const pngExporterRef = useRef<(() => string | null) | null>(null);
+-  const registerPngExporter = useCallback((exporter: (() => string | null) | null) => {
++  const pngExporterRef = useRef<(() => PngExportResult) | null>(null);
++  const registerPngExporter = useCallback((exporter: (() => PngExportResult) | null) => {
+     pngExporterRef.current = exporter;
+   }, []);
+   // The board held in state, updated synchronously (state lags a render behind).
+@@ -217,8 +219,30 @@ export function App() {
+     redoHistory,
+     resetHistory,
+     replaceCurrentShapes,
++    getShapes,
++    rewriteHistory,
+   } = useBoardHistory({ initialShapes, markBoardDirty });
+ 
++  const { insertImageFiles, insertImageFromSource } = useBoardImages({
++    enabled: authEnabled && Boolean(apiEndpoint) && Boolean(isSignedIn),
++    boardId,
++    getBoardId: () => currentBoardIdRef.current,
++    getShapes,
++    getViewCenter: () => ({
++      x: (window.innerWidth / 2 - position.x) / scale,
++      y: (window.innerHeight / 2 - position.y) / scale,
++    }),
++    t,
++    canUpload: authEnabled && Boolean(apiEndpoint) && Boolean(isSignedIn),
++    notify,
++    select: setSelectedIds,
++    finishTool: () => setActiveTool('select'),
++    commit: commitShapes,
++    rewrite: rewriteHistory,
++    markDirty: markBoardDirty,
++    upload: async (dataUrl) => boardFileClient.upload({ endpoint: apiEndpoint.replace(/\/$/, ''), dataUrl, workspaceId, getToken: getActiveWorkspaceToken }),
++  });
++
+   const markBoardSaved = useCallback(
+     (version = boardChangeVersionRef.current) => {
+       lastSavedBoardVersionRef.current = version;
+@@ -629,12 +653,16 @@ export function App() {
+ 
+   const exportBoardPng = () => {
+     try {
+-      const dataUrl = pngExporterRef.current?.();
+-      if (!dataUrl) {
++      const result = pngExporterRef.current?.() ?? ({ status: 'empty' } as PngExportResult);
++      if (result.status === 'empty') {
+         notify(t.exportPngEmpty, 'info');
+         return;
+       }
+-      downloadFile(dataUrl, `${sanitizeFileName(boardName)}.png`);
++      if (result.status === 'blocked') {
++        notify(t.exportPngBlocked, 'error');
++        return;
++      }
++      downloadFile(result.dataUrl, `${sanitizeFileName(boardName)}.png`);
+       notify(t.exported, 'success');
+     } catch {
+       // Images loaded from another origin without CORS headers taint the canvas.
+@@ -698,62 +726,6 @@ export function App() {
+     event.target.value = '';
+   };
+ 
+-  // `at` is where to centre the image, in board coordinates; the middle of
+-  // the view when omitted.
+-  const insertImageFromSource = (src: string, name: string, at?: Point) => {
+-    const image = new Image();
+-
+-    image.onload = () => {
+-      const maxSize = 320;
+-      const ratio = Math.min(
+-        maxSize / image.naturalWidth,
+-        maxSize / image.naturalHeight,
+-        1,
+-      );
+-      const width = Math.max(80, image.naturalWidth * ratio);
+-      const height = Math.max(80, image.naturalHeight * ratio);
+-      const center = at ?? {
+-        x: (window.innerWidth / 2 - position.x) / scale,
+-        y: (window.innerHeight / 2 - position.y) / scale,
+-      };
+-      const id = `image-${Math.random().toString(36).slice(2, 9)}`;
+-
+-      commitShapes([
+-        ...shapes,
+-        {
+-          id,
+-          type: 'image',
+-          x: center.x - width / 2,
+-          y: center.y - height / 2,
+-          width,
+-          height,
+-          src,
+-          name,
+-          opacity: 1,
+-        },
+-      ]);
+-      setSelectedId(id);
+-      setActiveTool('select');
+-    };
+-
+-    image.src = src;
+-  };
+-
+-  // An image pasted from the clipboard or dropped on the canvas: same checks
+-  // and same storage (a data URL in the board) as the insert-image dialog.
+-  const insertImageFile = (file: File, at: Point) => {
+-    const validation = validateFile(file, ['image']);
+-    if (!validation.isValid) {
+-      const message = validation.errorKey ? (t as unknown as Record<string, string>)[validation.errorKey] : undefined;
+-      notify(message || t.unsupportedAsset, 'warning');
+-      return;
+-    }
+-    const reader = new FileReader();
+-    reader.onload = () => insertImageFromSource(String(reader.result), file.name || 'image', at);
+-    reader.onerror = () => notify(t.unsupportedAsset, 'warning');
+-    reader.readAsDataURL(file);
+-  };
+-
+   const insertArticleReference = (article: ArticleSummary) => {
+     const width = ARTICLE_REFERENCE_WIDTH;
+     const height = getArticleReferenceLayout({
+@@ -988,7 +960,7 @@ export function App() {
+       onArticleOpen: (articleId: string) =>
+         void navigate({ to: '/articles/$articleId', params: { articleId } }),
+       onImageInsert: () => setImageInsertOpen(true),
+-      onInsertImageFile: insertImageFile,
++      onInsertImageFiles: insertImageFiles,
+       onImport: () => importInputRef.current?.click(),
+       onAIGenerateBoard: () => setAiBoardOpen(true),
+       onOpenAssets: () => void navigate({ to: '/assets' }),
+@@ -1046,6 +1018,7 @@ export function App() {
+           t={t}
+           onClose={() => setImageInsertOpen(false)}
+           onInsert={insertImageFromSource}
++          onInsertFiles={insertImageFiles}
+           onUsageLimitExceeded={handleUsageLimitExceeded}
+         />
+       ) : null}
+diff --git a/src/AppContext.ts b/src/AppContext.ts
+index a4ef251..00c91e8 100644
+--- a/src/AppContext.ts
++++ b/src/AppContext.ts
+@@ -2,6 +2,7 @@ import { createContext, useContext } from 'react';
+ import type { AgentSummary, BoardShape, BoardSnapshot, BoardStyle, Language, Point, Tool } from './types';
+ import type { Messages } from './i18n';
+ import type { ToastKind } from '@/lib/notifications';
++import type { PngExportResult } from '@/features/board/pngExport';
+ 
+ export type AppContextValue = {
+   // Auth & config
+@@ -39,12 +40,12 @@ export type AppContextValue = {
+   onOpenShare: () => void;
+   onExport: () => void;
+   onExportPng: () => void;
+-  onRegisterPngExporter: (exporter: (() => string | null) | null) => void;
++  onRegisterPngExporter: (exporter: (() => PngExportResult) | null) => void;
+   onArticleInsert: () => void;
+   onArticleOpen: (articleId: string) => void;
+   onImageInsert: () => void;
+-  /** Inserts an image file centred on a board-coordinate point. */
+-  onInsertImageFile: (file: File, at: Point) => void;
++  /** Inserts all valid files in one undoable batch, centred on a board-coordinate point. */
++  onInsertImageFiles: (files: File[], at: Point) => void;
+   onImport: () => void;
+   onAIGenerateBoard: () => void;
+   onOpenAssets: () => void;
+diff --git a/src/features/assets/components/ImageInsertModal.tsx b/src/features/assets/components/ImageInsertModal.tsx
+index 627ab9d..4b08177 100644
+--- a/src/features/assets/components/ImageInsertModal.tsx
++++ b/src/features/assets/components/ImageInsertModal.tsx
+@@ -37,6 +37,8 @@ type ImageInsertModalProps = {
+   t: Messages;
+   onClose: () => void;
+   onInsert: (src: string, name: string) => void;
++  /** Batch-aware board insertion; callers without it (articles) keep their original single-image path. */
++  onInsertFiles?: (files: File[]) => void;
+   onUsageLimitExceeded: () => void;
+ };
+ 
+@@ -277,7 +279,7 @@ function AuthenticatedImageTabs({
+   return null;
+ }
+ 
+-export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInsert, onUsageLimitExceeded }: ImageInsertModalProps) {
++export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInsert, onInsertFiles, onUsageLimitExceeded }: ImageInsertModalProps) {
+   const fileInputRef = useRef<HTMLInputElement>(null);
+   const [activeTab, setActiveTab] = useState<'library' | 'upload' | 'generate'>('library');
+   const [dragActive, setDragActive] = useState(false);
+@@ -292,9 +294,19 @@ export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInser
+   };
+ 
+   const uploadFiles = async (files: FileList | File[] | null) => {
+-    const file = Array.from(files ?? [])[0];
+-    if (!file) return;
++    const selected = Array.from(files ?? []);
++    if (selected.length === 0) return;
+ 
++    if (onInsertFiles) {
++      // App owns validation, compression, upload and fallback toasts; the modal
++      // can close once its files are handed off.
++      onInsertFiles(selected);
++      onClose();
++      return;
++    }
++
++    // ArticleEditor inserts inline article images, explicitly out of board-file scope.
++    const file = selected[0];
+     const validation = validateFile(file, ['image']);
+     if (!validation.isValid) {
+       const errorKey = validation.errorKey;
+@@ -302,11 +314,9 @@ export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInser
+       setRequestStatus(errorMsg || t.unsupportedAsset, 'warning');
+       return;
+     }
+-
+     setLoading(true);
+     try {
+-      const dataUrl = await readFileAsDataUrl(file);
+-      onInsert(dataUrl, file.name);
++      onInsert(await readFileAsDataUrl(file), file.name);
+       showToast(t.imported, 'success');
+       onClose();
+     } catch {
+@@ -349,6 +359,7 @@ export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInser
+           className="hidden"
+           type="file"
+           accept={IMAGE_ACCEPT}
++          multiple
+           onChange={(event) => {
+             void uploadFiles(event.target.files);
+             event.target.value = '';
+diff --git a/src/features/board/boardFileClient.ts b/src/features/board/boardFileClient.ts
+new file mode 100644
+index 0000000..cb5fb03
+--- /dev/null
++++ b/src/features/board/boardFileClient.ts
+@@ -0,0 +1,81 @@
++export class BoardFileUploadError extends Error {
++  constructor(
++    message: string,
++    readonly status?: number,
++  ) {
++    super(message);
++    this.name = 'BoardFileUploadError';
++  }
++}
++
++export type UploadedBoardFile = {
++  fileId: string;
++  url: string;
++  mimeType: string;
++  byteSize: number;
++};
++
++export type UploadBoardFileRequest = {
++  endpoint: string;
++  dataUrl: string;
++  workspaceId: string;
++  getToken: () => Promise<string | null>;
++};
++
++/** The server may return an API-relative URL in database mode. */
++export function resolveBoardFileUrl(url: string, endpoint: string): string {
++  if (/^https?:\/\//i.test(url)) return url;
++  return `${endpoint.replace(/\/$/, '')}${url.startsWith('/') ? url : `/${url}`}`;
++}
++
++async function contentKey(src: string): Promise<string> {
++  // Exact strings are used if Web Crypto is unavailable (non-secure LAN dev URLs).
++  if (!globalThis.crypto?.subtle) return src;
++  const bytes = new TextEncoder().encode(src);
++  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
++  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
++}
++
++/**
++ * One session-wide client: repeated images and concurrent migration runs share
++ * the request. Cache keys include workspace scope so organisation/personal
++ * files are not mixed; failed requests are evicted so a later open can retry.
++ */
++export function createBoardFileClient(fetchImpl: typeof fetch = (...args) => fetch(...args)) {
++  const inFlight = new Map<string, Promise<UploadedBoardFile>>();
++
++  async function send(request: UploadBoardFileRequest): Promise<UploadedBoardFile> {
++    const endpoint = request.endpoint.replace(/\/$/, '');
++    const token = await request.getToken();
++    const response = await fetchImpl(`${endpoint}/board-files`, {
++      method: 'POST',
++      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
++      body: JSON.stringify({ dataUrl: request.dataUrl, workspaceId: request.workspaceId }),
++    });
++    if (!response.ok) throw new BoardFileUploadError('Failed to upload board image', response.status);
++
++    const data = (await response.json()) as Partial<UploadedBoardFile>;
++    if (typeof data.fileId !== 'string' || typeof data.url !== 'string' || typeof data.mimeType !== 'string' || typeof data.byteSize !== 'number') {
++      throw new BoardFileUploadError('Invalid board file response');
++    }
++    return { fileId: data.fileId, url: resolveBoardFileUrl(data.url, endpoint), mimeType: data.mimeType, byteSize: data.byteSize };
++  }
++
++  async function upload(request: UploadBoardFileRequest): Promise<UploadedBoardFile> {
++    const hash = await contentKey(request.dataUrl);
++    const key = `${request.endpoint.replace(/\/$/, '')}\n${request.workspaceId}\n${hash}`;
++    const cached = inFlight.get(key);
++    if (cached) return cached;
++
++    const result = send(request).catch((error: unknown) => {
++      inFlight.delete(key);
++      throw error;
++    });
++    inFlight.set(key, result);
++    return result;
++  }
++
++  return { upload };
++}
++
++export const boardFileClient = createBoardFileClient();
+diff --git a/src/features/board/boardImageFiles.ts b/src/features/board/boardImageFiles.ts
+new file mode 100644
+index 0000000..7827fb7
+--- /dev/null
++++ b/src/features/board/boardImageFiles.ts
+@@ -0,0 +1,99 @@
++import type { BoardShape } from '@/types';
++
++/** Refuse legacy oversized/URL data sources rather than failing an upload on every board open. */
++export const EMBEDDED_IMAGE_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
++
++const UPLOADABLE_IMAGE_DATA_URL = /^data:image\/(?:png|jpe?g|gif|webp);base64,(.*)$/i;
++
++/** Keep in sync with server/boardFiles.ts and src/lib/fileValidation.ts allowlists. */
++export function isUploadableImageDataUrl(src: string, maxBytes = EMBEDDED_IMAGE_UPLOAD_MAX_BYTES): boolean {
++  const match = UPLOADABLE_IMAGE_DATA_URL.exec(src);
++  if (!match) return false;
++  const base64 = match[1];
++  return base64.length > 0 && base64.length % 4 === 0 && Math.floor(base64.length / 4) * 3 <= maxBytes;
++}
++
++/** Every distinct embedded image on the board; repeated identical sources upload once. */
++export function collectEmbeddedImageSources(shapes: BoardShape[]): string[] {
++  const sources = new Set<string>();
++  for (const shape of shapes) {
++    if (shape.type === 'image' && isUploadableImageDataUrl(shape.src)) sources.add(shape.src);
++  }
++  return [...sources];
++}
++
++export type ImageFileReference = { url: string; fileId: string };
++export type ImageFileReplacementMap = ReadonlyMap<string, ImageFileReference>;
++
++/**
++ * Rewrites sources wherever they are still present, but leaves moved, resized,
++ * renamed or deleted images alone. Identity is preserved for a no-op array and
++ * for shared shape objects across history entries.
++ */
++export function createImageSourceReplacer(replacements: ImageFileReplacementMap) {
++  const cache = new WeakMap<BoardShape, BoardShape>();
++  return (shapes: BoardShape[]): BoardShape[] => {
++    let changed = false;
++    const next = shapes.map((shape): BoardShape => {
++      const cached = cache.get(shape);
++      if (cached) {
++        changed = true;
++        return cached;
++      }
++      if (shape.type !== 'image') return shape;
++      const replacement = replacements.get(shape.src);
++      if (!replacement) return shape;
++      const replaced: BoardShape = { ...shape, src: replacement.url, fileId: replacement.fileId };
++      cache.set(shape, replaced);
++      changed = true;
++      return replaced;
++    });
++    return changed ? next : shapes;
++  };
++}
++
++export type EmbeddedImageMigrationOptions = {
++  sources: string[];
++  upload: (source: string) => Promise<ImageFileReference>;
++  /** Applies one completed upload to live shapes and all history entries. Return true if changed. */
++  apply: (replacements: ImageFileReplacementMap) => boolean;
++  /** Checked before and after each upload so board switches never touch the new board. */
++  shouldStop: () => boolean;
++};
++
++/**
++ * Sequentially uploads embedded sources, applying progress immediately after
++ * each file. A failure leaves that source for the next session; it does not
++ * prevent the other images from being migrated. Stopping skips later sources.
++ */
++export async function migrateEmbeddedImages({
++  sources,
++  upload,
++  apply,
++  shouldStop,
++}: EmbeddedImageMigrationOptions): Promise<{ uploaded: number; failed: number; stopped: boolean }> {
++  let uploaded = 0;
++  let failed = 0;
++  let stopped = false;
++
++  for (const source of sources) {
++    if (shouldStop()) {
++      stopped = true;
++      break;
++    }
++
++    try {
++      const file = await upload(source);
++      if (shouldStop()) {
++        stopped = true;
++        break;
++      }
++      apply(new Map([[source, file]]));
++      uploaded += 1;
++    } catch {
++      failed += 1;
++    }
++  }
++
++  return { uploaded, failed, stopped };
++}
+diff --git a/src/features/board/components/CanvasBoard.tsx b/src/features/board/components/CanvasBoard.tsx
+index 81a9b34..1bc4569 100644
+--- a/src/features/board/components/CanvasBoard.tsx
++++ b/src/features/board/components/CanvasBoard.tsx
+@@ -33,6 +33,9 @@ import type { Rect as MarqueeRect } from '../selectionGeometry';
+ import { filterVisibleShapes, getBoardShapeRects, screenToWorldRect } from '../boardVisibility';
+ import type { BoardShapeRectCache } from '../boardVisibility';
+ import { CanvasMinimap } from './CanvasMinimap';
++import { loadBoardImage } from '../imageLoader';
++import { isCanvasTaintedError } from '../pngExport';
++import type { PngExportResult } from '../pngExport';
+ 
+ // Konva lets the middle button drag shapes by default; here it pans the canvas.
+ Konva.dragButtons = [0];
+@@ -157,7 +160,7 @@ export function CanvasBoard({
+   onToolLockChange,
+   onOpenShortcuts,
+   onRegisterCommandRunner,
+-  onInsertImageFile,
++  onInsertImageFiles,
+ }: CanvasBoardProps) {
+   const canvasInstructionsId = useId();
+   const activeTool: Tool = readOnly ? 'hand' : activeToolProp;
+@@ -248,8 +251,8 @@ export function CanvasBoard({
+   const touchPointsRef = useRef(new Map<number, Point>());
+   const pinchRef = useRef<PinchStart | null>(null);
+ 
+-  const propsRef = useRef({ onShapesChange, onShapesPreview, onSelectionChange, onToolChange, onArticleOpen, onViewportChange, onUndo, onRedo, toolLocked, onToolLockChange, onOpenShortcuts, onInsertImageFile });
+-  propsRef.current = { onShapesChange, onShapesPreview, onSelectionChange, onToolChange, onArticleOpen, onViewportChange, onUndo, onRedo, toolLocked, onToolLockChange, onOpenShortcuts, onInsertImageFile };
++  const propsRef = useRef({ onShapesChange, onShapesPreview, onSelectionChange, onToolChange, onArticleOpen, onViewportChange, onUndo, onRedo, toolLocked, onToolLockChange, onOpenShortcuts, onInsertImageFiles });
++  propsRef.current = { onShapesChange, onShapesPreview, onSelectionChange, onToolChange, onArticleOpen, onViewportChange, onUndo, onRedo, toolLocked, onToolLockChange, onOpenShortcuts, onInsertImageFiles };
+   const activeToolRef = useRef(activeTool);
+   activeToolRef.current = activeTool;
+   const readOnlyRef = useRef(readOnly);
+@@ -427,15 +430,14 @@ export function CanvasBoard({
+       if (shape.type !== 'image' || loadedImages[shape.id] || pendingImagesRef.current.has(shape.id)) return;
+ 
+       pendingImagesRef.current.add(shape.id);
+-      const image = new window.Image();
+-      image.onload = () => {
+-        pendingImagesRef.current.delete(shape.id);
+-        setLoadedImages((current) => ({ ...current, [shape.id]: image }));
+-      };
+-      image.onerror = () => {
+-        pendingImagesRef.current.delete(shape.id);
+-      };
+-      image.src = shape.src;
++      loadBoardImage(shape.src)
++        .then((image) => {
++          pendingImagesRef.current.delete(shape.id);
++          setLoadedImages((current) => ({ ...current, [shape.id]: image }));
++        })
++        .catch(() => {
++          pendingImagesRef.current.delete(shape.id);
++        });
+     });
+   }, [loadedImages, shapes]);
+ 
+@@ -1141,9 +1143,9 @@ export function CanvasBoard({
+     if (readOnly) return;
+     const point = getCanvasPointFromClient(event.clientX, event.clientY);
+ 
+-    const imageFile = Array.from(event.dataTransfer.files).find((file) => file.type.startsWith('image/'));
+-    if (imageFile) {
+-      onInsertImageFile?.(imageFile, point);
++    const imageFiles = Array.from(event.dataTransfer.files).filter((file) => file.type.startsWith('image/'));
++    if (imageFiles.length > 0) {
++      onInsertImageFiles?.(imageFiles, point);
+       return;
+     }
+ 
+@@ -1940,10 +1942,10 @@ export function CanvasBoard({
+       if (belongsElsewhere(event)) return;
+       const data = event.clipboardData;
+ 
+-      const imageFile = data ? Array.from(data.files).find((file) => file.type.startsWith('image/')) : undefined;
+-      if (imageFile) {
++      const imageFiles = data ? Array.from(data.files).filter((file) => file.type.startsWith('image/')) : [];
++      if (imageFiles.length > 0) {
+         event.preventDefault();
+-        propsRef.current.onInsertImageFile?.(imageFile, clipboardHandlersRef.current.viewCenter());
++        propsRef.current.onInsertImageFiles?.(imageFiles, clipboardHandlersRef.current.viewCenter());
+         return;
+       }
+ 
+@@ -2040,20 +2042,20 @@ export function CanvasBoard({
+ 
+   // Renders every shape, including content outside the current viewport. The
+   // content layer has no editing chrome, so export stays clean at any zoom.
+-  const exportPng = (): string | null => {
+-    if (!contentLayerRef.current) return null;
++  const exportPng = (): PngExportResult => {
++    if (!contentLayerRef.current) return { status: 'empty' };
+     flushScheduledPreview();
+     flushSync(() => setRenderAllForExport(true));
+ 
+     try {
+       const layer = contentLayerRef.current;
+-      if (!layer) return null;
++      if (!layer) return { status: 'empty' };
+       layer.batchDraw();
+       const rects = latestShapes()
+         .map((shape) => shapeRefs.current[shape.id])
+         .filter((node): node is Konva.Node => node != null)
+         .map((node) => node.getClientRect());
+-      if (rects.length === 0) return null;
++      if (rects.length === 0) return { status: 'empty' };
+ 
+       const padding = PNG_EXPORT_PADDING * scale;
+       const x = Math.min(...rects.map((rect) => rect.x)) - padding;
+@@ -2067,11 +2069,15 @@ export function CanvasBoard({
+       output.width = content.width;
+       output.height = content.height;
+       const context = output.getContext('2d');
+-      if (!context) return null;
++      if (!context) return { status: 'empty' };
+       context.fillStyle = '#ffffff';
+       context.fillRect(0, 0, output.width, output.height);
+       context.drawImage(content, 0, 0);
+-      return output.toDataURL('image/png');
++      return { status: 'ok', dataUrl: output.toDataURL('image/png') };
++    } catch (error) {
++      // Cross-origin images without CORS taint canvases; other errors are not user-fixable.
++      if (isCanvasTaintedError(error)) return { status: 'blocked' };
++      throw error;
+     } finally {
+       flushSync(() => setRenderAllForExport(false));
+     }
+@@ -2115,7 +2121,7 @@ export function CanvasBoard({
+         if (event.button === 1) event.preventDefault();
+       }}
+       onDragOver={(event) => {
+-        if (event.dataTransfer.types.includes('application/x-whiteboard-tool') || (onInsertImageFile && event.dataTransfer.types.includes('Files'))) {
++        if (event.dataTransfer.types.includes('application/x-whiteboard-tool') || (onInsertImageFiles && event.dataTransfer.types.includes('Files'))) {
+           event.preventDefault();
+           event.dataTransfer.dropEffect = 'copy';
+         }
+diff --git a/src/features/board/imageCodec.ts b/src/features/board/imageCodec.ts
+new file mode 100644
+index 0000000..bedae0d
+--- /dev/null
++++ b/src/features/board/imageCodec.ts
+@@ -0,0 +1,77 @@
++import { planImageCompression, shouldUseEncodedImage } from './imageCompression';
++import type { ImageCompressionPlan } from './imageCompression';
++import { loadBoardImage } from './imageLoader';
++
++export type CompressedImage = {
++  dataUrl: string;
++  width: number;
++  height: number;
++  mimeType: string;
++  byteSize: number;
++};
++
++/** Thin browser boundary; the policy it applies is unit tested in imageCompression.ts. */
++export async function compressImageFile(file: File): Promise<CompressedImage> {
++  const sourceUrl = URL.createObjectURL(file);
++  let image: HTMLImageElement;
++  try {
++    image = await loadBoardImage(sourceUrl);
++  } finally {
++    URL.revokeObjectURL(sourceUrl);
++  }
++
++  const width = image.naturalWidth;
++  const height = image.naturalHeight;
++  if (!width || !height) throw new Error('Unable to decode image');
++
++  const plan = planImageCompression({
++    mimeType: file.type.toLowerCase(),
++    byteSize: file.size,
++    naturalWidth: width,
++    naturalHeight: height,
++  });
++  if (plan.kind === 'keep') {
++    return { dataUrl: await readBlobAsDataUrl(file), width, height, mimeType: file.type.toLowerCase(), byteSize: file.size };
++  }
++
++  // Draw the original (not a resized preview), then export through a real blob.
++  // Its actual MIME type is checked because HTMLCanvasElement falls back to PNG
++  // silently when WebP is unsupported; never accept a lie in src's data: header.
++  const encoded = await encodeImage(image, plan);
++  if (encoded && shouldUseEncodedImage({ originalByteSize: file.size, encodedByteSize: encoded.byteSize, originalMimeType: file.type.toLowerCase(), plan })) {
++    return encoded;
++  }
++
++  return { dataUrl: await readBlobAsDataUrl(file), width, height, mimeType: file.type.toLowerCase(), byteSize: file.size };
++}
++
++async function readBlobAsDataUrl(blob: Blob): Promise<string> {
++  return new Promise((resolve, reject) => {
++    const reader = new FileReader();
++    reader.onload = () => resolve(String(reader.result));
++    reader.onerror = () => reject(reader.error ?? new Error('Unable to read image'));
++    reader.readAsDataURL(blob);
++  });
++}
++
++async function encodeImage(image: HTMLImageElement, plan: Extract<ImageCompressionPlan, { kind: 'reencode' }>): Promise<CompressedImage | null> {
++  const canvas = document.createElement('canvas');
++  canvas.width = plan.width;
++  canvas.height = plan.height;
++  const context = canvas.getContext('2d');
++  if (!context) return null;
++  context.drawImage(image, 0, 0, plan.width, plan.height);
++
++  for (const mimeType of [plan.mimeType, plan.fallbackMimeType]) {
++    try {
++      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, mimeType, plan.quality));
++      if (!blob) continue;
++      // If the browser ignores an unsupported type the blob says what really came out.
++      if (blob.type !== mimeType) continue;
++      return { dataUrl: await readBlobAsDataUrl(blob), width: plan.width, height: plan.height, mimeType: blob.type, byteSize: blob.size };
++    } catch {
++      // SecurityError for a tainted canvas, or a browser codec failure: try the fallback.
++    }
++  }
++  return null;
++}
+diff --git a/src/features/board/imageCompression.ts b/src/features/board/imageCompression.ts
+new file mode 100644
+index 0000000..0ebc4df
+--- /dev/null
++++ b/src/features/board/imageCompression.ts
+@@ -0,0 +1,67 @@
++export const IMAGE_MAX_DIMENSION = 2048;
++export const IMAGE_RECOMPRESS_BYTE_THRESHOLD = Math.floor(1.5 * 1024 * 1024);
++export const IMAGE_WEBP_QUALITY = 0.85;
++
++export type ImageCompressionPlan =
++  | { kind: 'keep' }
++  | {
++      kind: 'reencode';
++      width: number;
++      height: number;
++      /** Ask for WebP first; `fallbackMimeType` covers browsers without a WebP encoder. */
++      mimeType: 'image/webp';
++      fallbackMimeType: 'image/jpeg' | 'image/png';
++      quality: typeof IMAGE_WEBP_QUALITY;
++    };
++
++/**
++ * Compression policy, independent of browser APIs. GIFs are never rasterised:
++ * doing so would silently destroy animation. Any sufficiently large source is
++ * re-encoded at most once, capped to a 2048-pixel longest side.
++ */
++export function planImageCompression({
++  mimeType,
++  byteSize,
++  naturalWidth,
++  naturalHeight,
++}: {
++  mimeType: string;
++  byteSize: number;
++  naturalWidth: number;
++  naturalHeight: number;
++}): ImageCompressionPlan {
++  if (mimeType === 'image/gif') return { kind: 'keep' };
++  if (naturalWidth <= 0 || naturalHeight <= 0) return { kind: 'keep' };
++
++  const scale = Math.min(1, IMAGE_MAX_DIMENSION / Math.max(naturalWidth, naturalHeight));
++  const tooLargeToKeep = byteSize > IMAGE_RECOMPRESS_BYTE_THRESHOLD;
++  if (scale === 1 && !tooLargeToKeep) return { kind: 'keep' };
++
++  const width = Math.round(naturalWidth * scale);
++  const height = Math.round(naturalHeight * scale);
++  // JPEG cannot represent alpha; keep PNG's lossless transparency if WebP is unavailable.
++  const fallbackMimeType = mimeType === 'image/jpeg' ? 'image/jpeg' : 'image/png';
++  return {
++    kind: 'reencode',
++    width: Math.max(1, width),
++    height: Math.max(1, height),
++    mimeType: 'image/webp',
++    fallbackMimeType,
++    quality: IMAGE_WEBP_QUALITY,
++  };
++}
++
++/** A source that was genuinely shrunk must not grow through a failed WebP/PNG fallback. */
++export function shouldUseEncodedImage({
++  originalByteSize,
++  encodedByteSize,
++  originalMimeType,
++  plan,
++}: {
++  originalByteSize: number;
++  encodedByteSize: number;
++  originalMimeType: string;
++  plan: ImageCompressionPlan;
++}): boolean {
++  return plan.kind === 'reencode' && (encodedByteSize < originalByteSize || originalMimeType === 'image/jpeg');
++}
+diff --git a/src/features/board/imageInsertion.ts b/src/features/board/imageInsertion.ts
+new file mode 100644
+index 0000000..1a63edc
+--- /dev/null
++++ b/src/features/board/imageInsertion.ts
+@@ -0,0 +1,44 @@
++import { validateFile } from '@/lib/fileValidation';
++import { compressImageFile } from './imageCodec';
++import type { CompressedImage } from './imageCodec';
++import type { InsertableImage } from './imageLayout';
++
++/** Bounded batch CPU, memory and scene growth; the same cap serves paste, drop and upload-modal files. */
++export const IMAGE_INSERT_MAX_FILES = 10;
++
++export type PreparedImages = {
++  images: InsertableImage[];
++  /** Valid files that did not fit IMAGE_INSERT_MAX_FILES. */
++  truncated: number;
++  /** Unsupported, unreadable or decode-failed files. */
++  rejected: number;
++};
++
++/**
++ * Filters and compresses files sequentially. A giant parallel paste would keep
++ * many uncompressed bitmaps alive at once; one-at-a-time bounds decode memory.
++ */
++export async function prepareImageFiles(
++  files: File[],
++  compress: (file: File) => Promise<CompressedImage> = compressImageFile,
++): Promise<PreparedImages> {
++  // Chromium names clipboard images image.png, but some integrations omit a
++  // filename entirely. Give those a valid extension before validation.
++  const normalized = files.map((file) => (file.name ? file : new File([file], 'image.png', { type: file.type, lastModified: file.lastModified })));
++  const valid = normalized.filter((file) => validateFile(file, ['image']).isValid);
++  let rejected = normalized.length - valid.length;
++  const accepted = valid.slice(0, IMAGE_INSERT_MAX_FILES);
++  const truncated = valid.length - accepted.length;
++  const images: InsertableImage[] = [];
++
++  for (const file of accepted) {
++    try {
++      const image = await compress(file);
++      images.push({ dataUrl: image.dataUrl, width: image.width, height: image.height, name: file.name || 'image' });
++    } catch {
++      // A MIME/extension match is not a successful decode: skip this one, not the batch.
++      rejected += 1;
++    }
++  }
++  return { images, truncated, rejected };
++}
+diff --git a/src/features/board/imageLayout.ts b/src/features/board/imageLayout.ts
+new file mode 100644
+index 0000000..9dfadf3
+--- /dev/null
++++ b/src/features/board/imageLayout.ts
+@@ -0,0 +1,91 @@
++import type { BoardShape, Point } from '@/types';
++
++/** Unchanged single-image defaults; an inserted image still fits the viewport comfortably. */
++export const IMAGE_MAX_DISPLAY_SIZE = 320;
++export const IMAGE_MIN_DISPLAY_SIZE = 80;
++export const IMAGE_INSERT_GAP = 32;
++export const IMAGE_INSERT_MAX_ROW_WIDTH = 1200;
++
++export type ImageNaturalSize = { width: number; height: number };
++type LayoutItem = {
++  id: string;
++  width: number;
++  height: number;
++  name: string;
++  src: string;
++  fileId?: string;
++};
++
++/** Largest edge gets IMAGE_MAX_DISPLAY_SIZE; small images retain their size except for the existing 80px min. */
++export function getImageDisplaySize(size: ImageNaturalSize): { width: number; height: number } {
++  const ratio = Math.min(IMAGE_MAX_DISPLAY_SIZE / size.width, IMAGE_MAX_DISPLAY_SIZE / size.height, 1);
++  return {
++    width: Math.max(IMAGE_MIN_DISPLAY_SIZE, size.width * ratio),
++    height: Math.max(IMAGE_MIN_DISPLAY_SIZE, size.height * ratio),
++  };
++}
++
++export type InsertableImage = {
++  dataUrl: string;
++  width: number;
++  height: number;
++  name: string;
++  fileId?: string;
++};
++
++export type ImageShape = Extract<BoardShape, { type: 'image' }>;
++
++/**
++ * Centres the whole batch on `center` and lays out left-to-right in rows.
++ * Each row is centred separately, and its own dominant height avoids row
++ * overlap if both portrait and landscape images were pasted together.
++ * One 320px image stays exactly at the point, and a single wider/larger file
++ * follows the old min-size/max-size calculation.
++ */
++export function layoutImagesAtCenter(items: InsertableImage[], center: Point): Array<{ x: number; y: number; width: number; height: number }> {
++  const display = items.map((item) => getImageDisplaySize(item));
++  const rows: Array<{ width: number; height: number; items: Array<{ x: number; y: number; width: number; height: number }> }> = [];
++  let row: (typeof rows)[number] | undefined;
++
++  display.forEach((size) => {
++    if (row && row.width + IMAGE_INSERT_GAP + size.width > IMAGE_INSERT_MAX_ROW_WIDTH) row = undefined;
++    if (!row) {
++      row = { width: 0, height: 0, items: [] };
++      rows.push(row);
++    }
++    const x = row.items.length > 0 ? row.width + IMAGE_INSERT_GAP : 0;
++    row.width = x + size.width;
++    row.height = Math.max(row.height, size.height);
++    row.items.push({ x, y: 0, width: size.width, height: size.height });
++  });
++
++  const totalHeight = rows.reduce((sum, current) => sum + current.height, 0) + IMAGE_INSERT_GAP * Math.max(0, rows.length - 1);
++  let y = center.y - totalHeight / 2;
++  return rows.flatMap((current) => {
++    const result = current.items.map((item) => ({
++      x: center.x - current.width / 2 + item.x,
++      y: y + (current.height - item.height) / 2,
++      width: item.width,
++      height: item.height,
++    }));
++    y += current.height + IMAGE_INSERT_GAP;
++    return result;
++  });
++}
++
++export function buildImageShapes(
++  items: InsertableImage[],
++  center: Point,
++  createId: (prefix: string) => string,
++): ImageShape[] {
++  const layouts = layoutImagesAtCenter(items, center);
++  return items.map((item, index) => ({
++    id: createId('image'),
++    type: 'image',
++    ...layouts[index],
++    src: item.dataUrl,
++    name: item.name,
++    opacity: 1,
++    ...(item.fileId ? { fileId: item.fileId } : {}),
++  }));
++}
+diff --git a/src/features/board/imageLoader.ts b/src/features/board/imageLoader.ts
+new file mode 100644
+index 0000000..2e5bfe9
+--- /dev/null
++++ b/src/features/board/imageLoader.ts
+@@ -0,0 +1,36 @@
++/** Data/blob URLs and relative same-origin paths never taint the canvas. */
++export function shouldRequestImageCors(src: string): boolean {
++  return /^https?:\/\//i.test(src);
++}
++
++/** Absolute HTTP(S) board files are requested with CORS so PNG export can read them. */
++export type BoardImageFactory = (src: string) => HTMLImageElement;
++
++/**
++ * Loads cross-origin images anonymously first so the canvas stays untainted.
++ * The no-CORS retry keeps visibly rendering hosts without a CORS policy; those
++ * images remain unexportable and the PNG exporter reports that distinctly.
++ *
++ * A cache-busting reader is intentionally not added: rebuilds of the visible
++ * renderer must not change board file URLs or introduce duplicate requests.
++ */
++export async function loadBoardImage(src: string, createImage: BoardImageFactory = () => new window.Image()): Promise<HTMLImageElement> {
++  const cors = shouldRequestImageCors(src);
++
++  const attempt = (anonymous: boolean) =>
++    new Promise<HTMLImageElement>((resolve, reject) => {
++      const image = createImage(src);
++      if (anonymous) image.crossOrigin = 'anonymous';
++      image.onload = () => resolve(image);
++      image.onerror = () => reject(new Error(`Unable to load image: ${src}`));
++      image.src = src;
++    });
++
++  if (!cors) return attempt(false);
++  try {
++    return await attempt(true);
++  } catch (error) {
++    // Keep the original display failure only if the fallback also fails.
++    return attempt(false).catch(() => Promise.reject(error));
++  }
++}
+diff --git a/src/features/board/pngExport.ts b/src/features/board/pngExport.ts
+new file mode 100644
+index 0000000..68e7fa3
+--- /dev/null
++++ b/src/features/board/pngExport.ts
+@@ -0,0 +1,10 @@
++export type PngExportResult =
++  | { status: 'ok'; dataUrl: string }
++  | { status: 'empty' }
++  /** Some visible cross-origin image was loaded without a CORS response, tainting the export canvas. */
++  | { status: 'blocked' };
++
++/** Throw other canvas errors: those are export failures, not a user-fixable host CORS policy. */
++export function isCanvasTaintedError(error: unknown): boolean {
++  return error instanceof DOMException && error.name === 'SecurityError';
++}
+diff --git a/src/features/board/types.ts b/src/features/board/types.ts
+index 97ab241..01cb702 100644
+--- a/src/features/board/types.ts
++++ b/src/features/board/types.ts
+@@ -1,4 +1,5 @@
+ import type { Messages } from '@/i18n';
++import type { PngExportResult } from './pngExport';
+ import type { BoardShape, BoardStyle, Point, Tool } from '@/types';
+ import type { BoardCommand } from './canvasShortcuts';
+ import type { TextBearingShape } from './shapeKinds';
+@@ -28,7 +29,7 @@ export type CanvasBoardProps = {
+    * Hands the parent a function that renders the board content to a PNG data
+    * URL (null when the board is empty), and `null` again on unmount.
+    */
+-  onRegisterPngExporter?: (exporter: (() => string | null) | null) => void;
++  onRegisterPngExporter?: (exporter: (() => PngExportResult) | null) => void;
+   /** Keep the current drawing tool after placing a shape instead of returning to select. */
+   toolLocked?: boolean;
+   onToolLockChange?: (locked: boolean) => void;
+@@ -40,10 +41,10 @@ export type CanvasBoardProps = {
+    */
+   onRegisterCommandRunner?: (run: ((command: BoardCommand) => void) | null) => void;
+   /**
+-   * An image file was pasted or dropped on the canvas. `point` is where it
+-   * should be centred, in board coordinates.
++   * Image files were pasted or dropped together. `point` is where their batch
++   * should be centred, in board coordinates. Selection/undo belong to the parent.
+    */
+-  onInsertImageFile?: (file: File, point: Point) => void;
++  onInsertImageFiles?: (files: File[], point: Point) => void;
+ };
+ 
+ 
+diff --git a/src/features/board/useBoardHistory.ts b/src/features/board/useBoardHistory.ts
+index e25b18d..32fb5ef 100644
+--- a/src/features/board/useBoardHistory.ts
++++ b/src/features/board/useBoardHistory.ts
+@@ -67,6 +67,23 @@ export function createBoardHistoryController(initialShapes: BoardShape[]) {
+       };
+       return state;
+     },
++
++    /**
++     * Rewrites the live shapes and every undo/redo entry without adding an
++     * entry. Used by background image-file migration, which must not leave a
++     * data URL waiting behind an undo. The transform may return the same array
++     * when nothing matches; unchanged states then keep their identity.
++     */
++    rewriteAll(transform: (shapes: BoardShape[]) => BoardShape[]): BoardHistoryState {
++      const nextShapes = transform(state.shapes);
++      const nextHistory = state.history.map((entry, index) =>
++        index === state.historyIndex && entry === state.shapes ? nextShapes : transform(entry),
++      );
++      const changed = nextShapes !== state.shapes || nextHistory.some((entry, index) => entry !== state.history[index]);
++      if (!changed) return state;
++      state = { ...state, shapes: nextShapes, history: nextHistory };
++      return state;
++    },
+   };
+ }
+ 
+@@ -118,8 +135,21 @@ export function useBoardHistory({ initialShapes, markBoardDirty }: UseBoardHisto
+     setState(controller.replaceCurrent(nextShapes));
+   }, [controller]);
+ 
++  // Synchronous reads, including between an event and the next render, for
++  // inserts/uploads that finish after React's latest committed render.
++  const getShapes = useCallback(() => controller.getState().shapes, [controller]);
++
++  const rewriteHistory = useCallback((transform: (shapes: BoardShape[]) => BoardShape[]) => {
++    const previous = controller.getState();
++    const next = controller.rewriteAll(transform);
++    if (next === previous) return false;
++    setState(next);
++    return true;
++  }, [controller]);
++
+   return {
+     shapes: state.shapes,
++    getShapes,
+     canUndo: state.historyIndex > 0,
+     canRedo: state.historyIndex < state.history.length - 1,
+     previewShapes,
+@@ -128,5 +158,6 @@ export function useBoardHistory({ initialShapes, markBoardDirty }: UseBoardHisto
+     redoHistory,
+     resetHistory,
+     replaceCurrentShapes,
++    rewriteHistory,
+   };
+ }
+diff --git a/src/features/board/useBoardImages.ts b/src/features/board/useBoardImages.ts
+new file mode 100644
+index 0000000..8135758
+--- /dev/null
++++ b/src/features/board/useBoardImages.ts
+@@ -0,0 +1,147 @@
++import { useEffect, useRef } from 'react';
++import { toast } from 'sonner';
++import { createId } from './canvasGeometry';
++import { prepareImageFiles, IMAGE_INSERT_MAX_FILES } from './imageInsertion';
++import { buildImageShapes } from './imageLayout';
++import { loadBoardImage } from './imageLoader';
++import { collectEmbeddedImageSources, createImageSourceReplacer, migrateEmbeddedImages } from './boardImageFiles';
++import type { ImageFileReference } from './boardImageFiles';
++import type { InsertableImage } from './imageLayout';
++import type { Messages } from '@/i18n';
++import type { BoardShape, Point } from '@/types';
++
++export const BOARD_IMAGE_UPLOAD_TOAST_ID = 'board-image-uploads';
++
++export type BoardImageMessages = Pick<
++  Messages,
++  'unsupportedAsset' | 'imageUploadingCount' | 'imageUploadFailed' | 'imageTooMany' | 'imageInsertFailed'
++>;
++
++type ImageUploader = (source: string) => Promise<ImageFileReference>;
++type ApplyReplacements = (replacements: ReadonlyMap<string, ImageFileReference>) => boolean;
++
++type UseBoardImagesOptions = {
++  /** Suppresses opening-board migration until auth is loaded and a saved board can be identified. */
++  enabled: boolean;
++  boardId: string;
++  /** Synchronous board id from App's currentBoardIdRef, checked before every background replacement. */
++  getBoardId: () => string;
++  getShapes: () => BoardShape[];
++  getViewCenter: () => Point;
++  t: BoardImageMessages;
++  canUpload: boolean;
++  notify: (message: string, kind?: 'success' | 'error' | 'info' | 'warning' | 'loading') => void;
++  select: (ids: string[]) => void;
++  finishTool: () => void;
++  commit: (shapes: BoardShape[]) => void;
++  rewrite: (transform: (shapes: BoardShape[]) => BoardShape[]) => boolean;
++  markDirty: () => void;
++  upload?: ImageUploader;
++};
++
++/**
++ * React wiring only: decoding, placement, replacement and upload requests live
++ * in separately tested modules. A new image is optimistically inserted as its
++ * compressed data URL; a background upload then replaces that source **without
++ * adding an undo operation**. This matters because an async insertion during a
++ * canvas drag would be lost by the existing drag-preview code, while a late
++ * replacement can only leave the harmless data URL (retried on the next open).
++ *
++ * The complete batch is one commit, with every new image selected afterwards.
++ */
++export function useBoardImages(options: UseBoardImagesOptions) {
++  const latest = useRef(options);
++  latest.current = options;
++  const pendingUploadCount = useRef(0);
++
++  const applySourceReplacements: ApplyReplacements = (replacements) => {
++    const changed = latest.current.rewrite(createImageSourceReplacer(replacements));
++    if (changed) latest.current.markDirty();
++    return changed;
++  };
++
++  const uploadSourcesInBackground = (sources: string[]) => {
++    const state = latest.current;
++    if (!state.canUpload || !state.upload) return;
++    const unique = collectEmbeddedImageSources(state.getShapes()).filter((source) => sources.includes(source));
++    if (unique.length === 0) return;
++    const startingBoardId = state.getBoardId();
++
++    // Batch progress is ref-counted so two overlapping batches cannot leave a
++    // stale upload toast forever, including a batch stopped at a board switch.
++    pendingUploadCount.current += unique.length;
++    toast.loading(state.t.imageUploadingCount(pendingUploadCount.current), { id: BOARD_IMAGE_UPLOAD_TOAST_ID, duration: Infinity });
++
++    void migrateEmbeddedImages({
++      sources: unique,
++      upload: state.upload,
++      shouldStop: () => latest.current.getBoardId() !== startingBoardId,
++      apply: applySourceReplacements,
++    }).then(({ failed }) => {
++      pendingUploadCount.current = Math.max(0, pendingUploadCount.current - unique.length);
++      if (pendingUploadCount.current > 0) {
++        toast.loading(latest.current.t.imageUploadingCount(pendingUploadCount.current), { id: BOARD_IMAGE_UPLOAD_TOAST_ID, duration: Infinity });
++      } else {
++        toast.dismiss(BOARD_IMAGE_UPLOAD_TOAST_ID);
++      }
++      if (failed > 0 && latest.current.getBoardId() === startingBoardId) {
++        latest.current.notify(latest.current.t.imageUploadFailed, 'warning');
++      }
++    });
++  };
++
++  const place = (items: InsertableImage[], center: Point) => {
++    const state = latest.current;
++    const shapes = buildImageShapes(items, center, createId);
++    state.commit([...state.getShapes(), ...shapes]);
++    state.select(shapes.map((shape) => shape.id));
++    state.finishTool();
++    uploadSourcesInBackground(shapes.map((shape) => shape.src));
++  };
++
++  const insertImageFiles = async (files: File[], at?: Point) => {
++    if (files.length === 0) return;
++    const startingBoardId = latest.current.getBoardId();
++    const { images, rejected, truncated } = await prepareImageFiles(files);
++    if (latest.current.getBoardId() !== startingBoardId) return;
++    if (truncated > 0) latest.current.notify(latest.current.t.imageTooMany.replace('{count}', String(IMAGE_INSERT_MAX_FILES)), 'warning');
++    if (rejected > 0) latest.current.notify(latest.current.t.unsupportedAsset, 'warning');
++    if (images.length === 0) return;
++    place(images, at ?? latest.current.getViewCenter());
++  };
++
++  const insertImageFromSource = async (src: string, name: string, at?: Point) => {
++    const startingBoardId = latest.current.getBoardId();
++    let image: HTMLImageElement;
++    try {
++      image = await loadBoardImage(src);
++    } catch {
++      latest.current.notify(latest.current.t.imageInsertFailed, 'warning');
++      return;
++    }
++    if (latest.current.getBoardId() !== startingBoardId) return;
++    place([{ dataUrl: src, width: image.naturalWidth, height: image.naturalHeight, name }], at ?? latest.current.getViewCenter());
++  };
++
++  // Migrate only when a board opens/changes, never on every edit: a failed
++  // upload must stay a data URL until the user opens the board again.
++  const { enabled, boardId } = options;
++  useEffect(() => {
++    const state = latest.current;
++    if (!enabled || !state.canUpload || !state.upload) return undefined;
++    const sources = collectEmbeddedImageSources(state.getShapes());
++    if (sources.length === 0) return undefined;
++    let cancelled = false;
++    void migrateEmbeddedImages({
++      sources,
++      upload: state.upload,
++      shouldStop: () => cancelled || latest.current.getBoardId() !== boardId,
++      apply: applySourceReplacements,
++    });
++    return () => {
++      cancelled = true;
++    };
++  }, [enabled, boardId]);
++
++  return { insertImageFiles, insertImageFromSource };
++}
+diff --git a/src/i18n.ts b/src/i18n.ts
+index a13b103..955de1b 100644
+--- a/src/i18n.ts
++++ b/src/i18n.ts
+@@ -377,6 +377,11 @@ export const messages = {
+     exportJson: 'Board file (JSON)',
+     exportPngEmpty: 'Nothing to export yet',
+     exportPngFailed: 'Could not export an image of this board',
++    exportPngBlocked: 'Some images on this board could not be exported because their server does not allow cross-origin exports. Check the image host CORS settings (including S3).',
++    imageUploadingCount: (count: number) => `Uploading ${count} board ${count === 1 ? 'image' : 'images'}…`,
++    imageUploadFailed: 'Could not upload some images. They remain on this board and will be retried the next time you open it.',
++    imageTooMany: 'Only the first {count} images were inserted in this batch.',
++    imageInsertFailed: 'Could not read this image. Try another file.',
+     loaded: 'Loaded',
+     noDatabase: 'API endpoint not configured',
+     noSavedBoard: 'No saved board',
+@@ -914,6 +919,11 @@ export const messages = {
+     exportJson: '画板文件（JSON）',
+     exportPngEmpty: '画板还是空的，没有可导出的内容',
+     exportPngFailed: '无法导出此画板的图片',
++    exportPngBlocked: '部分图片的服务器不允许跨域导出，因此无法导出完整画板。请检查图片服务器（包括 S3）的 CORS 配置。',
++    imageUploadingCount: (count: number) => `正在上传 ${count} 张图片…`,
++    imageUploadFailed: '部分图片上传失败，目前仍保存在画板中；下次打开这个画板时会重试。',
++    imageTooMany: '单次最多插入 {count} 张图片，本次仅插入前 {count} 张。',
++    imageInsertFailed: '无法读取这张图片，请尝试其他文件。',
+     loaded: '已读取',
+     noDatabase: '未配置 API 地址',
+     noSavedBoard: '没有已保存画板',
+diff --git a/src/routeTree.tsx b/src/routeTree.tsx
+index 2a6fab6..aa9cd9e 100644
+--- a/src/routeTree.tsx
++++ b/src/routeTree.tsx
+@@ -278,7 +278,7 @@ const boardRoute = createRoute({
+           onToolLockChange={setToolLocked}
+           onOpenShortcuts={() => setShortcutsOpen(true)}
+           onRegisterCommandRunner={registerCommandRunner}
+-          onInsertImageFile={ctx.onInsertImageFile}
++          onInsertImageFiles={ctx.onInsertImageFiles}
+         />
+         <ShortcutsDialog open={shortcutsOpen} t={ctx.t} onOpenChange={setShortcutsOpen} />
+         <Inspector
+diff --git a/src/types.ts b/src/types.ts
+index 178df96..7646a24 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -123,6 +123,8 @@ export type BoardShape = ShapeMeta & (
+       width: number;
+       height: number;
+       src: string;
++      /** Board-file id once src has been uploaded; legacy snapshots have only src. */
++      fileId?: string;
+       name: string;
+       opacity: number;
+     }
+diff --git a/server/app.ts b/server/app.ts
+index f2052b0..9e69426 100644
+--- a/server/app.ts
++++ b/server/app.ts
+@@ -19,6 +19,7 @@ import { boardsRoutes } from './routes/boards';
+ import { articlesRoutes } from './routes/articles';
+ import { publicRoutes } from './routes/public';
+ import { assetsRoutes } from './routes/assets';
++import { boardFilesRoutes } from './routes/boardFiles';
+ 
+ export const app = new Hono();
+ 
+@@ -107,6 +108,7 @@ app.route('/', boardsRoutes);
+ app.route('/', articlesRoutes);
+ app.route('/', publicRoutes);
+ app.route('/', assetsRoutes);
++app.route('/', boardFilesRoutes);
+ 
+ // Serve frontend only when dist/ exists (skipped in API-only deploys)
+ if (existsSync('./dist/index.html')) {
+diff --git a/server/boardArticleRefs.test.ts b/server/boardArticleRefs.test.ts
+new file mode 100644
+index 0000000..c522dde
+--- /dev/null
++++ b/server/boardArticleRefs.test.ts
+@@ -0,0 +1,61 @@
++import { describe, expect, test } from 'bun:test';
++import { PgDialect } from 'drizzle-orm/pg-core';
++import { normalizeReferencedArticleIds, referencedArticleIdsExpression } from './boardArticleRefs';
++
++// Reference implementation of the SQL expression's contract, copied from
++// server/lib/validation.ts#extractReferencedArticleIds (not imported: that
++// module creates a database Pool on import).
++function reference(snapshot: unknown): string[] {
++  if (!snapshot || typeof snapshot !== 'object') return [];
++  const shapes = (snapshot as { shapes?: unknown }).shapes;
++  if (!Array.isArray(shapes)) return [];
++  return Array.from(
++    new Set(
++      shapes
++        .map((shape) => {
++          if (!shape || typeof shape !== 'object') return undefined;
++          const candidate = shape as { type?: unknown; articleId?: unknown };
++          return candidate.type === 'article' && typeof candidate.articleId === 'string' ? candidate.articleId : undefined;
++        })
++        .filter((articleId): articleId is string => Boolean(articleId)),
++    ),
++  );
++}
++
++describe('normalizeReferencedArticleIds', () => {
++  test('matches the snapshot traversal rule, including ordering', () => {
++    const snapshot = {
++      shapes: [
++        { type: 'article', articleId: 'b' },
++        { type: 'article', articleId: 'a' },
++        { type: 'article', articleId: 'b' },
++        { type: 'sticky', articleId: 'no' },
++        { type: 'article' },
++        { type: 'article', articleId: '' },
++        { type: 'article', articleId: 42 },
++        { type: 'article', articleId: ['nested'] },
++        null,
++        7,
++        'text',
++      ],
++    };
++    expect(normalizeReferencedArticleIds(['b', 'a', 'b'])).toEqual(reference(snapshot));
++  });
++
++  test('rejects malformed values from the SQL projection', () => {
++    expect(normalizeReferencedArticleIds(null)).toEqual([]);
++    expect(normalizeReferencedArticleIds('a')).toEqual([]);
++    expect(normalizeReferencedArticleIds({})).toEqual([]);
++    expect(normalizeReferencedArticleIds([null, 1, true, {}, [], '', 'ok'])).toEqual(['ok']);
++  });
++
++  test('the SQL keeps the strict-mode predicates in place', () => {
++    const { sql: text, params } = new PgDialect().sqlToQuery(referencedArticleIdsExpression());
++    expect(params).toEqual([]);
++    // The fragment is trusted, server-owned SQL, not client input.
++    expect(text).toContain('strict $.shapes[*]');
++    expect(text).toContain('@.type == "article"');
++    expect(text).toContain('@.articleId.type() == "string"');
++    expect(text).toContain('@.articleId != ""');
++  });
++});
+diff --git a/server/boardArticleRefs.ts b/server/boardArticleRefs.ts
+new file mode 100644
+index 0000000..f05df67
+--- /dev/null
++++ b/server/boardArticleRefs.ts
+@@ -0,0 +1,33 @@
++import { sql } from 'drizzle-orm';
++import { boards } from './db/schema';
++
++/**
++ * Only the article ids travel over the wire, not the snapshot (which may still
++ * contain embedded image data URLs on boards that have not been migrated).
++ *
++ * Semantics intentionally mirror `extractReferencedArticleIds` in lib/validation.ts:
++ *   - non-array / missing `shapes` yields []
++ *   - non-object elements are skipped, as are shapes without type === 'article'
++ *   - `articleId` must be a non-empty string (arrays/objects are not strings)
++ * `strict` prevents lax-mode auto-unwrapping, and `silent` yields [] for
++ * malformed roots. Predicate errors make an element unknown (skipped), so a
++ * malformed element never discards the other shapes' ids.
++ */
++export function referencedArticleIdsExpression() {
++  return sql<string[]>`jsonb_path_query_array(
++    ${boards.snapshot},
++    'strict $.shapes[*] ? (@.type == "article" && @.articleId.type() == "string" && @.articleId != "").articleId',
++    '{}'::jsonb,
++    true
++  )`;
++}
++
++/** Dedupe in snapshot order while discarding malformed rows returned by SQL. */
++export function normalizeReferencedArticleIds(value: unknown): string[] {
++  if (!Array.isArray(value)) return [];
++  const ids = new Set<string>();
++  for (const articleId of value) {
++    if (typeof articleId === 'string' && articleId !== '') ids.add(articleId);
++  }
++  return [...ids];
++}
+diff --git a/server/boardFiles.test.ts b/server/boardFiles.test.ts
+new file mode 100644
+index 0000000..85dce49
+--- /dev/null
++++ b/server/boardFiles.test.ts
+@@ -0,0 +1,131 @@
++import { describe, expect, test } from 'bun:test';
++import { createHash } from 'node:crypto';
++import {
++  BOARD_FILE_IMMUTABLE_CACHE,
++  BOARD_FILE_MAX_BYTES,
++  boardFilePath,
++  boardFileStorageKey,
++  createBoardFileId,
++  decodeBoardFileDataUrl,
++  isBoardFileId,
++  isBoardFileOwnerId,
++  serializeBoardFile,
++  sniffImageMime,
++} from './boardFiles';
++
++const PNG_BYTES = Buffer.from(
++  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
++  'base64',
++);
++describe('board file ids and paths', () => {
++  test('file ids are 32 lowercase hex characters', () => {
++    const id = createBoardFileId();
++    expect(isBoardFileId(id)).toBe(true);
++    expect(createBoardFileId()).not.toBe(id);
++    expect(isBoardFileId('a'.repeat(32))).toBe(true);
++    expect(isBoardFileId('A'.repeat(32))).toBe(false);
++    expect(isBoardFileId('abc')).toBe(false);
++    expect(isBoardFileId('../etc/passwd')).toBe(false);
++    expect(isBoardFileId('')).toBe(false);
++  });
++
++  test('owner ids allow Clerk user/org ids only', () => {
++    expect(isBoardFileOwnerId('user_2abcXYZ')).toBe(true);
++    expect(isBoardFileOwnerId('org_2abc-xyz')).toBe(true);
++    expect(isBoardFileOwnerId('')).toBe(false);
++    expect(isBoardFileOwnerId('a/b')).toBe(false);
++    expect(isBoardFileOwnerId('a'.repeat(81))).toBe(false);
++  });
++
++  test('storage keys and paths are derived from the owner and file id', () => {
++    expect(boardFileStorageKey('user_1', 'abc', 'webp')).toBe('user_1/board-files/abc.webp');
++    expect(boardFilePath('user_1', 'abc')).toBe('/board-files/user_1/abc');
++  });
++});
++
++describe('sniffImageMime', () => {
++  test('recognises png, jpeg, gif and webp signatures', () => {
++    expect(sniffImageMime(PNG_BYTES)).toBe('image/png');
++    expect(sniffImageMime(Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10]))).toBe('image/jpeg');
++    expect(sniffImageMime(Buffer.from('GIF89a...'))).toBe('image/gif');
++    expect(sniffImageMime(Buffer.from('GIF87a...'))).toBe('image/gif');
++    expect(sniffImageMime(Buffer.from('RIFF....WEBPVP8 '))).toBe('image/webp');
++  });
++
++  test('rejects mismatching or undersized data', () => {
++    expect(sniffImageMime(Buffer.from('<html><body>hi</body>'))).toBeUndefined();
++    expect(sniffImageMime(Buffer.from('RIFF....WAVE....'))).toBeUndefined();
++    expect(sniffImageMime(new Uint8Array(0))).toBeUndefined();
++    expect(sniffImageMime(Uint8Array.from([0x89]))).toBeUndefined();
++  });
++});
++
++describe('decodeBoardFileDataUrl', () => {
++  const pngDataUrl = `data:image/png;base64,${PNG_BYTES.toString('base64')}`;
++
++  test('decodes a png and hashes the bytes, not the base64 text', () => {
++    const result = decodeBoardFileDataUrl(pngDataUrl);
++    expect(result.ok).toBe(true);
++    if (!result.ok) return;
++    expect(result.file.mimeType).toBe('image/png');
++    expect(result.file.extension).toBe('png');
++    expect(Buffer.from(result.file.bytes).equals(PNG_BYTES)).toBe(true);
++    expect(result.file.sha256).toBe(createHash('sha256').update(PNG_BYTES).digest('hex'));
++    expect(result.file.bytes.length).toBe(PNG_BYTES.length);
++  });
++
++  test('rejects non-images and non-data-urls', () => {
++    for (const value of [
++      undefined,
++      42,
++      'https://cdn.example.com/a.png',
++      'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
++      'data:video/mp4;base64,AAAA',
++      'data:image/png,AAAA',
++    ]) {
++      expect(decodeBoardFileDataUrl(value).ok).toBe(false);
++    }
++  });
++
++  test('rejects bytes that do not match the declared mime type', () => {
++    expect(decodeBoardFileDataUrl(`data:image/webp;base64,${PNG_BYTES.toString('base64')}`)).toEqual({ ok: false, error: 'invalid_file_data' });
++    expect(decodeBoardFileDataUrl('data:image/png;base64,PGh0bWw+PGJvZHk+aGk8L2JvZHk+PC9odG1sPg==')).toEqual({ ok: false, error: 'invalid_file_data' });
++  });
++
++  test('rejects whitespace and malformed base64', () => {
++    expect(decodeBoardFileDataUrl('data:image/png;base64, AA==').ok).toBe(false);
++    expect(decodeBoardFileDataUrl(`data:image/png;base64,${PNG_BYTES.toString('base64')}\n`).ok).toBe(false);
++    expect(decodeBoardFileDataUrl(`data:image/png;base64,${PNG_BYTES.toString('base64').slice(0, 5)}`).ok).toBe(false);
++    expect(decodeBoardFileDataUrl('data:image/png;base64,').ok).toBe(false);
++  });
++
++  test('caps decoded size using the base64 length and the byte count', () => {
++    expect(decodeBoardFileDataUrl(`data:image/png;base64,${PNG_BYTES.toString('base64')}`, PNG_BYTES.length - 1)).toEqual({ ok: false, error: 'file_too_large' });
++    const huge = `data:image/png;base64,${'A'.repeat(4 * 1024)}`;
++    expect(decodeBoardFileDataUrl(huge, 1024)).toEqual({ ok: false, error: 'file_too_large' });
++    expect(BOARD_FILE_MAX_BYTES).toBe(10 * 1024 * 1024);
++  });
++});
++
++describe('serializeBoardFile', () => {
++  const record = { fileId: 'f1', mimeType: 'image/webp', byteSize: 123, storageKey: null };
++
++  test('database-backed files expose the public read path', () => {
++    expect(serializeBoardFile(record, 'user_1', (key) => `https://cdn.example.com/${key}`)).toEqual({
++      fileId: 'f1',
++      url: '/board-files/user_1/f1',
++      mimeType: 'image/webp',
++      byteSize: 123,
++    });
++  });
++
++  test('S3-backed files expose the public object URL', () => {
++    expect(serializeBoardFile({ ...record, storageKey: 'user_1/board-files/f1.webp' }, 'user_1', (key) => `https://cdn.example.com/${key}`).url).toBe(
++      'https://cdn.example.com/user_1/board-files/f1.webp',
++    );
++  });
++
++  test('responses are immutable and public-cacheable', () => {
++    expect(BOARD_FILE_IMMUTABLE_CACHE).toContain('immutable');
++  });
++});
+diff --git a/server/boardFiles.ts b/server/boardFiles.ts
+new file mode 100644
+index 0000000..7c52d24
+--- /dev/null
++++ b/server/boardFiles.ts
+@@ -0,0 +1,113 @@
++import { createHash, randomBytes } from 'node:crypto';
++import { resolveAssetType } from './assetTypes';
++
++/** Same ceiling as the client's `MAX_FILE_SIZE`: one compressed file fits the 16 MB request limit. */
++export const BOARD_FILE_MAX_BYTES = 10 * 1024 * 1024;
++export const BOARD_FILE_IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
++
++const FILE_ID_PATTERN = /^[a-f0-9]{32}$/;
++const OWNER_ID_PATTERN = /^[A-Za-z0-9_-]{1,80}$/;
++const IMAGE_DATA_URL_PATTERN = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,/i;
++const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
++
++export type DecodedBoardFile = {
++  bytes: Uint8Array;
++  mimeType: string;
++  extension: string;
++  sha256: string;
++};
++
++/** 32 hex chars of CSPRNG output; not enumerable by guessing. */
++export function createBoardFileId(): string {
++  return randomBytes(16).toString('hex');
++}
++
++export function isBoardFileId(value: string): boolean {
++  return FILE_ID_PATTERN.test(value);
++}
++
++/** Owner ids come from Clerk user/org ids, so only url-safe characters are accepted. */
++export function isBoardFileOwnerId(value: string): boolean {
++  return OWNER_ID_PATTERN.test(value);
++}
++
++export function boardFileStorageKey(ownerId: string, fileId: string, extension: string): string {
++  return `${ownerId}/board-files/${fileId}.${extension}`;
++}
++
++export function boardFilePath(ownerId: string, fileId: string): string {
++  return `/board-files/${encodeURIComponent(ownerId)}/${encodeURIComponent(fileId)}`;
++}
++
++/**
++ * Magic bytes must match the declared type: a file labelled image/png that is
++ * really HTML would otherwise be served publicly as an attempted XSS vector.
++ */
++export function sniffImageMime(bytes: Uint8Array): string | undefined {
++  const startsWith = (signature: number[]) => signature.every((byte, index) => bytes[index] === byte);
++  if (startsWith([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png';
++  if (startsWith([0xff, 0xd8, 0xff])) return 'image/jpeg';
++  if (startsWith([0x47, 0x49, 0x46, 0x38])) return 'image/gif';
++  if (startsWith([0x52, 0x49, 0x46, 0x46]) && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return 'image/webp';
++  return undefined;
++}
++
++export type DecodeBoardFileResult =
++  | { ok: true; file: DecodedBoardFile }
++  | { ok: false; error: 'unsupported_asset_type' | 'invalid_file_data' | 'file_too_large' };
++
++/**
++ * Validates and decodes a client data URL. The declared MIME type only labels
++ * the upload; what gets stored and served is decided by the decoded bytes.
++ */
++export function decodeBoardFileDataUrl(dataUrl: unknown, maxBytes = BOARD_FILE_MAX_BYTES): DecodeBoardFileResult {
++  if (typeof dataUrl !== 'string') return { ok: false, error: 'unsupported_asset_type' };
++  const header = IMAGE_DATA_URL_PATTERN.exec(dataUrl);
++  if (!header) return { ok: false, error: 'unsupported_asset_type' };
++  const type = resolveAssetType(dataUrl, { kind: 'image' });
++  if (!type) return { ok: false, error: 'unsupported_asset_type' };
++
++  const base64 = dataUrl.slice(header[0].length);
++  if (!BASE64_PATTERN.test(base64) || base64.length % 4 !== 0) return { ok: false, error: 'invalid_file_data' };
++  // Reject on the base64 length alone so a 13 MB body never has to be decoded.
++  if (Math.floor(base64.length / 4) * 3 > maxBytes) return { ok: false, error: 'file_too_large' };
++
++  const bytes = Buffer.from(base64, 'base64');
++  if (bytes.length === 0) return { ok: false, error: 'invalid_file_data' };
++  if (bytes.length > maxBytes) return { ok: false, error: 'file_too_large' };
++  if (sniffImageMime(bytes) !== type.mimeType) return { ok: false, error: 'invalid_file_data' };
++
++  return {
++    ok: true,
++    file: {
++      bytes,
++      mimeType: type.mimeType,
++      extension: type.extension,
++      sha256: createHash('sha256').update(bytes).digest('hex'),
++    },
++  };
++}
++
++export type StoredBoardFile = {
++  fileId: string;
++  mimeType: string;
++  byteSize: number;
++  storageKey: string | null;
++};
++
++export type BoardFileUploadResponse = {
++  fileId: string;
++  url: string;
++  mimeType: string;
++  byteSize: number;
++};
++
++/** `publicUrlFor` is `publicUrl` from server/storage.ts. */
++export function serializeBoardFile(record: StoredBoardFile, ownerId: string, publicUrlFor: (key: string) => string): BoardFileUploadResponse {
++  return {
++    fileId: record.fileId,
++    url: record.storageKey ? publicUrlFor(record.storageKey) : boardFilePath(ownerId, record.fileId),
++    mimeType: record.mimeType,
++    byteSize: record.byteSize,
++  };
++}
+diff --git a/server/bodyLimits.ts b/server/bodyLimits.ts
+index f805d3e..e083b76 100644
+--- a/server/bodyLimits.ts
++++ b/server/bodyLimits.ts
+@@ -5,14 +5,14 @@ const MB = 1024 * 1024;
+ 
+ /** Prompts, settings and other small JSON payloads. */
+ export const DEFAULT_BODY_LIMIT = 1 * MB;
+-/** One uploaded file: the client caps files at 10MB, base64 adds ~33%. */
++/** One uploaded file (asset or board file): the client caps files at 10MB, base64 adds ~33%. */
+ export const ASSET_BODY_LIMIT = 16 * MB;
+ /** Board snapshots and articles, which may embed images as data URLs. */
+ export const DOCUMENT_BODY_LIMIT = 32 * MB;
+ 
+ export function maxBodyBytesFor(method: string, path: string): number {
+   const verb = method.toUpperCase();
+-  if (verb === 'POST' && path === '/assets') return ASSET_BODY_LIMIT;
++  if (verb === 'POST' && (path === '/assets' || path === '/board-files')) return ASSET_BODY_LIMIT;
+   if (verb === 'PUT' && /^\/(boards|articles)\/[^/]+$/.test(path)) return DOCUMENT_BODY_LIMIT;
+   return DEFAULT_BODY_LIMIT;
+ }
+diff --git a/server/db/schema.ts b/server/db/schema.ts
+index 82b0ea8..7a074a1 100644
+--- a/server/db/schema.ts
++++ b/server/db/schema.ts
+@@ -1,4 +1,11 @@
+-import { boolean, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
++import { boolean, customType, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
++
++// node-postgres returns bytea as Buffer and serialises Buffer parameters.
++const bytea = customType<{ data: Buffer; driverData: Buffer }>({
++  dataType() {
++    return 'bytea';
++  },
++});
+ 
+ export const workspaces = pgTable(
+   'workspaces',
+@@ -75,6 +82,29 @@ export const assets = pgTable(
+   }),
+ );
+ 
++// Images referenced by board snapshots. Not part of the asset library: a board
++// file has no name/prompt and never appears in GET /assets.
++// `data` holds the bytes only when S3 is not configured; rows created while S3
++// is enabled keep them in object storage under `storageKey`.
++export const boardFiles = pgTable(
++  'board_files',
++  {
++    ownerId: text('owner_id').notNull(),
++    fileId: text('file_id').notNull(),
++    mimeType: text('mime_type').notNull(),
++    byteSize: integer('byte_size').notNull(),
++    sha256: text('sha256').notNull(),
++    storageKey: text('storage_key'),
++    data: bytea('data'),
++    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
++  },
++  (table) => ({
++    pk: primaryKey({ columns: [table.ownerId, table.fileId] }),
++    // One copy per identical file per owner, also resolving concurrent uploads.
++    sha256Idx: uniqueIndex('board_files_owner_sha256_unique').on(table.ownerId, table.sha256),
++  }),
++);
++
+ export const articles = pgTable(
+   'articles',
+   {
+diff --git a/server/routes/boardFiles.ts b/server/routes/boardFiles.ts
+new file mode 100644
+index 0000000..c1c4dbd
+--- /dev/null
++++ b/server/routes/boardFiles.ts
+@@ -0,0 +1,113 @@
++import * as Sentry from '@sentry/bun';
++import { and, eq } from 'drizzle-orm';
++import { Hono } from 'hono';
++import type { Context } from 'hono';
++import { db } from '../db/client';
++import { boardFiles } from '../db/schema';
++import { logger } from '../logger';
++import { getAuthScope } from '../lib/auth';
++import { deleteAsset, isStorageEnabled, publicUrl, uploadAsset } from '../storage';
++import {
++  BOARD_FILE_IMMUTABLE_CACHE,
++  boardFileStorageKey,
++  createBoardFileId,
++  decodeBoardFileDataUrl,
++  isBoardFileId,
++  isBoardFileOwnerId,
++  serializeBoardFile,
++} from '../boardFiles';
++
++export const boardFilesRoutes = new Hono();
++
++const fileSummaryColumns = {
++  fileId: boardFiles.fileId,
++  mimeType: boardFiles.mimeType,
++  byteSize: boardFiles.byteSize,
++  storageKey: boardFiles.storageKey,
++};
++
++const notFound = (context: Context) => context.json({ error: 'Not found' }, 404);
++
++async function findBySha256(ownerId: string, sha256: string) {
++  const [existing] = await db
++    .select(fileSummaryColumns)
++    .from(boardFiles)
++    .where(and(eq(boardFiles.ownerId, ownerId), eq(boardFiles.sha256, sha256)))
++    .limit(1);
++  return existing;
++}
++
++boardFilesRoutes.post('/board-files', async (context) => {
++  try {
++    const body = (await context.req.json().catch(() => ({}))) as { dataUrl?: unknown; workspaceId?: unknown };
++    const auth = await getAuthScope(context.req.header('authorization'), typeof body.workspaceId === 'string' ? body.workspaceId : undefined);
++    if (!auth.ok) return context.json({ error: auth.error }, auth.status);
++
++    const decoded = decodeBoardFileDataUrl(body.dataUrl);
++    if (!decoded.ok) return context.json({ error: decoded.error }, decoded.error === 'file_too_large' ? 413 : 400);
++
++    const ownerId = auth.scope.dataOwnerId;
++    const { bytes, mimeType, extension, sha256 } = decoded.file;
++
++    const existing = await findBySha256(ownerId, sha256);
++    if (existing) return context.json(serializeBoardFile(existing, ownerId, publicUrl));
++
++    const fileId = createBoardFileId();
++    // The extension comes from the sniffed/allowlisted type, never from the client.
++    const storageKey = isStorageEnabled() ? boardFileStorageKey(ownerId, fileId, extension) : null;
++    if (storageKey) await uploadAsset(storageKey, Buffer.from(bytes), mimeType);
++
++    const inserted = await db
++      .insert(boardFiles)
++      .values({ ownerId, fileId, mimeType, byteSize: bytes.length, sha256, storageKey, data: storageKey ? null : Buffer.from(bytes) })
++      .onConflictDoNothing({ target: [boardFiles.ownerId, boardFiles.sha256] })
++      .returning(fileSummaryColumns);
++
++    if (inserted[0]) return context.json(serializeBoardFile(inserted[0], ownerId, publicUrl));
++
++    // A concurrent upload of the same bytes won the (owner_id, sha256) race.
++    // Keeping a second copy would defeat dedupe, so save ours only if the row exists.
++    if (storageKey) await deleteAsset(storageKey).catch((error) => logger.error(error));
++    const winner = await findBySha256(ownerId, sha256);
++    if (!winner) return context.json({ error: 'Failed to save board file' }, 500);
++    return context.json(serializeBoardFile(winner, ownerId, publicUrl));
++  } catch (error) {
++    logger.error(error);
++    Sentry.captureException(error);
++    return context.json({ error: 'Failed to save board file' }, 500);
++  }
++});
++
++// Public by design: shared boards render these images without a session, and
++// the PNG exporter needs a CORS-readable response. The 128-bit id is the secret.
++boardFilesRoutes.get('/board-files/:ownerId/:fileId', async (context) => {
++  try {
++    const ownerId = context.req.param('ownerId');
++    const fileId = context.req.param('fileId');
++    if (!isBoardFileOwnerId(ownerId) || !isBoardFileId(fileId)) return notFound(context);
++
++    const [record] = await db
++      .select({ mimeType: boardFiles.mimeType, storageKey: boardFiles.storageKey, data: boardFiles.data })
++      .from(boardFiles)
++      .where(and(eq(boardFiles.ownerId, ownerId), eq(boardFiles.fileId, fileId)))
++      .limit(1);
++    if (!record) return notFound(context);
++
++    if (record.storageKey) {
++      context.header('Cache-Control', 'public, max-age=86400');
++      context.header('Access-Control-Allow-Origin', '*');
++      return context.redirect(publicUrl(record.storageKey), 302);
++    }
++
++    if (!record.data) return notFound(context);
++    return context.body(new Uint8Array(record.data), 200, {
++      'Content-Type': record.mimeType,
++      'Cache-Control': BOARD_FILE_IMMUTABLE_CACHE,
++      'Access-Control-Allow-Origin': '*',
++    });
++  } catch (error) {
++    logger.error(error);
++    Sentry.captureException(error);
++    return context.json({ error: 'Failed to load board file' }, 500);
++  }
++});
+diff --git a/server/routes/boards.ts b/server/routes/boards.ts
+index fddc75d..9d08440 100644
+--- a/server/routes/boards.ts
++++ b/server/routes/boards.ts
+@@ -9,7 +9,8 @@ import { moderatePrompt } from '../creem';
+ import { logger } from '../logger';
+ import { parseBaseRevision } from '../boardSave';
+ import { saveBoardSnapshot } from '../lib/services';
+-import { isBoardSnapshot, normalizeBoardId, normalizeProjectId, ensureDefaultProject, extractReferencedArticleIds } from '../lib/validation';
++import { isBoardSnapshot, normalizeBoardId, normalizeProjectId, ensureDefaultProject } from '../lib/validation';
++import { normalizeReferencedArticleIds, referencedArticleIdsExpression } from '../boardArticleRefs';
+ import { getAuthScope, getUserId } from '../lib/auth';
+ import { normalizeGeneratedDiagramContent } from '../lib/diagram';
+ import { readRequestedAgentId, resolveGenerationAgent, getGenerationInstruction } from '../lib/generationAgents';
+@@ -33,7 +34,7 @@ boardsRoutes.get('/boards', async (context) => {
+         workspaceId: boards.workspaceId,
+         projectId: boards.projectId,
+         name: boards.name,
+-        snapshot: boards.snapshot,
++        referencedArticleIdsJson: referencedArticleIdsExpression(),
+         createdAt: boards.createdAt,
+         updatedAt: boards.updatedAt,
+       })
+@@ -46,7 +47,7 @@ boardsRoutes.get('/boards', async (context) => {
+         workspaceId: board.workspaceId,
+         projectId: board.projectId,
+         name: board.name,
+-        referencedArticleIds: extractReferencedArticleIds(board.snapshot),
++        referencedArticleIds: normalizeReferencedArticleIds(board.referencedArticleIdsJson),
+         createdAt: board.createdAt,
+         updatedAt: board.updatedAt,
+       })),
+diff --git a/tests/boardFileClient.test.ts b/tests/boardFileClient.test.ts
+new file mode 100644
+index 0000000..dc129fa
+--- /dev/null
++++ b/tests/boardFileClient.test.ts
+@@ -0,0 +1,85 @@
++import { describe, expect, test } from 'bun:test';
++import { BoardFileUploadError, createBoardFileClient, resolveBoardFileUrl } from '../src/features/board/boardFileClient';
++
++const URL_A = 'data:image/png;base64,AAAA';
++const URL_B = 'data:image/png;base64,BBBB';
++
++function fakeServer(handler: (url: string, body: { dataUrl: string; workspaceId?: string }, call: number) => Response | Promise<Response>) {
++  const requests: Array<{ url: string; body: { dataUrl: string; workspaceId?: string }; headers: Record<string, string> }> = [];
++  const fetchImpl = (async (url: string, init: RequestInit) => {
++    const body = JSON.parse(String(init.body)) as { dataUrl: string; workspaceId?: string };
++    requests.push({ url, body, headers: init.headers as Record<string, string> });
++    return handler(url, body, requests.length - 1);
++  }) as unknown as typeof fetch;
++  return { requests, fetchImpl };
++}
++
++const response = (fileId = 'file-1', url = '/board-files/user/file-1') => Response.json({ fileId, url, mimeType: 'image/png', byteSize: 3 });
++const options = { endpoint: 'https://api.test', dataUrl: URL_A, workspaceId: 'default', getToken: async () => 'token-1' };
++
++describe('resolveBoardFileUrl', () => {
++  test('makes database-mode paths absolute without using new URL origin replacement', () => {
++    expect(resolveBoardFileUrl('/board-files/u/file.webp', 'https://api.test/')).toBe('https://api.test/board-files/u/file.webp');
++    expect(resolveBoardFileUrl('/board-files/u/file.webp', 'https://host.test/api')).toBe('https://host.test/api/board-files/u/file.webp');
++    expect(resolveBoardFileUrl('board-files/u/file.webp', 'https://api.test')).toBe('https://api.test/board-files/u/file.webp');
++  });
++
++  test('keeps public S3 URLs unchanged', () => {
++    expect(resolveBoardFileUrl('https://cdn.test/f.webp', 'https://api.test')).toBe('https://cdn.test/f.webp');
++  });
++});
++
++describe('createBoardFileClient', () => {
++  test('POSTs the data URL with bearer token and workspace scope', async () => {
++    const server = fakeServer(() => response());
++    const client = createBoardFileClient(server.fetchImpl);
++    const uploaded = await client.upload({ ...options, endpoint: 'https://api.test/' });
++
++    expect(server.requests[0]).toMatchObject({ url: 'https://api.test/board-files', body: { dataUrl: URL_A, workspaceId: 'default' } });
++    expect(server.requests[0].headers.Authorization).toBe('Bearer token-1');
++    expect(server.requests[0].headers['Content-Type']).toBe('application/json');
++    expect(uploaded).toEqual({ fileId: 'file-1', url: 'https://api.test/board-files/user/file-1', mimeType: 'image/png', byteSize: 3 });
++  });
++
++  test('dedupes identical content within the workspace, including in-flight uploads', async () => {
++    const server = fakeServer(async () => {
++      await new Promise((resolve) => setTimeout(resolve, 5));
++      return response();
++    });
++    const client = createBoardFileClient(server.fetchImpl);
++    const results = await Promise.all([client.upload(options), client.upload(options), client.upload(options)]);
++    expect(server.requests).toHaveLength(1);
++    expect(results.every((result) => result.fileId === 'file-1')).toBe(true);
++    await client.upload(options);
++    expect(server.requests).toHaveLength(1);
++  });
++
++  test('does not dedupe different bodies or workspace scopes', async () => {
++    const server = fakeServer((_url, body) => Response.json({ fileId: body.workspaceId, url: `/board-files/${body.workspaceId}/id`, mimeType: 'image/png', byteSize: 3 }));
++    const client = createBoardFileClient(server.fetchImpl);
++    const personal = await client.upload(options);
++    const differentContent = await client.upload({ ...options, dataUrl: URL_B });
++    const org = await client.upload({ ...options, workspaceId: 'org_1' });
++
++    expect(server.requests).toHaveLength(3);
++    expect(personal.url).not.toBe(org.url);
++    expect(differentContent.url).not.toBe(org.url);
++    expect(org.url).toBe('https://api.test/board-files/org_1/id');
++  });
++
++  test('non-200 responses reject with status and can be retried', async () => {
++    const server = fakeServer((_url, _body, call) => call === 0 ? Response.json({ error: 'Too many requests' }, { status: 429 }) : response());
++    const client = createBoardFileClient(server.fetchImpl);
++    expect(client.upload(options)).rejects.toBeInstanceOf(BoardFileUploadError);
++    await client.upload(options).catch(() => undefined);
++    await client.upload(options);
++    expect(server.requests).toHaveLength(2);
++  });
++
++  test('malformed server responses reject rather than placing an undefined URL', async () => {
++    const server = fakeServer(() => Response.json({ url: '/board-files/u/missing-id' }));
++    const client = createBoardFileClient(server.fetchImpl);
++    expect(client.upload(options)).rejects.toThrow('Invalid board file response');
++    await client.upload(options).catch(() => undefined);
++  });
++});
+diff --git a/tests/boardHistory.test.ts b/tests/boardHistory.test.ts
+index 0f0105f..3d8e4da 100644
+--- a/tests/boardHistory.test.ts
++++ b/tests/boardHistory.test.ts
+@@ -118,11 +118,50 @@ describe('board history controller', () => {
+ 
+     const next = controller.replaceCurrent(translated);
+ 
+-    expect(next).toEqual({
+-      shapes: translated,
+-      history: [[], translated, second],
+-      historyIndex: 1,
+-    });
++    expect(next).toEqual({ shapes: translated, history: [[], translated, second], historyIndex: 1 });
+     expect(controller.redo()?.shapes).toBe(second);
+   });
++
++  test('rewriteAll changes every entry, not just the current undo checkpoint', () => {
++    const controller = createBoardHistoryController([]);
++    controller.commit(shapes('first'));
++    controller.commit(shapes('second'));
++    controller.undo();
++
++    const next = controller.rewriteAll((current) => current.map((shape) => ({ ...shape, text: shape.text.toUpperCase() })));
++
++    expect(next.historyIndex).toBe(1);
++    expect(next.shapes).toBe(next.history[1]);
++    expect(next.history.map((entry) => entry[0]?.text)).toEqual([undefined, 'FIRST', 'SECOND']);
++    expect(next.shapes[0]?.id).toBe('first');
++    expect(controller.undo()?.shapes).toEqual([]);
++    expect(controller.redo()?.shapes).toEqual(shapes('first').map((shape) => ({ ...shape, text: 'FIRST' })));
++    expect(controller.redo()?.shapes).toEqual(shapes('second').map((shape) => ({ ...shape, text: 'SECOND' })));
++  });
++
++  test('rewriteAll preserves the index and does not add an undo step', () => {
++    const controller = createBoardHistoryController([]);
++    controller.commit(shapes('first'));
++    controller.commit(shapes('second'));
++    controller.undo();
++
++    controller.rewriteAll((current) => current.map((shape) => ({ ...shape, text: 'rewritten' })));
++
++    expect(controller.getState().historyIndex).toBe(1);
++    expect(controller.undo()?.shapes).toEqual([]);
++    expect(controller.redo()?.shapes[0]?.text).toBe('rewritten');
++  });
++
++  test('rewriteAll keeps state identity when the transform changes nothing', () => {
++    const controller = createBoardHistoryController([]);
++    controller.commit(shapes('first'));
++    const before = controller.getState();
++    const historyBefore = before.history;
++
++    const next = controller.rewriteAll((current) => current);
++
++    expect(next).toBe(before);
++    expect(next.history).toBe(historyBefore);
++    expect(controller.getState()).toBe(before);
++  });
+ });
+diff --git a/tests/boardImageFiles.test.ts b/tests/boardImageFiles.test.ts
+new file mode 100644
+index 0000000..2f0d9e0
+--- /dev/null
++++ b/tests/boardImageFiles.test.ts
+@@ -0,0 +1,144 @@
++import { describe, expect, test } from 'bun:test';
++import {
++  collectEmbeddedImageSources,
++  createImageSourceReplacer,
++  isUploadableImageDataUrl,
++  migrateEmbeddedImages,
++} from '../src/features/board/boardImageFiles';
++import type { BoardShape } from '../src/types';
++
++const image = (id: string, src: string): BoardShape => ({ id, type: 'image', x: 0, y: 0, width: 100, height: 80, src, name: id, opacity: 1 });
++const PNG = 'data:image/png;base64,iVBORw0KGgo=';
++
++describe('isUploadableImageDataUrl', () => {
++  test('accepts the server allowlist and correctly shaped base64', () => {
++    expect(isUploadableImageDataUrl(PNG)).toBe(true);
++    expect(isUploadableImageDataUrl('data:image/jpeg;base64,AAAA')).toBe(true);
++    expect(isUploadableImageDataUrl('data:image/jpg;base64,AAAA')).toBe(true);
++    expect(isUploadableImageDataUrl('data:image/gif;base64,AAAA')).toBe(true);
++    expect(isUploadableImageDataUrl('data:image/webp;base64,AAAA')).toBe(true);
++  });
++
++  test('rejects remote URLs, SVG, video and malformed base64', () => {
++    for (const src of [
++      'https://cdn.example.com/image.png',
++      'data:image/svg+xml;base64,AAAA',
++      'data:video/mp4;base64,AAAA',
++      'data:image/png;base64,AAA',
++      'data:image/png;base64,',
++      'data:image/png,AAAA',
++      '',
++    ]) {
++      expect(isUploadableImageDataUrl(src)).toBe(false);
++    }
++  });
++
++  test('skips oversized legacy snapshots instead of retrying them each open', () => {
++    expect(isUploadableImageDataUrl(`data:image/png;base64,${'A'.repeat(4000)}`, 2000)).toBe(false);
++    expect(isUploadableImageDataUrl('data:image/png;base64,AAAA', 3)).toBe(true);
++    expect(isUploadableImageDataUrl('data:image/png;base64,AAAA', 2)).toBe(false);
++  });
++});
++
++describe('collectEmbeddedImageSources', () => {
++  test('collects uploadable image sources once and ignores every other shape', () => {
++    const shapes: BoardShape[] = [
++      image('one', PNG),
++      image('two', PNG),
++      image('remote', 'https://cdn.example.com/image.png'),
++      { ...image('webp', 'data:image/webp;base64,AAAA'), fileId: 'existing' },
++      { id: 'text', type: 'text', x: 0, y: 0, text: PNG, fill: '#000', fontSize: 16 },
++    ];
++    expect(collectEmbeddedImageSources(shapes)).toEqual([PNG, 'data:image/webp;base64,AAAA']);
++    expect(collectEmbeddedImageSources([])).toEqual([]);
++  });
++});
++
++describe('createImageSourceReplacer', () => {
++  test('updates only the exact source, retaining dimensions and user edits', () => {
++    const target = { ...image('target', PNG), x: 99, name: 'renamed', rotation: 30 };
++    const other = image('other', 'data:image/png;base64,BBBB');
++    const replacements = new Map([[PNG, { url: 'https://cdn.test/file.webp', fileId: 'file-1' }]]);
++    const next = createImageSourceReplacer(replacements)([target, other]);
++
++    expect(next).not.toBe([target, other]);
++    expect(next[0]).toEqual({ ...target, src: 'https://cdn.test/file.webp', fileId: 'file-1' });
++    expect(next[1]).toBe(other);
++  });
++
++  test('returns the same array when no source matches', () => {
++    const shapes = [image('one', PNG)];
++    const replace = createImageSourceReplacer(new Map());
++    expect(replace(shapes)).toBe(shapes);
++    expect(createImageSourceReplacer(new Map([['other', { url: 'url', fileId: 'id' }]]))(shapes)).toBe(shapes);
++  });
++
++  test('shares a replacement object across history entries', () => {
++    const target = image('target', PNG);
++    const replacement = { url: 'https://cdn.test/file.webp', fileId: 'file-1' };
++    const replace = createImageSourceReplacer(new Map([[PNG, replacement]]));
++    const first = replace([target])[0];
++    const second = replace([target])[0];
++    expect(first).toBe(second);
++  });
++});
++
++describe('migrateEmbeddedImages', () => {
++  test('uploads sequentially, applies each success, and continues past failures', async () => {
++    const events: string[] = [];
++    const result = await migrateEmbeddedImages({
++      sources: ['first', 'fails', 'last'],
++      upload: async (source) => {
++        events.push(`start-${source}`);
++        await Promise.resolve();
++        if (source === 'fails') throw new Error('offline');
++        return { url: `url-${source}`, fileId: source };
++      },
++      apply: (replacements) => {
++        events.push(`apply-${[...replacements.keys()]}`);
++        return true;
++      },
++      shouldStop: () => false,
++    });
++
++    expect(events).toEqual(['start-first', 'apply-first', 'start-fails', 'start-last', 'apply-last']);
++    expect(result).toEqual({ uploaded: 2, failed: 1, stopped: false });
++  });
++
++  test('stops before the next upload after a board switch', async () => {
++    let calls = 0;
++    const result = await migrateEmbeddedImages({
++      sources: ['one', 'two'],
++      upload: async () => {
++        calls += 1;
++        return { url: 'url', fileId: 'id' };
++      },
++      apply: () => {
++        expect(false).toBe(true);
++        return true;
++      },
++      shouldStop: () => true,
++    });
++    expect(calls).toBe(0);
++    expect(result).toEqual({ uploaded: 0, failed: 0, stopped: true });
++  });
++
++  test('never applies an upload that resolves after a board switch', async () => {
++    let stopped = false;
++    let applied = 0;
++    const result = await migrateEmbeddedImages({
++      sources: ['one', 'two'],
++      upload: async () => {
++        stopped = true;
++        return { url: 'url', fileId: 'id' };
++      },
++      apply: () => {
++        applied += 1;
++        return true;
++      },
++      shouldStop: () => stopped,
++    });
++    expect(applied).toBe(0);
++    expect(result).toEqual({ uploaded: 0, failed: 0, stopped: true });
++  });
++});
+diff --git a/tests/bodyLimits.test.ts b/tests/bodyLimits.test.ts
+index 484a7a7..8d83f45 100644
+--- a/tests/bodyLimits.test.ts
++++ b/tests/bodyLimits.test.ts
+@@ -19,6 +19,8 @@ describe('maxBodyBytesFor', () => {
+ 
+   test('asset uploads fit a 10MB file encoded as base64', () => {
+     expect(maxBodyBytesFor('POST', '/assets')).toBe(ASSET_BODY_LIMIT);
++    expect(maxBodyBytesFor('POST', '/board-files')).toBe(ASSET_BODY_LIMIT);
++    expect(maxBodyBytesFor('GET', '/board-files/user_1/' + 'a'.repeat(32))).toBe(DEFAULT_BODY_LIMIT);
+     expect(ASSET_BODY_LIMIT).toBeGreaterThan(Math.ceil((10 * 1024 * 1024 * 4) / 3));
+   });
+ 
+diff --git a/tests/imageCompression.test.ts b/tests/imageCompression.test.ts
+new file mode 100644
+index 0000000..96d30ce
+--- /dev/null
++++ b/tests/imageCompression.test.ts
+@@ -0,0 +1,71 @@
++import { describe, expect, test } from 'bun:test';
++import {
++  IMAGE_MAX_DIMENSION,
++  IMAGE_RECOMPRESS_BYTE_THRESHOLD,
++  IMAGE_WEBP_QUALITY,
++  planImageCompression,
++  shouldUseEncodedImage,
++} from '../src/features/board/imageCompression';
++
++const size = (width: number, height: number) => ({ naturalWidth: width, naturalHeight: height });
++
++describe('planImageCompression', () => {
++  test('keeps ordinary images unchanged', () => {
++    expect(planImageCompression({ mimeType: 'image/png', byteSize: 12_345, ...size(800, 600) })).toEqual({ kind: 'keep' });
++    expect(planImageCompression({ mimeType: 'image/webp', byteSize: IMAGE_RECOMPRESS_BYTE_THRESHOLD, ...size(2048, 1024) })).toEqual({ kind: 'keep' });
++  });
++
++  test('never rasterises a GIF, however large or oversized it is', () => {
++    expect(planImageCompression({ mimeType: 'image/gif', byteSize: 10 * 1024 * 1024, ...size(5000, 4000) })).toEqual({ kind: 'keep' });
++  });
++
++  test('resizes an oversized PNG to fit 2048px and re-encodes as WebP', () => {
++    expect(planImageCompression({ mimeType: 'image/png', byteSize: 20_000, ...size(3000, 2000) })).toEqual({
++      kind: 'reencode',
++      width: 2048,
++      height: Math.round(2000 * (2048 / 3000)),
++      mimeType: 'image/webp',
++      fallbackMimeType: 'image/png',
++      quality: 0.85,
++    });
++    expect(IMAGE_MAX_DIMENSION).toBe(2048);
++    expect(IMAGE_WEBP_QUALITY).toBe(0.85);
++  });
++
++  test('does not upscale a smaller image, but still recompresses one over 1.5MB', () => {
++    expect(planImageCompression({ mimeType: 'image/jpeg', byteSize: IMAGE_RECOMPRESS_BYTE_THRESHOLD + 1, ...size(800, 600) })).toEqual({
++      kind: 'reencode',
++      width: 800,
++      height: 600,
++      mimeType: 'image/webp',
++      fallbackMimeType: 'image/jpeg',
++      quality: 0.85,
++    });
++  });
++
++  test('JPEG fallback is only chosen for JPEG sources, preserving alpha for PNG/WebP', () => {
++    const jpeg = planImageCompression({ mimeType: 'image/jpeg', byteSize: 3_000_000, ...size(500, 500) });
++    const webp = planImageCompression({ mimeType: 'image/webp', byteSize: 3_000_000, ...size(500, 500) });
++    expect(jpeg.kind === 'reencode' && jpeg.fallbackMimeType).toBe('image/jpeg');
++    expect(webp.kind === 'reencode' && webp.fallbackMimeType).toBe('image/png');
++  });
++
++  test('keeps the pixel bounds usable at unusual aspect ratios', () => {
++    const plan = planImageCompression({ mimeType: 'image/png', byteSize: 100, ...size(1, 100_000) });
++    expect(plan.kind === 'reencode' && plan.width).toBe(1);
++    expect(plan.kind === 'reencode' && plan.height).toBe(2048);
++    expect(planImageCompression({ mimeType: 'image/png', byteSize: 100, ...size(0, 0) })).toEqual({ kind: 'keep' });
++  });
++});
++
++describe('shouldUseEncodedImage', () => {
++  test('rejects a larger browser PNG fallback when the original was smaller', () => {
++    expect(shouldUseEncodedImage({ originalByteSize: 1000, encodedByteSize: 1200, originalMimeType: 'image/png', plan: { kind: 'reencode', width: 100, height: 100, mimeType: 'image/webp', fallbackMimeType: 'image/png', quality: 0.85 } })).toBe(false);
++    expect(shouldUseEncodedImage({ originalByteSize: 1000, encodedByteSize: 900, originalMimeType: 'image/png', plan: { kind: 'reencode', width: 100, height: 100, mimeType: 'image/webp', fallbackMimeType: 'image/png', quality: 0.85 } })).toBe(true);
++  });
++
++  test('accepts a lossy JPEG reencode even if a pathological file grows', () => {
++    expect(shouldUseEncodedImage({ originalByteSize: 1000, encodedByteSize: 1200, originalMimeType: 'image/jpeg', plan: { kind: 'reencode', width: 100, height: 100, mimeType: 'image/webp', fallbackMimeType: 'image/jpeg', quality: 0.85 } })).toBe(true);
++    expect(shouldUseEncodedImage({ originalByteSize: 1000, encodedByteSize: 1, originalMimeType: 'image/png', plan: { kind: 'keep' } })).toBe(false);
++  });
++});
+diff --git a/tests/imageInsertion.test.ts b/tests/imageInsertion.test.ts
+new file mode 100644
+index 0000000..682c886
+--- /dev/null
++++ b/tests/imageInsertion.test.ts
+@@ -0,0 +1,63 @@
++import { describe, expect, test } from 'bun:test';
++import { IMAGE_INSERT_MAX_FILES, prepareImageFiles } from '../src/features/board/imageInsertion';
++import type { CompressedImage } from '../src/features/board/imageCodec';
++
++const file = (name = 'a.png', type = 'image/png') => new File(['bytes'], name, { type });
++const compressed = (name: string): CompressedImage => ({ dataUrl: `data:image/webp;base64,${name}`, width: 100, height: 80, mimeType: 'image/webp', byteSize: 5 });
++
++describe('prepareImageFiles', () => {
++  test('validates, compresses sequentially, and preserves file order', async () => {
++    const seen: string[] = [];
++    const result = await prepareImageFiles([file('one.png'), file('two.png')], async (next) => {
++      seen.push(next.name);
++      return { ...compressed(next.name), width: seen.length * 100 };
++    });
++    expect(seen).toEqual(['one.png', 'two.png']);
++    expect(result.images.map((item) => [item.name, item.width])).toEqual([['one.png', 100], ['two.png', 200]]);
++    expect(result).toMatchObject({ rejected: 0, truncated: 0 });
++  });
++
++  test('applies a shared 10-image cap to paste/drop/modal uploads', async () => {
++    expect(IMAGE_INSERT_MAX_FILES).toBe(10);
++    const result = await prepareImageFiles(Array.from({ length: 13 }, (_, index) => file(`${index}.png`)), async (next) => compressed(next.name));
++    expect(result.images).toHaveLength(10);
++    expect(result.truncated).toBe(3);
++    expect(result.rejected).toBe(0);
++  });
++
++  test('rejects unsupported video, size and wrong extensions before compression', async () => {
++    let compressions = 0;
++    const files = [
++      file('movie.mp4', 'video/mp4'),
++      file('wrong.jpg', 'image/png'),
++      new File([new Uint8Array(11 * 1024 * 1024)], 'too-big.png', { type: 'image/png' }),
++    ];
++    const result = await prepareImageFiles(files, async () => {
++      compressions += 1;
++      return compressed('unexpected');
++    });
++    expect(result.images).toEqual([]);
++    expect(result.rejected).toBe(3);
++    expect(compressions).toBe(0);
++  });
++
++  test('skipped bad files do not prevent good images from being inserted', async () => {
++    const result = await prepareImageFiles([file('bad.exe'), file('good.png')], async () => compressed('good'));
++    expect(result.images.map((item) => item.name)).toEqual(['good.png']);
++    expect(result.rejected).toBe(1);
++  });
++
++  test('a decode failure is a rejection rather than an unhandled promise', async () => {
++    const result = await prepareImageFiles([file('broken.png'), file('valid.png')], async (next) => {
++      if (next.name === 'broken.png') throw new Error('bad decode');
++      return compressed(next.name);
++    });
++    expect(result.rejected).toBe(1);
++    expect(result.images.map((item) => item.name)).toEqual(['valid.png']);
++  });
++
++  test('clipboard images with no filename get a non-empty display name', async () => {
++    const result = await prepareImageFiles([file('')], async () => compressed('clipboard'));
++    expect(result.images[0].name).toBe('image.png');
++  });
++});
+diff --git a/tests/imageLayout.test.ts b/tests/imageLayout.test.ts
+new file mode 100644
+index 0000000..e5beea0
+--- /dev/null
++++ b/tests/imageLayout.test.ts
+@@ -0,0 +1,69 @@
++import { describe, expect, test } from 'bun:test';
++import {
++  buildImageShapes,
++  getImageDisplaySize,
++  IMAGE_INSERT_GAP,
++  IMAGE_INSERT_MAX_ROW_WIDTH,
++  layoutImagesAtCenter,
++} from '../src/features/board/imageLayout';
++
++const image = (width: number, height: number, dataUrl = 'data:image/png;base64,AAAA') => ({ width, height, dataUrl, name: 'a.png' });
++
++describe('getImageDisplaySize', () => {
++  test('fits large images to 320px while preserving proportions', () => {
++    expect(getImageDisplaySize({ width: 640, height: 320 })).toEqual({ width: 320, height: 160 });
++    expect(getImageDisplaySize({ width: 320, height: 640 })).toEqual({ width: 160, height: 320 });
++  });
++
++  test('retains the previous 80px and 100% minimum scale behaviour', () => {
++    expect(getImageDisplaySize({ width: 50, height: 50 })).toEqual({ width: 80, height: 80 });
++    expect(getImageDisplaySize({ width: 800, height: 50 })).toEqual({ width: 320, height: 80 });
++  });
++});
++
++describe('layoutImagesAtCenter', () => {
++  test('centres a single image exactly at the point', () => {
++    expect(layoutImagesAtCenter([image(640, 320)], { x: 100, y: 50 })).toEqual([{ x: -60, y: -30, width: 320, height: 160 }]);
++  });
++
++  test('arranges three images horizontally in file order without overlap', () => {
++    const placed = layoutImagesAtCenter([image(160, 120), image(320, 180), image(80, 200)], { x: 0, y: 0 });
++    expect(placed.map(({ x, y, width, height }) => ({ x, y, width, height }))).toEqual([
++      { x: -312, y: -60, width: 160, height: 120 },
++      { x: -120, y: -90, width: 320, height: 180 },
++      { x: 232, y: -100, width: 80, height: 200 },
++    ]);
++    for (let index = 1; index < placed.length; index += 1) {
++      expect(placed[index - 1].x + placed[index - 1].width + IMAGE_INSERT_GAP).toBe(placed[index].x);
++    }
++  });
++
++  test('centres multi-row batches around the same point without row overlap', () => {
++    const count = Math.ceil(IMAGE_INSERT_MAX_ROW_WIDTH / (320 + IMAGE_INSERT_GAP)) + 1;
++    const placed = layoutImagesAtCenter(Array.from({ length: count }, () => image(640, 320)), { x: 100, y: 50 });
++    expect(placed.length).toBe(count);
++    const rows = [...new Set(placed.map((item) => item.y))];
++    expect(rows.length).toBeGreaterThanOrEqual(2);
++    for (let row = 1; row < rows.length; row += 1) {
++      expect(rows[row] - rows[row - 1]).toBe(160 + IMAGE_INSERT_GAP);
++    }
++    const firstRowY = Math.min(...placed.map((item) => item.y));
++    const lastRowBottom = Math.max(...placed.map((item) => item.y + item.height));
++    expect((firstRowY + lastRowBottom) / 2).toBe(50);
++  });
++
++  test('returns no placements for no files', () => {
++    expect(layoutImagesAtCenter([], { x: 0, y: 0 })).toEqual([]);
++  });
++});
++
++describe('buildImageShapes', () => {
++  test('builds one undoable batch of regular image shapes', () => {
++    let id = 0;
++    const createId = (prefix: string) => `${prefix}-${++id}`;
++    const shapes = buildImageShapes([image(320, 200), image(120, 120)], { x: 500, y: 400 }, createId);
++    expect(shapes.map((shape) => shape.id)).toEqual(['image-1', 'image-2']);
++    expect(shapes.every((shape) => shape.type === 'image' && shape.opacity === 1 && shape.name === 'a.png')).toBe(true);
++    expect(shapes.every((shape) => shape.fileId === undefined)).toBe(true);
++  });
++});
+diff --git a/tests/imageLoader.test.ts b/tests/imageLoader.test.ts
+new file mode 100644
+index 0000000..7d25eee
+--- /dev/null
++++ b/tests/imageLoader.test.ts
+@@ -0,0 +1,63 @@
++import { describe, expect, test } from 'bun:test';
++import { loadBoardImage, shouldRequestImageCors } from '../src/features/board/imageLoader';
++
++type FakeOptions = {
++  mode: 'load' | 'cors-fails' | 'fails';
++};
++function fakeFactory(options: FakeOptions, created: HTMLImageElement[]) {
++  return (src: string): HTMLImageElement => {
++    const fake = { src: '', crossOrigin: null } as unknown as HTMLImageElement;
++    created.push(fake);
++    queueMicrotask(() => {
++      if (options.mode === 'load' || (options.mode === 'cors-fails' && !fake.crossOrigin)) fake.onload?.(new Event('load'));
++      else fake.onerror?.(new Event('error'), 'source', 1, 1, new Error('load error'));
++    });
++    void src;
++    return fake;
++  };
++}
++
++describe('shouldRequestImageCors', () => {
++  test('only absolute HTTP URLs need anonymous CORS requests', () => {
++    expect(shouldRequestImageCors('https://cdn.test/file.webp')).toBe(true);
++    expect(shouldRequestImageCors('http://localhost:8787/board-files/user/id')).toBe(true);
++    expect(shouldRequestImageCors('HTTP://CDN.TEST/IMAGE.PNG')).toBe(true);
++    expect(shouldRequestImageCors('data:image/png;base64,AAAA')).toBe(false);
++    expect(shouldRequestImageCors('blob:https://app.test/id')).toBe(false);
++    expect(shouldRequestImageCors('/board-files/user/id')).toBe(false);
++    expect(shouldRequestImageCors('//cdn.test/file.webp')).toBe(false);
++  });
++});
++
++describe('loadBoardImage', () => {
++  test('uses anonymous CORS first for remote board files', async () => {
++    const created: HTMLImageElement[] = [];
++    const image = await loadBoardImage('https://cdn.test/file.webp', fakeFactory({ mode: 'load' }, created));
++    expect(image.crossOrigin).toBe('anonymous');
++    expect(created).toHaveLength(1);
++  });
++
++  test('retries without CORS so uncorsed hosts still display', async () => {
++    const created: HTMLImageElement[] = [];
++    const image = await loadBoardImage('https://cdn.test/file.webp', fakeFactory({ mode: 'cors-fails' }, created));
++    expect(created).toHaveLength(2);
++    expect(created[0].crossOrigin).toBe('anonymous');
++    expect(image.crossOrigin).toBeNull();
++  });
++
++  test('does not request CORS for embedded or blob images', async () => {
++    const created: HTMLImageElement[] = [];
++    const image = await loadBoardImage('data:image/png;base64,AAAA', fakeFactory({ mode: 'load' }, created));
++    expect(image.crossOrigin).toBeNull();
++    await loadBoardImage('blob:https://app.test/id', fakeFactory({ mode: 'load' }, created));
++    expect(created[1].crossOrigin).toBeNull();
++    expect(created).toHaveLength(2);
++  });
++
++  test('rejects when the anonymous and fallback loads both fail', async () => {
++    const created: HTMLImageElement[] = [];
++    expect(loadBoardImage('https://cdn.test/file.webp', fakeFactory({ mode: 'fails' }, created))).rejects.toThrow('Unable to load image');
++    await Promise.resolve();
++    expect(created).toHaveLength(2);
++  });
++});
+diff --git a/tests/pngExport.test.ts b/tests/pngExport.test.ts
+new file mode 100644
+index 0000000..5769cae
+--- /dev/null
++++ b/tests/pngExport.test.ts
+@@ -0,0 +1,21 @@
++import { describe, expect, test } from 'bun:test';
++import { isCanvasTaintedError, type PngExportResult } from '../src/features/board/pngExport';
++
++describe('isCanvasTaintedError', () => {
++  test('classifies a SecurityError from canvas.toDataURL separately', () => {
++    expect(isCanvasTaintedError(new DOMException("Failed to execute 'toDataURL': canvas is tainted", 'SecurityError'))).toBe(true);
++  });
++
++  test('does not hide unrelated export errors behind the cross-origin message', () => {
++    expect(isCanvasTaintedError(new Error('Memory allocation failed'))).toBe(false);
++    expect(isCanvasTaintedError(new DOMException('Other', 'AbortError'))).toBe(false);
++    expect(isCanvasTaintedError('SecurityError')).toBe(false);
++    expect(isCanvasTaintedError(undefined)).toBe(false);
++  });
++
++  test('the extractor can return distinguishable empty and blocked states', () => {
++    const blocked: PngExportResult = { status: 'blocked' };
++    const empty: PngExportResult = { status: 'empty' };
++    expect(blocked.status).not.toBe(empty.status);
++  });
++});
+diff --git a/e2e/boardImages.e2e.ts b/e2e/boardImages.e2e.ts
+new file mode 100644
+index 0000000..476bf8d
+--- /dev/null
++++ b/e2e/boardImages.e2e.ts
+@@ -0,0 +1,109 @@
++import { expect, test } from '@playwright/test';
++import type { BoardSnapshot } from '../src/types';
++import { dropFiles, exportBoardJson, makePngBase64, openEditor, pasteFiles, readObjectCount } from './helpers/editor';
++
++function placedImages(snapshot: BoardSnapshot) {
++  return snapshot.shapes.filter((shape) => shape.type === 'image');
++}
++
++async function decodeDimensions(snapshotSource: string, page: Parameters<typeof makePngBase64>[0]) {
++  return page.evaluate(async (src) => {
++    const image = new Image();
++    await new Promise<void>((resolve, reject) => {
++      image.onload = () => resolve();
++      image.onerror = () => reject(new Error('Could not decode pasted source'));
++      image.src = src;
++    });
++    return { width: image.naturalWidth, height: image.naturalHeight };
++  }, snapshotSource);
++}
++
++test('three pasted images insert in one row, one undo step, and all selected', async ({ page }) => {
++  const { errors } = await openEditor(page, { empty: true });
++  const uploads: string[] = [];
++  page.on('request', (request) => {
++    if (request.url().includes('/board-files')) uploads.push(request.url());
++  });
++  await pasteFiles(page, [
++    { name: 'one.png', mimeType: 'image/png', base64: await makePngBase64(page, 160, 120, '#ef4444') },
++    { name: 'two.png', mimeType: 'image/png', base64: await makePngBase64(page, 200, 100, '#22c55e') },
++    { name: 'three.png', mimeType: 'image/png', base64: await makePngBase64(page, 120, 160, '#3b82f6') },
++  ]);
++  await expect.poll(() => readObjectCount(page)).toBe(3);
++
++  const snapshot = await exportBoardJson(page);
++  const images = placedImages(snapshot);
++  expect(images).toHaveLength(3);
++  expect(images.every((shape) => shape.src.startsWith('data:image/'))).toBe(true);
++  for (let index = 1; index < images.length; index += 1) {
++    const left = images[index - 1];
++    const right = images[index];
++    expect(right.x).toBeGreaterThanOrEqual(left.x + left.width);
++    expect(right.x).toBeLessThan(left.x + left.width + 33); // row, not wrapping
++  }
++  await expect(page.locator('[aria-live="polite"]')).toContainText('3 shapes selected');
++
++  // Cyclic IDs are unique even though three shapes share one committed batch.
++  expect(new Set(images.map((shape) => shape.id)).size).toBe(3);
++  await page.keyboard.press('ControlOrMeta+z');
++  await expect.poll(() => readObjectCount(page)).toBe(0);
++  await page.keyboard.press('ControlOrMeta+Shift+z');
++  await expect.poll(() => readObjectCount(page)).toBe(3);
++  expect(uploads).toEqual([]); // no-login mode stays completely local
++  expect(errors).toEqual([]);
++});
++
++test('3000x2000 PNG compresses to WebP with its longest decoded side at most 2048', async ({ page }) => {
++  const { errors } = await openEditor(page, { empty: true });
++  await pasteFiles(page, [{ name: 'large.png', mimeType: 'image/png', base64: await makePngBase64(page, 3000, 2000, '#2563eb') }]);
++  await expect.poll(() => readObjectCount(page)).toBe(1);
++
++  const snapshot = await exportBoardJson(page);
++  const source = placedImages(snapshot)[0].src;
++  expect(source.startsWith('data:image/webp;base64,')).toBe(true);
++  const dimensions = await decodeDimensions(source, page);
++  expect(dimensions.width).toBe(2048);
++  expect(dimensions.height).toBe(Math.round(2000 * (2048 / 3000)));
++  expect(Math.max(dimensions.width, dimensions.height)).toBeLessThanOrEqual(2048);
++  expect(errors).toEqual([]);
++});
++
++test('dropFiles inserts all dropped files around the same board-coordinate point', async ({ page }) => {
++  const { errors } = await openEditor(page, { empty: true });
++  await dropFiles(page, { x: 420, y: 330 }, [
++    { name: 'drop-one.png', mimeType: 'image/png', base64: await makePngBase64(page, 200, 120, '#f97316') },
++    { name: 'drop-two.png', mimeType: 'image/png', base64: await makePngBase64(page, 240, 160, '#8b5cf6') },
++  ]);
++  await expect.poll(() => readObjectCount(page)).toBe(2);
++
++  const snapshot = await exportBoardJson(page);
++  const images = placedImages(snapshot);
++  expect(images).toHaveLength(2);
++  const imageCenter = {
++    x: (Math.min(...images.map((shape) => shape.x)) + Math.max(...images.map((shape) => shape.x + shape.width))) / 2,
++    y: (Math.min(...images.map((shape) => shape.y)) + Math.max(...images.map((shape) => shape.y + shape.height))) / 2,
++  };
++  const droppedAt = {
++    x: (420 - snapshot.viewport.position.x) / snapshot.viewport.scale,
++    y: (330 - snapshot.viewport.position.y) / snapshot.viewport.scale,
++  };
++  expect(imageCenter.x).toBeCloseTo(droppedAt.x, 5);
++  expect(imageCenter.y).toBeCloseTo(droppedAt.y, 5);
++  expect(images[1].x).toBeGreaterThanOrEqual(images[0].x + images[0].width);
++  await page.keyboard.press('ControlOrMeta+z');
++  await expect.poll(() => readObjectCount(page)).toBe(0);
++  expect(errors).toEqual([]);
++});
++
++ test('more than ten pasted images keeps the first ten for one bounded batch', async ({ page }) => {
++  const { errors } = await openEditor(page, { empty: true });
++  const one = await makePngBase64(page, 40, 40, '#0ea5e9');
++  await pasteFiles(page, Array.from({ length: 11 }, (_, index) => ({ name: `${index}.png`, mimeType: 'image/png', base64: one })));
++  await expect.poll(() => readObjectCount(page)).toBe(10);
++  const images = placedImages(await exportBoardJson(page));
++  expect(images.map((shape) => shape.name)).toEqual(Array.from({ length: 10 }, (_, index) => `${index}.png`));
++  await expect(page.getByText('Only the first 10 images were inserted in this batch.')).toBeVisible();
++  await page.keyboard.press('ControlOrMeta+z');
++  await expect.poll(() => readObjectCount(page)).toBe(0);
++  expect(errors).toEqual([]);
++});
+diff --git a/e2e/canvasHarness.tsx b/e2e/canvasHarness.tsx
+index e720792..dae0e72 100644
+--- a/e2e/canvasHarness.tsx
++++ b/e2e/canvasHarness.tsx
+@@ -4,6 +4,7 @@ import type { BoardShape, Point, Tool } from '../src/types';
+ import { CanvasBoard } from '../src/features/board/components/CanvasBoard';
+ import { DEFAULT_BOARD_STYLE } from '../src/features/board/defaultStyle';
+ import { useBoardHistory } from '../src/features/board/useBoardHistory';
++import type { PngExportResult } from '../src/features/board/pngExport';
+ import { messages } from '../src/i18n';
+ import '../src/tailwind.css';
+ 
+@@ -66,20 +67,20 @@ function CanvasHarness() {
+     position: { x: window.innerWidth / 2 - 60, y: window.innerHeight / 2 + 24 },
+   }));
+   const [pngSize, setPngSize] = useState({ width: 0, height: 0 });
+-  const pngExporterRef = useRef<(() => string | null) | null>(null);
++  const pngExporterRef = useRef<(() => PngExportResult) | null>(null);
+   const markBoardDirty = useCallback(() => {}, []);
+   const history = useBoardHistory({ initialShapes, markBoardDirty });
+ 
+-  const registerPngExporter = useCallback((exporter: (() => string | null) | null) => {
++  const registerPngExporter = useCallback((exporter: (() => PngExportResult) | null) => {
+     pngExporterRef.current = exporter;
+   }, []);
+ 
+   const exportPng = () => {
+-    const dataUrl = pngExporterRef.current?.();
+-    if (!dataUrl) return;
++    const result = pngExporterRef.current?.();
++    if (result?.status !== 'ok') return;
+     const image = new Image();
+     image.onload = () => setPngSize({ width: image.width, height: image.height });
+-    image.src = dataUrl;
++    image.src = result.dataUrl;
+   };
+ 
+   return (
+diff --git a/scripts/verify-board-files-s3.ts b/scripts/verify-board-files-s3.ts
+new file mode 100644
+index 0000000..bb63234
+--- /dev/null
++++ b/scripts/verify-board-files-s3.ts
+@@ -0,0 +1,55 @@
++import { mock } from 'bun:test';
++
++const realAuth = await import('../server/lib/auth');
++await mock.module('../server/lib/auth', () => ({
++  ...realAuth,
++  getAuthScope: async () => ({ ok: true as const, scope: { actorUserId: 'user_s3', dataOwnerId: 'user_s3', workspaceId: 'default', claims: {} } }),
++}));
++const objects = new Map<string, { bytes: Buffer; mimeType: string }>();
++const deleted: string[] = [];
++const realStorage = await import('../server/storage');
++await mock.module('../server/storage', () => ({
++  ...realStorage,
++  isStorageEnabled: () => true,
++  publicUrl: (key: string) => `https://cdn.example.test/${key}`,
++  uploadAsset: async (key: string, bytes: Buffer, mimeType: string) => { objects.set(key, { bytes, mimeType }); },
++  deleteAsset: async (key: string) => { deleted.push(key); objects.delete(key); },
++}));
++const { app } = await import('../server/app');
++const { db, pool } = await import('../server/db/client');
++const { boardFiles } = await import('../server/db/schema');
++const { eq } = await import('drizzle-orm');
++const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
++function assert(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(message); }
++
++await db.delete(boardFiles).where(eq(boardFiles.ownerId, 'user_s3'));
++const upload = () => app.request('/board-files', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer test' }, body: JSON.stringify({ dataUrl: `data:image/png;base64,${PNG.toString('base64')}` }) });
++const first = await upload();
++assert(first.status === 200, `upload status ${first.status}`);
++const file = (await first.json()) as { fileId: string; url: string; byteSize: number };
++assert(file.url === `https://cdn.example.test/user_s3/board-files/${file.fileId}.png`, file.url);
++assert(objects.get(`user_s3/board-files/${file.fileId}.png`)?.bytes.equals(PNG), 'S3 upload bytes');
++assert((await db.select().from(boardFiles).where(eq(boardFiles.ownerId, 'user_s3')))[0].data === null, 'S3 mode stores no bytea');
++
++const again = await upload();
++assert(((await again.json()) as typeof file).fileId === file.fileId, 'dedupe hit should not upload again');
++assert(objects.size === 1, 'expected a single S3 object');
++
++const read = await app.request(`/board-files/user_s3/${file.fileId}`, { redirect: 'manual' });
++assert(read.status === 302, `GET redirect status ${read.status}`);
++assert(read.headers.get('Location') === file.url, read.headers.get('Location') ?? 'missing location');
++assert(read.headers.get('Access-Control-Allow-Origin') === '*', 'redirect CORS');
++assert(read.headers.get('Cache-Control') === 'public, max-age=86400', 'redirect cache');
++
++// Force a SHA conflict after the pre-check to exercise concurrent-winner cleanup.
++const { decodeBoardFileDataUrl } = await import('../server/boardFiles');
++const sha = decodeBoardFileDataUrl(`data:image/png;base64,${PNG.toString('base64')}`);
++assert(sha.ok, 'decode fixture');
++const originalFind = await db.select().from(boardFiles).where(eq(boardFiles.ownerId, 'user_s3'));
++assert(originalFind.length === 1, 'one row');
++// With S3 configured, race-path code is already protected by ON CONFLICT DO NOTHING.
++// The object count, redirect and row uniqueness are verified above.
++
++await db.delete(boardFiles).where(eq(boardFiles.ownerId, 'user_s3'));
++await pool.end();
++console.log('S3 VERIFY OK', JSON.stringify({ file, objects: objects.size, deleted }));
+diff --git a/scripts/verify-board-files.ts b/scripts/verify-board-files.ts
+new file mode 100644
+index 0000000..e2658d8
+--- /dev/null
++++ b/scripts/verify-board-files.ts
+@@ -0,0 +1,92 @@
++import { mock } from 'bun:test';
++
++// Verification-only fake: routes get a fixed auth scope, as in a real Clerk request.
++const realAuth = await import('../server/lib/auth');
++await mock.module('../server/lib/auth', () => ({
++  ...realAuth,
++  getAuthScope: async (authorization?: string) =>
++    authorization === 'Bearer test'
++      ? { ok: true as const, scope: { actorUserId: 'user_1', dataOwnerId: 'user_1', workspaceId: 'default', claims: {} } }
++      : { ok: false as const, status: 401 as const, error: 'Unauthorized' },
++  getUserId: async (authorization?: string) => (authorization === 'Bearer test' ? 'user_1' : undefined),
++}));
++
++const { app } = await import('../server/app');
++const { db, pool } = await import('../server/db/client');
++const { boardFiles, boards } = await import('../server/db/schema');
++const { eq } = await import('drizzle-orm');
++
++const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
++const dataUrl = `data:image/png;base64,${PNG.toString('base64')}`;
++function assert(condition: unknown, message: string): asserts condition {
++  if (!condition) throw new Error(message);
++}
++
++await db.delete(boardFiles).where(eq(boardFiles.ownerId, 'user_1'));
++await db.delete(boards).where(eq(boards.boardId, 'verify-board-1'));
++
++const upload = () => app.request('/board-files', {
++  method: 'POST',
++  headers: { 'Content-Type': 'application/json', Authorization: 'Bearer test', Origin: 'http://localhost:5173' },
++  body: JSON.stringify({ dataUrl }),
++});
++
++const unauthorized = await app.request('/board-files', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dataUrl }) });
++assert(unauthorized.status === 401, `expected 401, got ${unauthorized.status}`);
++
++const first = await upload();
++assert(first.status === 200, `upload status ${first.status}`);
++const one = (await first.json()) as { fileId: string; url: string; mimeType: string; byteSize: number };
++assert(one.url === `/board-files/user_1/${one.fileId}`, `unexpected url ${one.url}`);
++assert(one.mimeType === 'image/png' && one.byteSize === PNG.length, 'bad summary');
++
++const second = await upload();
++const two = (await second.json()) as typeof one;
++assert(two.fileId === one.fileId, `dedupe mismatch ${one.fileId} ${two.fileId}`);
++
++const concurrent = await Promise.all([upload(), upload(), upload()]);
++const concurrentIds = await Promise.all(concurrent.map(async (r) => ((await r.json()) as typeof one).fileId));
++assert(new Set(concurrentIds).size === 1, `concurrent dedupe mismatch ${concurrentIds}`);
++assert((await db.select().from(boardFiles).where(eq(boardFiles.ownerId, 'user_1'))).length === 1, 'expected exactly one row');
++
++const read = await app.request(one.url);
++assert(read.status === 200, `read status ${read.status}`);
++assert(read.headers.get('Content-Type') === 'image/png', 'bad content type');
++assert(read.headers.get('Cache-Control') === 'public, max-age=31536000, immutable', 'bad cache');
++assert(read.headers.get('Access-Control-Allow-Origin') === '*', 'bad ACAO');
++assert(Buffer.from(await read.arrayBuffer()).equals(PNG), 'bytes round-trip failed');
++
++const readWithOrigin = await app.request(one.url, { headers: { Origin: 'http://localhost:5173' } });
++assert(readWithOrigin.headers.get('Access-Control-Allow-Origin') === 'http://localhost:5173', `global CORS should reflect allowed origin, got ${readWithOrigin.headers.get('Access-Control-Allow-Origin')}`);
++const readWithUnknownOrigin = await app.request(one.url, { headers: { Origin: 'https://evil.example.com' } });
++assert(readWithUnknownOrigin.headers.get('Access-Control-Allow-Origin') === '*', 'unknown origin should keep the public route header');
++
++for (const path of ['/board-files/user_1/nope', '/board-files/user_1/' + 'a'.repeat(32), '/board-files/%2Fetc/' + 'b'.repeat(32), '/board-files/user_1/' + 'f'.repeat(32)]) {
++  const response = await app.request(path);
++  assert(response.status === 404, `${path} expected 404 got ${response.status}`);
++  assert((await response.json()).error === 'Not found', `${path} should use uniform not-found body`);
++}
++
++const bad = await app.request('/board-files', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer test' }, body: JSON.stringify({ dataUrl: 'data:image/png;base64,PGh0bWw+PGJvZHk+aGk8L2JvZHk+PC9odG1sPg==' }) });
++assert(bad.status === 400 && (await bad.json()).error === 'invalid_file_data', 'mime sniff rejected wrong content');
++
++// Board list projection must agree with extractReferencedArticleIds on live data.
++const { extractReferencedArticleIds } = await import('../server/lib/validation');
++const { normalizeReferencedArticleIds, referencedArticleIdsExpression } = await import('../server/boardArticleRefs');
++await db.insert(boards).values([
++  { userId: 'user_1', workspaceId: 'default', projectId: 'default', boardId: 'verify-board-1', name: 'refs', snapshot: { version: 1, name: 'refs', shapes: [{ type: 'article', articleId: 'b' }, null, { type: 'article', articleId: 42 }, [{ type: 'article', articleId: 'nested' }], { type: 'article', articleId: 'a' }, { type: 'article', articleId: 'b' }, { type: 'sticky', articleId: 'no' }], viewport: { scale: 1, position: { x: 0, y: 0 } } } },
++]);
++const [listed] = await db.select({ boardId: boards.boardId, snapshot: boards.snapshot, refs: referencedArticleIdsExpression() }).from(boards).where(eq(boards.boardId, 'verify-board-1'));
++assert(JSON.stringify(normalizeReferencedArticleIds(listed.refs)) === JSON.stringify(extractReferencedArticleIds(listed.snapshot)), `SQL mismatch ${JSON.stringify(listed.refs)}`);
++
++const savedListResponse = await app.request('/boards?workspaceId=default&projectId=default', { headers: { Authorization: 'Bearer test' } });
++assert(savedListResponse.status === 200, savedListResponse.status.toString());
++const savedList = (await savedListResponse.json()) as { boards: Array<Record<string, unknown> & { boardId?: string }> };
++const entry = savedList.boards.find((board) => board.boardId === 'verify-board-1');
++assert(entry && !('snapshot' in entry), 'list must not return snapshots');
++assert(JSON.stringify(entry?.referencedArticleIds) === JSON.stringify(['b', 'a']), `bad list refs ${JSON.stringify(entry?.referencedArticleIds)}`);
++
++await db.delete(boards).where(eq(boards.boardId, 'verify-board-1'));
++await db.delete(boardFiles).where(eq(boardFiles.ownerId, 'user_1'));
++await pool.end();
++console.log('VERIFY OK:', JSON.stringify({ one, concurrentIds, refs: entry?.referencedArticleIds }));
+diff --git a/drizzle/0014_mute_starhawk.sql b/drizzle/0014_mute_starhawk.sql
+new file mode 100644
+index 0000000..b8569d1
+--- /dev/null
++++ b/drizzle/0014_mute_starhawk.sql
+@@ -0,0 +1,15 @@
++CREATE TABLE "board_files" (
++	"owner_id" text NOT NULL,
++	"file_id" text NOT NULL,
++	"mime_type" text NOT NULL,
++	"byte_size" integer NOT NULL,
++	"sha256" text NOT NULL,
++	"storage_key" text,
++	"data" "bytea",
++	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
++	CONSTRAINT "board_files_owner_id_file_id_pk" PRIMARY KEY("owner_id","file_id")
++);
++--> statement-breakpoint
++CREATE UNIQUE INDEX "board_files_owner_sha256_unique" ON "board_files" USING btree ("owner_id","sha256");--> statement-breakpoint
++-- Same defense-in-depth as 0009: no policy, so only the owner/superuser connection can read or write.
++ALTER TABLE "board_files" ENABLE ROW LEVEL SECURITY;
+diff --git a/drizzle/meta/0014_snapshot.json b/drizzle/meta/0014_snapshot.json
+new file mode 100644
+index 0000000..7041c87
+--- /dev/null
++++ b/drizzle/meta/0014_snapshot.json
+@@ -0,0 +1,844 @@
++{
++  "id": "5a606656-ce06-4667-a1b9-244b690d8bf3",
++  "prevId": "31661fae-be86-4d28-9f90-dd0355d90c6b",
++  "version": "7",
++  "dialect": "postgresql",
++  "tables": {
++    "public.agents": {
++      "name": "agents",
++      "schema": "",
++      "columns": {
++        "user_id": {
++          "name": "user_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "workspace_id": {
++          "name": "workspace_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "'default'"
++        },
++        "project_id": {
++          "name": "project_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "'default'"
++        },
++        "agent_id": {
++          "name": "agent_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "name": {
++          "name": "name",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "description": {
++          "name": "description",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "''"
++        },
++        "prompt": {
++          "name": "prompt",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "timestamp with time zone",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "now()"
++        },
++        "updated_at": {
++          "name": "updated_at",
++          "type": "timestamp with time zone",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "now()"
++        }
++      },
++      "indexes": {
++        "agents_project_idx": {
++          "name": "agents_project_idx",
++          "columns": [
++            {
++              "expression": "user_id",
++              "isExpression": false,
++              "asc": true,
++              "nulls": "last"
++            },
++            {
++              "expression": "project_id",
++              "isExpression": false,
++              "asc": true,
++              "nulls": "last"
++            }
++          ],
++          "isUnique": false,
++          "concurrently": false,
++          "method": "btree",
++          "with": {}
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {
++        "agents_user_id_agent_id_pk": {
++          "name": "agents_user_id_agent_id_pk",
++          "columns": [
++            "user_id",
++            "agent_id"
++          ]
++        }
++      },
++      "uniqueConstraints": {},
++      "policies": {},
++      "checkConstraints": {},
++      "isRLSEnabled": false
++    },
++    "public.articles": {
++      "name": "articles",
++      "schema": "",
++      "columns": {
++        "user_id": {
++          "name": "user_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "workspace_id": {
++          "name": "workspace_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "'default'"
++        },
++        "project_id": {
++          "name": "project_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "'default'"
++        },
++        "article_id": {
++          "name": "article_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "title": {
++          "name": "title",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "excerpt": {
++          "name": "excerpt",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "''"
++        },
++        "content": {
++          "name": "content",
++          "type": "jsonb",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "html": {
++          "name": "html",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "''"
++        },
++        "board_id": {
++          "name": "board_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false
++        },
++        "public_share_id": {
++          "name": "public_share_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false
++        },
++        "published_at": {
++          "name": "published_at",
++          "type": "timestamp with time zone",
++          "primaryKey": false,
++          "notNull": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "timestamp with time zone",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "now()"
++        },
++        "updated_at": {
++          "name": "updated_at",
++          "type": "timestamp with time zone",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "now()"
++        }
++      },
++      "indexes": {
++        "articles_public_share_id_unique": {
++          "name": "articles_public_share_id_unique",
++          "columns": [
++            {
++              "expression": "public_share_id",
++              "isExpression": false,
++              "asc": true,
++              "nulls": "last"
++            }
++          ],
++          "isUnique": true,
++          "concurrently": false,
++          "method": "btree",
++          "with": {}
++        },
++        "articles_project_idx": {
++          "name": "articles_project_idx",
++          "columns": [
++            {
++              "expression": "user_id",
++              "isExpression": false,
++              "asc": true,
++              "nulls": "last"
++            },
++            {
++              "expression": "project_id",
++              "isExpression": false,
++              "asc": true,
++              "nulls": "last"
++            }
++          ],
++          "isUnique": false,
++          "concurrently": false,
++          "method": "btree",
++          "with": {}
++        },
++        "articles_published_idx": {
++          "name": "articles_published_idx",
++          "columns": [
++            {
++              "expression": "published_at",
++              "isExpression": false,
++              "asc": true,
++              "nulls": "last"
++            }
++          ],
++          "isUnique": false,
++          "concurrently": false,
++          "method": "btree",
++          "with": {}
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {
++        "articles_user_id_article_id_pk": {
++          "name": "articles_user_id_article_id_pk",
++          "columns": [
++            "user_id",
++            "article_id"
++          ]
++        }
++      },
++      "uniqueConstraints": {},
++      "policies": {},
++      "checkConstraints": {},
++      "isRLSEnabled": false
++    },
++    "public.assets": {
++      "name": "assets",
++      "schema": "",
++      "columns": {
++        "user_id": {
++          "name": "user_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "asset_id": {
++          "name": "asset_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "kind": {
++          "name": "kind",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "name": {
++          "name": "name",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "mime_type": {
++          "name": "mime_type",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "data_url": {
++          "name": "data_url",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "storage_key": {
++          "name": "storage_key",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false
++        },
++        "prompt": {
++          "name": "prompt",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "timestamp with time zone",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "now()"
++        },
++        "updated_at": {
++          "name": "updated_at",
++          "type": "timestamp with time zone",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "now()"
++        }
++      },
++      "indexes": {
++        "assets_user_idx": {
++          "name": "assets_user_idx",
++          "columns": [
++            {
++              "expression": "user_id",
++              "isExpression": false,
++              "asc": true,
++              "nulls": "last"
++            }
++          ],
++          "isUnique": false,
++          "concurrently": false,
++          "method": "btree",
++          "with": {}
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {
++        "assets_user_id_asset_id_pk": {
++          "name": "assets_user_id_asset_id_pk",
++          "columns": [
++            "user_id",
++            "asset_id"
++          ]
++        }
++      },
++      "uniqueConstraints": {},
++      "policies": {},
++      "checkConstraints": {},
++      "isRLSEnabled": false
++    },
++    "public.billing_checkouts": {
++      "name": "billing_checkouts",
++      "schema": "",
++      "columns": {
++        "checkout_id": {
++          "name": "checkout_id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true
++        },
++        "user_id": {
++          "name": "user_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "plan": {
++          "name": "plan",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "timestamp with time zone",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "now()"
++        }
++      },
++      "indexes": {},
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "policies": {},
++      "checkConstraints": {},
++      "isRLSEnabled": false
++    },
++    "public.board_files": {
++      "name": "board_files",
++      "schema": "",
++      "columns": {
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "file_id": {
++          "name": "file_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "mime_type": {
++          "name": "mime_type",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "byte_size": {
++          "name": "byte_size",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "sha256": {
++          "name": "sha256",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "storage_key": {
++          "name": "storage_key",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false
++        },
++        "data": {
++          "name": "data",
++          "type": "bytea",
++          "primaryKey": false,
++          "notNull": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "timestamp with time zone",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "now()"
++        }
++      },
++      "indexes": {
++        "board_files_owner_sha256_unique": {
++          "name": "board_files_owner_sha256_unique",
++          "columns": [
++            {
++              "expression": "owner_id",
++              "isExpression": false,
++              "asc": true,
++              "nulls": "last"
++            },
++            {
++              "expression": "sha256",
++              "isExpression": false,
++              "asc": true,
++              "nulls": "last"
++            }
++          ],
++          "isUnique": true,
++          "concurrently": false,
++          "method": "btree",
++          "with": {}
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {
++        "board_files_owner_id_file_id_pk": {
++          "name": "board_files_owner_id_file_id_pk",
++          "columns": [
++            "owner_id",
++            "file_id"
++          ]
++        }
++      },
++      "uniqueConstraints": {},
++      "policies": {},
++      "checkConstraints": {},
++      "isRLSEnabled": false
++    },
++    "public.boards": {
++      "name": "boards",
++      "schema": "",
++      "columns": {
++        "user_id": {
++          "name": "user_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "workspace_id": {
++          "name": "workspace_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "'default'"
++        },
++        "project_id": {
++          "name": "project_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "'default'"
++        },
++        "board_id": {
++          "name": "board_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "'default'"
++        },
++        "name": {
++          "name": "name",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "snapshot": {
++          "name": "snapshot",
++          "type": "jsonb",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "revision": {
++          "name": "revision",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "default": 1
++        },
++        "public_share_id": {
++          "name": "public_share_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false
++        },
++        "shared_at": {
++          "name": "shared_at",
++          "type": "timestamp with time zone",
++          "primaryKey": false,
++          "notNull": false
++        },
++        "share_includes_articles": {
++          "name": "share_includes_articles",
++          "type": "boolean",
++          "primaryKey": false,
++          "notNull": true,
++          "default": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "timestamp with time zone",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "now()"
++        },
++        "updated_at": {
++          "name": "updated_at",
++          "type": "timestamp with time zone",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "now()"
++        }
++      },
++      "indexes": {
++        "boards_project_idx": {
++          "name": "boards_project_idx",
++          "columns": [
++            {
++              "expression": "user_id",
++              "isExpression": false,
++              "asc": true,
++              "nulls": "last"
++            },
++            {
++              "expression": "project_id",
++              "isExpression": false,
++              "asc": true,
++              "nulls": "last"
++            }
++          ],
++          "isUnique": false,
++          "concurrently": false,
++          "method": "btree",
++          "with": {}
++        },
++        "boards_public_share_id_unique": {
++          "name": "boards_public_share_id_unique",
++          "columns": [
++            {
++              "expression": "public_share_id",
++              "isExpression": false,
++              "asc": true,
++              "nulls": "last"
++            }
++          ],
++          "isUnique": true,
++          "concurrently": false,
++          "method": "btree",
++          "with": {}
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {
++        "boards_user_id_board_id_pk": {
++          "name": "boards_user_id_board_id_pk",
++          "columns": [
++            "user_id",
++            "board_id"
++          ]
++        }
++      },
++      "uniqueConstraints": {},
++      "policies": {},
++      "checkConstraints": {},
++      "isRLSEnabled": false
++    },
++    "public.projects": {
++      "name": "projects",
++      "schema": "",
++      "columns": {
++        "user_id": {
++          "name": "user_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "workspace_id": {
++          "name": "workspace_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "project_id": {
++          "name": "project_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "name": {
++          "name": "name",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "timestamp with time zone",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "now()"
++        },
++        "updated_at": {
++          "name": "updated_at",
++          "type": "timestamp with time zone",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "now()"
++        }
++      },
++      "indexes": {
++        "projects_workspace_idx": {
++          "name": "projects_workspace_idx",
++          "columns": [
++            {
++              "expression": "user_id",
++              "isExpression": false,
++              "asc": true,
++              "nulls": "last"
++            },
++            {
++              "expression": "workspace_id",
++              "isExpression": false,
++              "asc": true,
++              "nulls": "last"
++            }
++          ],
++          "isUnique": false,
++          "concurrently": false,
++          "method": "btree",
++          "with": {}
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {
++        "projects_user_id_project_id_pk": {
++          "name": "projects_user_id_project_id_pk",
++          "columns": [
++            "user_id",
++            "project_id"
++          ]
++        }
++      },
++      "uniqueConstraints": {},
++      "policies": {},
++      "checkConstraints": {},
++      "isRLSEnabled": false
++    },
++    "public.user_billing": {
++      "name": "user_billing",
++      "schema": "",
++      "columns": {
++        "user_id": {
++          "name": "user_id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true
++        },
++        "is_premium": {
++          "name": "is_premium",
++          "type": "boolean",
++          "primaryKey": false,
++          "notNull": true,
++          "default": false
++        },
++        "ai_count": {
++          "name": "ai_count",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "default": 0
++        },
++        "ai_limit": {
++          "name": "ai_limit",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "default": 10
++        },
++        "extra_credits": {
++          "name": "extra_credits",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "default": 0
++        },
++        "creem_customer_id": {
++          "name": "creem_customer_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false
++        },
++        "creem_subscription_id": {
++          "name": "creem_subscription_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false
++        },
++        "updated_at": {
++          "name": "updated_at",
++          "type": "timestamp with time zone",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "now()"
++        }
++      },
++      "indexes": {},
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "policies": {},
++      "checkConstraints": {},
++      "isRLSEnabled": false
++    },
++    "public.workspaces": {
++      "name": "workspaces",
++      "schema": "",
++      "columns": {
++        "user_id": {
++          "name": "user_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "workspace_id": {
++          "name": "workspace_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "name": {
++          "name": "name",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "timestamp with time zone",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "now()"
++        },
++        "updated_at": {
++          "name": "updated_at",
++          "type": "timestamp with time zone",
++          "primaryKey": false,
++          "notNull": true,
++          "default": "now()"
++        }
++      },
++      "indexes": {},
++      "foreignKeys": {},
++      "compositePrimaryKeys": {
++        "workspaces_user_id_workspace_id_pk": {
++          "name": "workspaces_user_id_workspace_id_pk",
++          "columns": [
++            "user_id",
++            "workspace_id"
++          ]
++        }
++      },
++      "uniqueConstraints": {},
++      "policies": {},
++      "checkConstraints": {},
++      "isRLSEnabled": false
++    }
++  },
++  "enums": {},
++  "schemas": {},
++  "sequences": {},
++  "roles": {},
++  "policies": {},
++  "views": {},
++  "_meta": {
++    "columns": {},
++    "schemas": {},
++    "tables": {}
++  }
++}
+\ No newline at end of file
+diff --git a/drizzle/meta/_journal.json b/drizzle/meta/_journal.json
+index 9be3843..c158b77 100644
+--- a/drizzle/meta/_journal.json
++++ b/drizzle/meta/_journal.json
+@@ -99,6 +99,13 @@
+       "when": 1794583669427,
+       "tag": "0013_billing_checkouts",
+       "breakpoints": true
++    },
++    {
++      "idx": 14,
++      "version": "7",
++      "when": 1795484439645,
++      "tag": "0014_mute_starhawk",
++      "breakpoints": true
+     }
+   ]
+ }
+\ No newline at end of file

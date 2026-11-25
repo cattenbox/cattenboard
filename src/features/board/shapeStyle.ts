@@ -14,15 +14,15 @@ function fieldFor(type: BoardShape['type'], key: StyleKey): string | undefined {
   const box = BOX_TYPES.has(type);
   switch (key) {
     case 'fill':
-      return box || type === 'sticky' ? 'fill' : undefined;
+      return box || type === 'sticky' || type === 'frame' ? 'fill' : undefined;
     case 'stroke':
       // A text shape keeps its base colour in `fill`.
       if (type === 'text') return 'fill';
-      return box || type === 'pen' || type === 'connector' ? 'stroke' : undefined;
+      return box || type === 'pen' || type === 'connector' || type === 'frame' ? 'stroke' : undefined;
     case 'strokeWidth':
       return box || type === 'pen' || type === 'connector' ? 'strokeWidth' : undefined;
     case 'opacity':
-      return type === 'article' ? undefined : 'opacity';
+      return type === 'article' || type === 'bookmark' || type === 'boardRef' || type === 'pdfPage' ? undefined : 'opacity';
     case 'textColor':
     case 'fontFamily':
     case 'fontSize':

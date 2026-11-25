@@ -1,5 +1,8 @@
+import { MessageSquare } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { Button } from '@/components/ui/button';
 import { CanvasBoard } from '@/features/board/components/CanvasBoard';
+import { CommentPinsLayer } from '@/features/board/components/CommentPinsLayer';
 import { DEFAULT_BOARD_STYLE } from '@/features/board/defaultStyle';
 import { getFitViewport } from '@/features/board/canvasGeometry';
 import { publicArticleSurfaceClassName } from '@/features/articles/components/PublicArticleView';
@@ -13,7 +16,13 @@ export const publicBoardPageClassName = 'relative h-screen w-screen overflow-hid
 
 const HEADER_HEIGHT = 48;
 
-type PublicBoard = { name: string; snapshot: BoardSnapshot; updatedAt: string; shareIncludesArticles: boolean };
+type PublicBoard = {
+  name: string;
+  snapshot: BoardSnapshot;
+  updatedAt: string;
+  shareIncludesArticles: boolean;
+  allowPublicComments?: boolean;
+};
 type PublicArticle = { title: string; html: string; updatedAt: string };
 
 type PublicBoardViewProps = { apiEndpoint?: string; shareId?: string; t: Messages };
@@ -30,6 +39,8 @@ export function PublicBoardView({ apiEndpoint, shareId, t }: PublicBoardViewProp
   const [articleOpen, setArticleOpen] = useState(false);
   const [article, setArticle] = useState<PublicArticle | null>(null);
   const [articleError, setArticleError] = useState('');
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [placingComment, setPlacingComment] = useState(false);
 
   useEffect(() => {
     if (!endpoint || !shareId) {
@@ -54,6 +65,7 @@ export function PublicBoardView({ apiEndpoint, shareId, t }: PublicBoardViewProp
       .then((nextBoard) => {
         if (cancelled) return;
         setBoard(nextBoard);
+        if (nextBoard.allowPublicComments) setCommentsOpen(true);
         const fit = getFitViewport(nextBoard.snapshot.shapes, { width: window.innerWidth, height: window.innerHeight - HEADER_HEIGHT });
         setViewport(fit ?? { scale: nextBoard.snapshot.viewport.scale, position: nextBoard.snapshot.viewport.position });
       })
@@ -97,7 +109,21 @@ export function PublicBoardView({ apiEndpoint, shareId, t }: PublicBoardViewProp
           <span className="truncate text-sm font-black text-slate-950">{board?.name ?? ''}</span>
           {board ? <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-600">{t.publicBoardReadOnly}</span> : null}
         </div>
-        <a href="/" className="shrink-0 text-xs font-semibold text-slate-600 underline underline-offset-4">{t.publicBoardCreateYourOwn}</a>
+        <div className="flex shrink-0 items-center gap-2.5">
+          {board?.allowPublicComments ? (
+            <Button
+              type="button"
+              variant={commentsOpen ? 'secondary' : 'outline'}
+              size="sm"
+              className="h-7 gap-1 px-2 text-xs font-semibold"
+              onClick={() => setCommentsOpen((prev) => !prev)}
+            >
+              <MessageSquare size={13} />
+              {t.comments}
+            </Button>
+          ) : null}
+          <a href="/" className="shrink-0 text-xs font-semibold text-slate-600 underline underline-offset-4">{t.publicBoardCreateYourOwn}</a>
+        </div>
       </header>
 
       {loading ? <div className="absolute inset-0 top-12 animate-pulse bg-slate-100" /> : null}
@@ -124,6 +150,19 @@ export function PublicBoardView({ apiEndpoint, shareId, t }: PublicBoardViewProp
             onViewportChange={(next) => setViewport((current) => ({ scale: next.scale ?? current.scale, position: next.position ?? current.position }))}
             onArticleOpen={openArticle}
           />
+          {board.allowPublicComments && shareId ? (
+            <CommentPinsLayer
+              apiEndpoint={apiEndpoint}
+              shareId={shareId}
+              shapes={board.snapshot.shapes}
+              scale={viewport.scale}
+              position={viewport.position}
+              t={t}
+              visible={commentsOpen}
+              placingComment={placingComment}
+              onPlacingCommentChange={setPlacingComment}
+            />
+          ) : null}
         </div>
       ) : null}
 

@@ -12,6 +12,11 @@ import { saveBoardSnapshot } from '../lib/services';
 import { isBoardSnapshot, normalizeBoardId, normalizeProjectId, ensureDefaultProject } from '../lib/validation';
 import { normalizeReferencedArticleIds, referencedArticleIdsExpression } from '../boardArticleRefs';
 import { getAuthScope, getUserId } from '../lib/auth';
+import {
+  buildBoardGenerationSystemPrompt,
+  createAiClusterHandler,
+  createAiSynthesizeArticleHandler,
+} from '../lib/canvasAi';
 import { normalizeGeneratedDiagramContent } from '../lib/diagram';
 import { readRequestedAgentId, resolveGenerationAgent, getGenerationInstruction } from '../lib/generationAgents';
 import { readMessageContent, extractJsonObject } from '../lib/openRouter';
@@ -90,7 +95,13 @@ boardsRoutes.get('/boards/:boardId', async (context) => {
 
 boardsRoutes.put('/boards/:boardId', async (context) => {
   try {
-    const body = (await context.req.json()) as { snapshot?: unknown; workspaceId?: unknown; projectId?: unknown; baseRevision?: unknown };
+    const body = (await context.req.json()) as {
+      snapshot?: unknown;
+      workspaceId?: unknown;
+      projectId?: unknown;
+      baseRevision?: unknown;
+      checkpointLabel?: unknown;
+    };
     const snapshot = body.snapshot;
     const boardId = normalizeBoardId(context.req.param('boardId'));
 
@@ -109,6 +120,7 @@ boardsRoutes.put('/boards/:boardId', async (context) => {
     const userId = auth.scope.dataOwnerId;
     const workspaceId = auth.scope.workspaceId;
     const projectId = normalizeProjectId(typeof body.projectId === 'string' ? body.projectId : snapshot.projectId);
+    const checkpointLabel = typeof body.checkpointLabel === 'string' ? body.checkpointLabel : undefined;
 
     const result = await saveBoardSnapshot({
       userId,
@@ -118,6 +130,7 @@ boardsRoutes.put('/boards/:boardId', async (context) => {
       name: snapshot.name,
       snapshot: { ...snapshot, boardId, workspaceId, projectId },
       baseRevision: base.baseRevision,
+      checkpointLabel,
     });
 
     if (!result.ok) {
@@ -159,6 +172,7 @@ async function loadBoardShareState(userId: string, workspaceId: string, boardId:
       publicShareId: boards.publicShareId,
       sharedAt: boards.sharedAt,
       shareIncludesArticles: boards.shareIncludesArticles,
+      allowPublicComments: boards.allowPublicComments,
     })
     .from(boards)
     .where(and(eq(boards.userId, userId), eq(boards.workspaceId, workspaceId), eq(boards.boardId, boardId)))
@@ -173,6 +187,7 @@ async function saveBoardShareState(userId: string, boardId: string, state: Board
       publicShareId: state.publicShareId,
       sharedAt: state.sharedAt,
       shareIncludesArticles: state.shareIncludesArticles,
+      allowPublicComments: state.allowPublicComments ?? false,
     })
     .where(and(eq(boards.userId, userId), eq(boards.boardId, boardId)));
 }
@@ -196,12 +211,20 @@ boardsRoutes.get('/boards/:boardId/share', async (context) => {
 
 boardsRoutes.put('/boards/:boardId/share', async (context) => {
   try {
-    const body = (await context.req.json().catch(() => ({}))) as { enabled?: unknown; includeArticles?: unknown; workspaceId?: unknown };
+    const body = (await context.req.json().catch(() => ({}))) as {
+      enabled?: unknown;
+      includeArticles?: unknown;
+      allowPublicComments?: unknown;
+      workspaceId?: unknown;
+    };
     if (typeof body.enabled !== 'boolean') {
       return context.json({ error: 'enabled must be a boolean' }, 400);
     }
     if (body.includeArticles !== undefined && typeof body.includeArticles !== 'boolean') {
       return context.json({ error: 'includeArticles must be a boolean' }, 400);
+    }
+    if (body.allowPublicComments !== undefined && typeof body.allowPublicComments !== 'boolean') {
+      return context.json({ error: 'allowPublicComments must be a boolean' }, 400);
     }
 
     const auth = await getAuthScope(context.req.header('authorization'), typeof body.workspaceId === 'string' ? body.workspaceId : undefined);
@@ -212,7 +235,15 @@ boardsRoutes.put('/boards/:boardId/share', async (context) => {
     const current = await loadBoardShareState(userId, auth.scope.workspaceId, boardId);
     if (!current) return context.json({ error: 'No saved board' }, 404);
 
-    const next = applyShareToggle(current, { enabled: body.enabled, includeArticles: body.includeArticles }, new Date());
+    const next = applyShareToggle(
+      current,
+      {
+        enabled: body.enabled,
+        includeArticles: body.includeArticles,
+        allowPublicComments: body.allowPublicComments,
+      },
+      new Date(),
+    );
     await saveBoardShareState(userId, boardId, next);
 
     return context.json(serializeBoardShare(next));
@@ -291,7 +322,7 @@ boardsRoutes.post('/boards/generate-content', async (context) => {
         messages: [
           {
             role: 'system',
-            content: `${getGenerationInstruction(generationAgent, 'board')} Use ${language}. Return only valid JSON, no markdown fences, no commentary. Generate a visual diagram only, not article cards or long documents. Choose the correct diagram type from the user's request. If the user asks for 时序图, sequence diagram, sequence, interaction flow, login timeline, or API call order, return this exact sequence schema: {"name":"short title","type":"sequence","participants":[{"id":"stable-id","name":"participant name","description":"optional short role","kind":"client|gateway|service|database|cache|queue|external"}],"messages":[{"from":"participant id","to":"participant id","label":"short message/action","type":"request|response|async"}]}. For sequence diagrams create 3 to 7 participants and 6 to 16 ordered messages; messages must be in chronological top-to-bottom order. Otherwise return this flowchart schema: {"name":"short diagram title","type":"flowchart","nodes":[{"id":"stable-id","title":"short node label","description":"short text inside the box","kind":"client|gateway|service|database|cache|queue|external|risk","group":"optional layer/group"}],"edges":[{"from":"source node id","to":"target node id","label":"short flow label"}]}. For flowcharts create 5 to 10 visual nodes and 5 to 14 meaningful edges. Keep all text concise so it fits inside shapes.`,
+            content: buildBoardGenerationSystemPrompt(getGenerationInstruction(generationAgent, 'board'), language),
           },
           {
             role: 'user',
@@ -330,6 +361,7 @@ boardsRoutes.post('/boards/generate-content', async (context) => {
           edges: generatedBoard.edges,
           participants: generatedBoard.participants,
           messages: generatedBoard.messages,
+          root: generatedBoard.root,
         },
       },
     });
@@ -339,3 +371,6 @@ boardsRoutes.post('/boards/generate-content', async (context) => {
     return context.json({ error: 'Failed to generate board content' }, 500);
   }
 });
+
+boardsRoutes.post('/boards/ai-cluster', createAiClusterHandler());
+boardsRoutes.post('/boards/ai-synthesize-article', createAiSynthesizeArticleHandler());

@@ -4,12 +4,14 @@ export type BoardShareState = {
   publicShareId: string | null;
   sharedAt: Date | null;
   shareIncludesArticles: boolean;
+  allowPublicComments?: boolean;
 };
 
 export type SerializedBoardShare = {
   publicShareId: string | null;
   sharedAt: string | null;
   shareIncludesArticles: boolean;
+  allowPublicComments?: boolean;
   publicPath: string | null;
 };
 
@@ -31,22 +33,33 @@ export function isBoardShared(state: BoardShareState) {
   return Boolean(state.publicShareId && state.sharedAt);
 }
 
+export function canCommentOnSharedBoard(state: BoardShareState) {
+  return isBoardShared(state) && Boolean(state.allowPublicComments ?? false);
+}
+
 export function applyShareToggle(
   current: BoardShareState,
-  input: { enabled: boolean; includeArticles?: boolean },
+  input: { enabled: boolean; includeArticles?: boolean; allowPublicComments?: boolean },
   now: Date,
   createId: () => string = createBoardShareId,
 ): BoardShareState {
   const shareIncludesArticles = input.includeArticles ?? current.shareIncludesArticles;
+  const allowPublicComments = input.allowPublicComments ?? current.allowPublicComments;
 
   if (!input.enabled) {
-    return { publicShareId: current.publicShareId, sharedAt: null, shareIncludesArticles };
+    return {
+      publicShareId: current.publicShareId,
+      sharedAt: null,
+      shareIncludesArticles,
+      ...(allowPublicComments !== undefined ? { allowPublicComments } : {}),
+    };
   }
 
   return {
     publicShareId: current.publicShareId ?? createId(),
     sharedAt: current.sharedAt ?? now,
     shareIncludesArticles,
+    ...(allowPublicComments !== undefined ? { allowPublicComments } : {}),
   };
 }
 
@@ -59,6 +72,7 @@ export function serializeBoardShare(state: BoardShareState): SerializedBoardShar
     publicShareId: state.publicShareId,
     sharedAt: state.sharedAt ? state.sharedAt.toISOString() : null,
     shareIncludesArticles: state.shareIncludesArticles,
+    ...(state.allowPublicComments !== undefined ? { allowPublicComments: state.allowPublicComments } : {}),
     publicPath: isBoardShared(state) && state.publicShareId ? buildPublicBoardPath(state.publicShareId) : null,
   };
 }

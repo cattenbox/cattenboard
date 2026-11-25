@@ -93,6 +93,7 @@ export function CanvasContextMenu({ children, disabled, state, t, onCommand }: C
               {item('group', labels.group, `${MOD}+G`)}
             </>
           ) : null}
+          {editableCount > 0 ? item('frameSelection', labels.frameSelection, 'Shift+F') : null}
           {editableCount > 0 && hasGroup ? item('ungroup', labels.ungroup, `${MOD}+Shift+G`) : null}
           {selectionCount > 0 ? (
             <>

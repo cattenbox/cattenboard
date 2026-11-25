@@ -51,12 +51,14 @@ async function loadSharedBoard(shareId: string) {
   const [board] = await db
     .select({
       userId: boards.userId,
+      boardId: boards.boardId,
       name: boards.name,
       snapshot: boards.snapshot,
       updatedAt: boards.updatedAt,
       publicShareId: boards.publicShareId,
       sharedAt: boards.sharedAt,
       shareIncludesArticles: boards.shareIncludesArticles,
+      allowPublicComments: boards.allowPublicComments,
     })
     .from(boards)
     .where(eq(boards.publicShareId, shareId))
@@ -75,6 +77,7 @@ publicRoutes.get('/public-boards/:shareId', async (context) => {
         snapshot: board.snapshot,
         updatedAt: board.updatedAt.toISOString(),
         shareIncludesArticles: board.shareIncludesArticles,
+        allowPublicComments: Boolean(board.allowPublicComments),
       },
     });
   } catch (error) {

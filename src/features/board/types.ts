@@ -45,6 +45,15 @@ export type CanvasBoardProps = {
    * should be centred, in board coordinates. Selection/undo belong to the parent.
    */
   onInsertImageFiles?: (files: File[], point: Point) => void;
+  onInsertPdfFiles?: (files: File[], point: Point) => void;
+  onInsertVideoFiles?: (files: File[], point: Point) => void;
+  /** Returns true when pasted plain text was consumed as a URL bookmark or Mermaid diagram. */
+  onPasteSpecialText?: (text: string, point: Point) => boolean;
+  onOpenBookmark?: (bookmark: Extract<BoardShape, { type: 'bookmark' }>) => void;
+  onOpenVideo?: (video: Extract<BoardShape, { type: 'video' }>) => void;
+  onOpenSubBoard?: (boardRef: Extract<BoardShape, { type: 'boardRef' }>) => void;
+  onOpenPdfPage?: (pdfPage: Extract<BoardShape, { type: 'pdfPage' }>) => void;
+  onActiveGestureChange?: (busy: boolean) => void;
 };
 
 

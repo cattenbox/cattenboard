@@ -12,7 +12,7 @@ if (process.env.SENTRY_DSN) {
 import { app } from './app';
 import { logger } from './logger';
 
-const port = Number(process.env.SERVER_PORT ?? 8787);
+const port = Number(process.env.PORT || process.env.SERVER_PORT || 8787);
 
 Bun.serve({
   fetch: app.fetch,
@@ -20,4 +20,4 @@ Bun.serve({
   port,
 });
 
-logger.info(`Whiteboard API listening on http://localhost:${port}`);
+logger.info(`Whiteboard server listening on http://0.0.0.0:${port}`);

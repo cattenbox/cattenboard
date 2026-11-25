@@ -11,6 +11,7 @@ import { moderatePrompt } from '../creem';
 import { logger } from '../logger';
 import { normalizeBoardId, normalizeArticleId, normalizeProjectId, ensureDefaultProject, isArticleInput, extractEmbeddedBoardIds, makeExcerpt } from '../lib/validation';
 import { getAuthScope, getUserId } from '../lib/auth';
+import { createAiSelectionToDiagramHandler } from '../lib/canvasAi';
 import { readRequestedAgentId, resolveGenerationAgent, getGenerationInstruction } from '../lib/generationAgents';
 import { textToArticleContent, articleContentToHtml } from '../lib/articleContent';
 import { readMessageContent, extractJsonObject } from '../lib/openRouter';
@@ -458,3 +459,5 @@ articlesRoutes.post('/articles/generate-content', async (context) => {
     return context.json({ error: 'Failed to generate article content' }, 500);
   }
 });
+
+articlesRoutes.post('/articles/ai-selection-to-diagram', createAiSelectionToDiagramHandler());

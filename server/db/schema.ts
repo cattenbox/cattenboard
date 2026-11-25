@@ -52,6 +52,7 @@ export const boards = pgTable(
     publicShareId: text('public_share_id'),
     sharedAt: timestamp('shared_at', { withTimezone: true }),
     shareIncludesArticles: boolean('share_includes_articles').notNull().default(false),
+    allowPublicComments: boolean('allow_public_comments').notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -169,3 +170,62 @@ export const billingCheckouts = pgTable('billing_checkouts', {
   plan: text('plan').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const apiTokens = pgTable(
+  'api_tokens',
+  {
+    tokenId: text('token_id').primaryKey(),
+    userId: text('user_id').notNull(),
+    actorUserId: text('actor_user_id').notNull(),
+    workspaceId: text('workspace_id').notNull().default('default'),
+    name: text('name').notNull(),
+    tokenPrefix: text('token_prefix').notNull(),
+    tokenHash: text('token_hash').notNull(),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    tokenHashIdx: uniqueIndex('api_tokens_token_hash_unique').on(table.tokenHash),
+    userIdx: index('api_tokens_user_idx').on(table.userId, table.workspaceId),
+  }),
+);
+
+export const boardVersions = pgTable(
+  'board_versions',
+  {
+    versionId: text('version_id').primaryKey(),
+    userId: text('user_id').notNull(),
+    boardId: text('board_id').notNull(),
+    revision: integer('revision').notNull(),
+    label: text('label').notNull().default(''),
+    snapshot: jsonb('snapshot').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    boardIdx: index('board_versions_board_idx').on(table.userId, table.boardId, table.revision),
+  }),
+);
+
+export const boardComments = pgTable(
+  'board_comments',
+  {
+    commentId: text('comment_id').primaryKey(),
+    boardOwnerId: text('board_owner_id').notNull(),
+    boardId: text('board_id').notNull(),
+    parentCommentId: text('parent_comment_id'),
+    x: integer('x').notNull(),
+    y: integer('y').notNull(),
+    targetShapeId: text('target_shape_id'),
+    authorUserId: text('author_user_id').notNull(),
+    authorName: text('author_name').notNull(),
+    body: text('body').notNull(),
+    reaction: text('reaction'),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    boardIdx: index('board_comments_board_idx').on(table.boardOwnerId, table.boardId, table.createdAt),
+  }),
+);
