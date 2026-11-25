@@ -1,4 +1,21 @@
-export type SlashCommand = 'ai' | 'paragraph' | 'heading1' | 'heading2' | 'heading3' | 'bullet' | 'ordered' | 'quote' | 'code' | 'divider' | 'callout' | 'image' | 'table' | 'board';
+export type SlashCommand =
+  | 'ai'
+  | 'paragraph'
+  | 'heading1'
+  | 'heading2'
+  | 'heading3'
+  | 'bullet'
+  | 'ordered'
+  | 'task'
+  | 'toggle'
+  | 'columns'
+  | 'quote'
+  | 'code'
+  | 'divider'
+  | 'callout'
+  | 'image'
+  | 'table'
+  | 'board';
 
 export type SlashMenuState = {
   open: boolean;
@@ -7,6 +24,77 @@ export type SlashMenuState = {
   x: number;
   y: number;
 };
+
+export type CalloutTone = 'info' | 'warning' | 'success' | 'danger' | 'purple' | 'neutral';
+
+export const CALLOUT_TONES: Record<
+  CalloutTone,
+  { label: string; bg: string; border: string; badgeBg: string; swatch: string }
+> = {
+  info: {
+    label: 'Info',
+    bg: 'rgba(37, 99, 235, 0.07)',
+    border: 'rgba(37, 99, 235, 0.24)',
+    badgeBg: '#dbeafe',
+    swatch: '#3b82f6',
+  },
+  warning: {
+    label: 'Warning',
+    bg: 'rgba(217, 119, 6, 0.09)',
+    border: 'rgba(217, 119, 6, 0.28)',
+    badgeBg: '#fef3c7',
+    swatch: '#f59e0b',
+  },
+  success: {
+    label: 'Success',
+    bg: 'rgba(5, 150, 105, 0.08)',
+    border: 'rgba(5, 150, 105, 0.26)',
+    badgeBg: '#d1fae5',
+    swatch: '#10b981',
+  },
+  danger: {
+    label: 'Danger',
+    bg: 'rgba(225, 29, 72, 0.08)',
+    border: 'rgba(225, 29, 72, 0.26)',
+    badgeBg: '#ffe4e6',
+    swatch: '#f43f5e',
+  },
+  purple: {
+    label: 'Highlight',
+    bg: 'rgba(124, 58, 237, 0.08)',
+    border: 'rgba(124, 58, 237, 0.26)',
+    badgeBg: '#ede9fe',
+    swatch: '#8b5cf6',
+  },
+  neutral: {
+    label: 'Neutral',
+    bg: 'rgba(100, 116, 139, 0.08)',
+    border: 'rgba(100, 116, 139, 0.24)',
+    badgeBg: '#f1f5f9',
+    swatch: '#64748b',
+  },
+};
+
+export const CALLOUT_EMOJIS = ['💡', '📌', '⚠️', '✅', '🔥', '📝', '🚀', '🎯', '💬', '❓'] as const;
+
+export const CODE_BLOCK_LANGUAGES = [
+  { value: '', label: 'Plain text' },
+  { value: 'typescript', label: 'TypeScript' },
+  { value: 'javascript', label: 'JavaScript' },
+  { value: 'python', label: 'Python' },
+  { value: 'sql', label: 'SQL' },
+  { value: 'go', label: 'Go' },
+  { value: 'rust', label: 'Rust' },
+  { value: 'java', label: 'Java' },
+  { value: 'bash', label: 'Bash / Shell' },
+  { value: 'json', label: 'JSON' },
+  { value: 'html', label: 'HTML' },
+  { value: 'css', label: 'CSS' },
+  { value: 'yaml', label: 'YAML' },
+  { value: 'markdown', label: 'Markdown' },
+  { value: 'mermaid', label: 'Mermaid Diagram' },
+  { value: 'cpp', label: 'C / C++' },
+] as const;
 
 export const AUTOSAVE_DELAY_MS = 1400;
 export const slashMenuWidth = 280;

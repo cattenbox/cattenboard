@@ -175,7 +175,9 @@ export function textToArticleBlocks(text: string): JSONContent[] {
   let paragraph: string[] = [];
   let bulletItems: string[] = [];
   let orderedItems: string[] = [];
+  let taskItems: Array<{ checked: boolean; text: string }> = [];
   let codeLines: string[] = [];
+  let codeLanguage = '';
   let inCode = false;
 
   const textNode = (value: string): JSONContent[] => (value ? parseInlineMarkdown(value) : []);
@@ -239,10 +241,23 @@ export function textToArticleBlocks(text: string): JSONContent[] {
     });
     orderedItems = [];
   };
+  const flushTaskList = () => {
+    if (!taskItems.length) return;
+    blocks.push({
+      type: 'taskList',
+      content: taskItems.map((item) => ({
+        type: 'taskItem',
+        attrs: { checked: item.checked },
+        content: [{ type: 'paragraph', content: textNode(item.text) }],
+      })),
+    });
+    taskItems = [];
+  };
   const flushLooseBlocks = () => {
     flushParagraph();
     flushBulletList();
     flushOrderedList();
+    flushTaskList();
   };
 
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
@@ -253,12 +268,15 @@ export function textToArticleBlocks(text: string): JSONContent[] {
       if (inCode) {
         blocks.push({
           type: 'codeBlock',
+          ...(codeLanguage ? { attrs: { language: codeLanguage } } : {}),
           content: rawTextNode(codeLines.join('\n')),
         });
         codeLines = [];
+        codeLanguage = '';
         inCode = false;
       } else {
         flushLooseBlocks();
+        codeLanguage = trimmed.slice(3).trim().split(/\s+/)[0]?.toLowerCase() ?? '';
         inCode = true;
       }
       continue;
@@ -309,10 +327,23 @@ export function textToArticleBlocks(text: string): JSONContent[] {
       continue;
     }
 
+    const taskMatch = trimmed.match(/^[-*+]\s+\[([ xX])\]\s+(.+)$/);
+    if (taskMatch) {
+      flushParagraph();
+      flushBulletList();
+      flushOrderedList();
+      taskItems.push({
+        checked: taskMatch[1].toLowerCase() === 'x',
+        text: taskMatch[2].trim(),
+      });
+      continue;
+    }
+
     const unordered = trimmed.match(/^[-*+]\s+(.+)$/);
     if (unordered) {
       flushParagraph();
       flushOrderedList();
+      flushTaskList();
       bulletItems.push(unordered[1].trim());
       continue;
     }
@@ -321,18 +352,21 @@ export function textToArticleBlocks(text: string): JSONContent[] {
     if (ordered) {
       flushParagraph();
       flushBulletList();
+      flushTaskList();
       orderedItems.push(ordered[1].trim());
       continue;
     }
 
     flushBulletList();
     flushOrderedList();
+    flushTaskList();
     paragraph.push(trimmed);
   }
 
   if (inCode) {
     blocks.push({
       type: 'codeBlock',
+      ...(codeLanguage ? { attrs: { language: codeLanguage } } : {}),
       content: rawTextNode(codeLines.join('\n')),
     });
   }
@@ -363,6 +397,7 @@ export function looksLikeMarkdown(text: string): boolean {
     if (trimmed.startsWith('```')) return true;
     if (/^#{1,6}\s+\S/.test(trimmed)) return true;
     if (/^>\s+\S/.test(trimmed)) return true;
+    if (/^[-*+]\s+\[[ xX]\]\s+\S/.test(trimmed)) return true;
     if (/^[-*+]\s+\S/.test(trimmed)) return true;
     if (/^\d+[.)]\s+\S/.test(trimmed)) return true;
     if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) return true;

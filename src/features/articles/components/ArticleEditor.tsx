@@ -13,7 +13,7 @@ import { TableRow } from '@tiptap/extension-table-row';
 import { TextStyle } from '@tiptap/extension-text-style';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import { Check, ClipboardCopy, Code2, Copy, FolderOpen, Heading1, Heading2, Heading3, ImagePlus, List as ListIcon, ListOrdered, MessageSquare, Minus, Pilcrow, Quote, Save, Share2, Sparkles, Table2, X } from 'lucide-react';
+import { Check, CheckSquare, ChevronRight, ClipboardCopy, Code2, Columns2, Copy, Download, FolderOpen, Heading1, Heading2, Heading3, ImagePlus, List as ListIcon, ListOrdered, Maximize2, MessageSquare, Minimize2, Minus, Pilcrow, Quote, Save, Search, Share2, Sparkles, Table2, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Extension, type JSONContent } from '@tiptap/core';
 import { Plugin } from '@tiptap/pm/state';
@@ -24,19 +24,24 @@ import { readAiErrorMessage } from '@/lib/apiErrors';
 import { useAppContext } from '@/AppContext';
 import type { ArticleDocument, BoardSummary } from '@/types';
 import { emptyContent, createArticleId, extractEmbeddedBoardIds, looksLikeMarkdown, makeExcerpt, textToArticleBlocks } from '../articleContent';
+import { extractArticleHeadings } from '../articleHeadings';
 import { articleJsonToMarkdown } from '../articleMarkdown';
 import { hasUnsavedChanges, isSaveShortcut, resolveSaveStatusLabel } from '../articleSaveState';
 import { AUTOSAVE_DELAY_MS, closedSlashMenu, highlightColors, slashMenuMaxHeight, slashMenuWidth, textColors } from '../articleEditorConfig';
 import type { SlashCommand, SlashMenuState } from '../articleEditorConfig';
-import { BoardEmbedNode, CalloutNode } from '../articleEditorExtensions';
-import { canApplyRewrite, countArticleWords, mapRewriteRange } from '../articleStats';
+import { BoardEmbedNode, CalloutNode, ColumnNode, ColumnsNode, EnhancedCodeBlockNode, TaskItemNode, TaskListNode, ToggleBlockNode } from '../articleEditorExtensions';
+import { canApplyRewrite, countArticleWords, estimateReadingMinutes, mapRewriteRange } from '../articleStats';
 import { filterSlashCommands, nextSlashIndex, slashMenuKeyAction } from '../slashCommands';
 import type { ArticleLibraryProps } from '../types';
 import { useDismiss } from '../useDismiss';
+import { ArticleBlockHandle } from './ArticleBlockHandle';
 import { ArticleBubbleMenu } from './ArticleBubbleMenu';
+import { ArticleFindReplaceBar } from './ArticleFindReplaceBar';
 import { ArticleLinkPopover, articleLinkPopoverWidth } from './ArticleLinkPopover';
+import { ArticleOutlinePanel } from './ArticleOutlinePanel';
 import { ArticleRewritePreview, articleRewritePreviewMaxHeight, articleRewritePreviewWidth } from './ArticleRewritePreview';
 import { ArticleEditorSkeleton } from './ArticleSkeletons';
+import { ArticleTableToolbar } from './ArticleTableToolbar';
 
 const articleEditorSurfaceClassName = [
   'min-h-[420px] text-base leading-7 text-slate-800 outline-none',
@@ -184,7 +189,10 @@ export function ArticleEditor({
 
   const editor = useEditor({
     extensions: [
-      StarterKit,
+      StarterKit.configure({
+        codeBlock: false,
+      }),
+      EnhancedCodeBlockNode,
       Link.configure({
         openOnClick: false,
       }),
@@ -210,6 +218,11 @@ export function ArticleEditor({
       MarkdownPaste,
       BoardEmbedNode,
       CalloutNode,
+      TaskListNode,
+      TaskItemNode,
+      ToggleBlockNode,
+      ColumnNode,
+      ColumnsNode,
     ],
     content: emptyContent,
     editorProps: {
@@ -325,6 +338,34 @@ export function ArticleEditor({
     if (command === 'ordered') {
       chain = chain.toggleOrderedList();
     }
+    if (command === 'task') {
+      chain = chain.insertContent({
+        type: 'taskList',
+        content: [
+          {
+            type: 'taskItem',
+            attrs: { checked: false },
+            content: [{ type: 'paragraph' }],
+          },
+        ],
+      });
+    }
+    if (command === 'toggle') {
+      chain = chain.insertContent({
+        type: 'toggleBlock',
+        attrs: { summary: '', open: true },
+        content: [{ type: 'paragraph' }],
+      });
+    }
+    if (command === 'columns') {
+      chain = chain.insertContent({
+        type: 'columns',
+        content: [
+          { type: 'column', content: [{ type: 'paragraph' }] },
+          { type: 'column', content: [{ type: 'paragraph' }] },
+        ],
+      });
+    }
     if (command === 'quote') {
       chain = chain.toggleBlockquote();
     }
@@ -337,6 +378,7 @@ export function ArticleEditor({
     if (command === 'callout') {
       chain = chain.insertContent({
         type: 'callout',
+        attrs: { emoji: '💡', tone: 'info' },
         content: [
           {
             type: 'text',
@@ -373,6 +415,9 @@ export function ArticleEditor({
     { id: 'heading3', label: t.commandHeading3, description: t.commandHeading3Description, icon: Heading3 },
     { id: 'bullet', label: t.commandBulletedList, description: t.commandBulletedListDescription, icon: ListIcon },
     { id: 'ordered', label: t.commandNumberedList, description: t.commandNumberedListDescription, icon: ListOrdered },
+    { id: 'task', label: t.commandTaskList, description: t.commandTaskListDescription, icon: CheckSquare },
+    { id: 'toggle', label: t.commandToggleBlock, description: t.commandToggleBlockDescription, icon: ChevronRight },
+    { id: 'columns', label: t.commandColumns, description: t.commandColumnsDescription, icon: Columns2 },
     { id: 'quote', label: t.commandQuote, description: t.commandQuoteDescription, icon: Quote },
     { id: 'code', label: t.commandCode, description: t.commandCodeDescription, icon: Code2 },
     { id: 'divider', label: t.commandDivider, description: t.commandDividerDescription, icon: Minus },
@@ -1020,6 +1065,87 @@ export function ArticleEditor({
     onConsumedAppendBlocks?.(pendingAppendBlocks.id);
   }, [articleLoading, editor, markArticleDirty, onConsumedAppendBlocks, pendingAppendBlocks]);
 
+  const surfaceWrapperRef = useRef<HTMLDivElement>(null);
+  const [findReplaceOpen, setFindReplaceOpen] = useState(false);
+  const [outlineOpen, setOutlineOpen] = useState(() => {
+    try {
+      return localStorage.getItem('whiteboard-article-outline-open') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [widePage, setWidePage] = useState(() => {
+    try {
+      return localStorage.getItem('whiteboard-article-wide-page') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleOutlineOpen = () => {
+    setOutlineOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('whiteboard-article-outline-open', String(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  };
+
+  const toggleWidePage = () => {
+    setWidePage((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('whiteboard-article-wide-page', String(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && (event.key === 'h' || event.key === 'H')) {
+        event.preventDefault();
+        setFindReplaceOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const headings = useMemo(
+    () => (editor && !articleLoading ? extractArticleHeadings(editor.getJSON()) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [articleChangeVersion, articleLoading, currentArticleId, editor],
+  );
+  const readingMinutes = useMemo(() => estimateReadingMinutes(wordCount), [wordCount]);
+
+  const scrollToEditorHeading = (index: number) => {
+    if (!editor) return;
+    const nodes = editor.view.dom.querySelectorAll('h1, h2, h3');
+    nodes[index]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+
+  const downloadArticleMarkdown = () => {
+    if (!editor) return;
+    const md = `# ${title.trim() || t.untitledArticle}\n\n${articleJsonToMarkdown(editor.getJSON())}\n`;
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const safeName = (title.trim() || 'article').replace(/[\\/:*?"<>|]+/g, '-').slice(0, 60);
+    link.href = url;
+    link.download = `${safeName || 'article'}.md`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    onNotify?.(t.exported, 'success');
+  };
+
   const handleSendSelectionToCanvas = () => {
     if (!editor || !onSendSelectionToCanvas) return;
     const { from, to, empty } = editor.state.selection;
@@ -1044,27 +1170,47 @@ export function ArticleEditor({
     onConvertSelectionToDiagram(plainText);
   };
 
+  const fullPageGridClass = widePage
+    ? 'grid min-h-[calc(100vh-150px)] w-full grid-cols-[auto_minmax(0,1180px)_192px] items-start justify-center gap-4 p-0 max-[1280px]:grid-cols-[minmax(0,1180px)_192px] max-[1100px]:grid-cols-1'
+    : 'grid min-h-[calc(100vh-150px)] w-full grid-cols-[auto_minmax(0,860px)_192px] items-start justify-center gap-4 p-0 max-[1280px]:grid-cols-[minmax(0,860px)_192px] max-[1100px]:grid-cols-1';
+
   return (
-    <section
-      className={
-        compactMode
-          ? 'flex flex-col gap-3 p-0'
-          : 'grid min-h-[calc(100vh-150px)] w-full grid-cols-[minmax(0,860px)_192px] items-start justify-center gap-4 p-0 max-[1100px]:grid-cols-1'
-      }
-    >
+    <section className={compactMode ? 'flex flex-col gap-3 p-0' : fullPageGridClass}>
+      {!compactMode ? (
+        <ArticleOutlinePanel
+          headings={headings}
+          wordCount={wordCount}
+          open={outlineOpen}
+          onToggleOpen={toggleOutlineOpen}
+          onSelectHeading={scrollToEditorHeading}
+          t={t}
+        />
+      ) : null}
+
       <div
         className={
           compactMode
             ? 'w-full rounded-xl border border-slate-200/80 bg-white/95 p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900'
-            : 'mx-auto w-full rounded-lg border border-slate-200 bg-white p-10 shadow-sm max-[680px]:p-5'
+            : 'mx-auto w-full rounded-lg border border-slate-200 bg-white p-10 shadow-sm max-[680px]:p-5 dark:border-slate-800 dark:bg-slate-900'
         }
         aria-busy={articleLoading}
       >
         {articleLoading ? <ArticleEditorSkeleton /> : null}
-        <div className={articleLoading ? 'hidden' : undefined}>
+        <div ref={surfaceWrapperRef} className={articleLoading ? 'hidden' : `relative ${compactMode ? '' : 'md:pl-10'}`}>
+          {editor && findReplaceOpen && !articleLoading ? (
+            <ArticleFindReplaceBar
+              editor={editor}
+              docVersion={articleChangeVersion}
+              onClose={() => setFindReplaceOpen(false)}
+              t={t}
+            />
+          ) : null}
+          {editor && !articleLoading ? (
+            <ArticleTableToolbar editor={editor} disabled={toolbarDisabled} t={t} />
+          ) : null}
           <Textarea
             ref={titleInputRef}
-            className="mb-6 w-full resize-none border-0 bg-transparent p-0 text-3xl font-black leading-[1.08] text-slate-950 shadow-none outline-none focus-visible:ring-0 md:text-5xl max-[680px]:text-3xl"
+            className="mb-6 w-full resize-none border-0 bg-transparent p-0 text-3xl font-black leading-[1.08] text-slate-950 shadow-none outline-none focus-visible:ring-0 md:text-5xl max-[680px]:text-3xl dark:text-slate-50"
             value={title}
             rows={1}
             aria-label={t.articleTitle}
@@ -1081,6 +1227,14 @@ export function ArticleEditor({
               }
             }}
           />
+          {editor && !compactMode && !articleLoading ? (
+            <ArticleBlockHandle
+              editor={editor}
+              surfaceWrapperRef={surfaceWrapperRef}
+              disabled={toolbarDisabled}
+              t={t}
+            />
+          ) : null}
           {editor ? <EditorContent editor={editor} /> : null}
         </div>
         {editor && !articleLoading ? (
@@ -1240,7 +1394,11 @@ export function ArticleEditor({
           <span className="min-h-4 text-xs font-semibold text-slate-500" aria-live="polite">
             {saveStatusLabel}
           </span>
-          {!articleLoading ? <span className="text-xs text-slate-500">{t.wordCount(wordCount)}</span> : null}
+          {!articleLoading ? (
+            <span className="text-xs text-slate-500">
+              {t.wordCount(wordCount)} · {t.readingMinutes(readingMinutes)}
+            </span>
+          ) : null}
         </div>
         <Button type="button" className="w-full justify-start" disabled={articleLoading || saving || sharing} title={`${t.save} (⌘S / Ctrl+S)`} onClick={() => void saveArticle('manual')}>
           <Save size={16} />
@@ -1254,6 +1412,29 @@ export function ArticleEditor({
           <ClipboardCopy size={16} />
           {t.copyMarkdown}
         </Button>
+        {!compactMode ? (
+          <>
+            <Button type="button" className="w-full justify-start" variant="outline" disabled={articleLoading} title={t.downloadMarkdown} onClick={downloadArticleMarkdown}>
+              <Download size={16} />
+              {t.downloadMarkdown}
+            </Button>
+            <Button
+              type="button"
+              className="w-full justify-start"
+              variant={findReplaceOpen ? 'secondary' : 'outline'}
+              disabled={articleLoading}
+              title={`${t.articleFindReplace} (⌘H / Ctrl+H)`}
+              onClick={() => setFindReplaceOpen((prev) => !prev)}
+            >
+              <Search size={16} />
+              {t.articleFindReplace}
+            </Button>
+            <Button type="button" className="w-full justify-start" variant="outline" disabled={articleLoading} onClick={toggleWidePage}>
+              {widePage ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+              {widePage ? t.articlePageWidthStandard : t.articlePageWidthWide}
+            </Button>
+          </>
+        ) : null}
         {publicArticleUrl ? (
           <div className="grid gap-2 max-[1100px]:col-span-3 max-[680px]:col-span-1">
             <span className="text-xs font-semibold text-slate-500">{t.publicLink}</span>

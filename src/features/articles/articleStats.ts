@@ -22,3 +22,8 @@ export function countArticleWords(text: string): number {
   const wordCount = text.replace(cjkCharacterPattern, ' ').match(wordPattern)?.length ?? 0;
   return cjkCount + wordCount;
 }
+
+export function estimateReadingMinutes(wordCount: number): number {
+  if (wordCount <= 0) return 1;
+  return Math.max(1, Math.ceil(wordCount / 260));
+}

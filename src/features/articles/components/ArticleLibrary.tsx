@@ -1,5 +1,7 @@
-import { SignedIn, SignedOut, UserButton } from '@clerk/clerk-react';
-import { ArrowLeft } from 'lucide-react';
+import { SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
+import { useQuery } from '@tanstack/react-query';
+import { ArrowLeft, FilePlus2, FileText } from 'lucide-react';
+import { useAppContext } from '@/AppContext';
 import { AuthPanel } from '@/components/AuthPanel';
 import {
   Sidebar,
@@ -32,6 +34,7 @@ import {
   subpageHeaderClassName,
 } from '@/features/home/components/homeStyles';
 import { ResizableSidebarProvider } from '@/features/home/components/ResizableSidebar';
+import type { ArticleSummary } from '@/types';
 import { createArticleId } from '../articleContent';
 import type { ArticleLibraryProps } from '../types';
 import { ArticleEditor } from './ArticleEditor';
@@ -39,8 +42,91 @@ import { ArticleEditor } from './ArticleEditor';
 export { ArticleEditor } from './ArticleEditor';
 export { ArticleList } from './ArticleList';
 
+function WorkspaceArticlesSwitcher({
+  apiEndpoint,
+  activeArticleId,
+  labelsVisible,
+  onOpenArticle,
+  t,
+}: {
+  apiEndpoint?: string;
+  activeArticleId?: string;
+  labelsVisible: boolean;
+  onOpenArticle: (articleId: string) => void;
+  t: ArticleLibraryProps['t'];
+}) {
+  const { getToken } = useAuth();
+  const { workspaceId, projectId } = useAppContext();
+  const endpoint = apiEndpoint?.replace(/\/$/, '');
+
+  const articlesQuery = useQuery({
+    queryKey: ['articles', endpoint, workspaceId, projectId],
+    enabled: Boolean(endpoint),
+    queryFn: async () => {
+      if (!endpoint) return [];
+      const token = workspaceId !== 'default' ? await getToken({ organizationId: workspaceId }) : await getToken();
+      const res = await fetch(
+        `${endpoint}/articles?workspaceId=${encodeURIComponent(workspaceId)}&projectId=${encodeURIComponent(projectId)}`,
+        { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+      );
+      if (!res.ok) return [];
+      const data = (await res.json()) as { articles?: ArticleSummary[] };
+      return data.articles ?? [];
+    },
+  });
+
+  const list = articlesQuery.data ?? [];
+
+  return (
+    <>
+      <SidebarMenuItem>
+        <SidebarMenuButton
+          type="button"
+          className={getRailButtonClassName(labelsVisible)}
+          title={t.newArticle}
+          aria-label={t.newArticle}
+          onClick={() => onOpenArticle(createArticleId())}
+        >
+          <FilePlus2 size={16} />
+          <span>{t.newArticle}</span>
+        </SidebarMenuButton>
+      </SidebarMenuItem>
+
+      {labelsVisible && list.length > 0 ? (
+        <div className="mt-3 border-t border-slate-200/70 pt-2 dark:border-slate-800">
+          <div className="px-2.5 pb-1 text-[10px] font-black uppercase tracking-wider text-slate-400">
+            {t.articles}
+          </div>
+          <div className="grid max-h-[52vh] gap-0.5 overflow-y-auto pr-0.5">
+            {list.map((item) => {
+              const active = item.articleId === activeArticleId;
+              return (
+                <button
+                  key={item.articleId}
+                  type="button"
+                  onClick={() => onOpenArticle(item.articleId)}
+                  title={item.title || t.untitledArticle}
+                  className={`flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                    active
+                      ? 'bg-[rgba(var(--theme-rgb),0.12)] font-bold text-[color:var(--theme)]'
+                      : 'font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <FileText size={13} className="shrink-0 opacity-75" />
+                  <span className="truncate">{item.title || t.untitledArticle}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 export function ArticleLibrary(props: ArticleLibraryProps) {
   const { authEnabled, language, onBack, onLanguageChange, t } = props;
+  const resolvedArticleId = props.articleId || createArticleId();
 
   if (!authEnabled) {
     return (
@@ -86,6 +172,13 @@ export function ArticleLibrary(props: ArticleLibraryProps) {
                         <span>{t.backToBoards}</span>
                       </SidebarMenuButton>
                     </SidebarMenuItem>
+                    <WorkspaceArticlesSwitcher
+                      apiEndpoint={props.apiEndpoint}
+                      activeArticleId={resolvedArticleId}
+                      labelsVisible={labelsVisible}
+                      onOpenArticle={props.onOpenArticle}
+                      t={t}
+                    />
                   </SidebarMenu>
                 </SidebarContent>
                 <SidebarFooter className={sidebarContentClassName}>
@@ -114,7 +207,7 @@ export function ArticleLibrary(props: ArticleLibraryProps) {
                 </header>
                 <div className={subpageContentClassName}>
                   <ArticleEditor
-                    articleId={props.articleId || createArticleId()}
+                    articleId={resolvedArticleId}
                     authEnabled={props.authEnabled}
                     apiEndpoint={props.apiEndpoint}
                     language={props.language}

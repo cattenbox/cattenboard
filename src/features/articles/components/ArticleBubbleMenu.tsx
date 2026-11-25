@@ -2,7 +2,7 @@ import type { Dispatch, SetStateAction } from 'react';
 import type { Editor } from '@tiptap/core';
 import { useEditorState } from '@tiptap/react';
 import { BubbleMenu } from '@tiptap/react/menus';
-import { Bold, GitBranch, ImagePlus, Italic, Link as LinkIcon, List as ListIcon, ListOrdered, Minus, Palette, PanelsTopLeft, Quote, Sparkles, Table2 } from 'lucide-react';
+import { Bold, CheckSquare, GitBranch, ImagePlus, Italic, Link as LinkIcon, List as ListIcon, ListOrdered, Minus, Palette, PanelsTopLeft, Quote, Sparkles, Table2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import type { Messages } from '@/i18n';
@@ -87,6 +87,40 @@ export function ArticleBubbleMenu({
       </Button>
       <Button type="button" variant="ghost" size="icon-sm" title={t.commandNumberedList} aria-label={t.commandNumberedList} {...toggleButtonState(formatState.orderedList)} disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleOrderedList().run()}>
         <ListOrdered size={14} />
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        title={t.commandTaskList}
+        aria-label={t.commandTaskList}
+        {...toggleButtonState(editor.isActive('taskList'))}
+        disabled={toolbarDisabled}
+        onClick={() => {
+          if (editor.isActive('taskList')) {
+            editor.chain().focus().liftListItem('taskItem').run();
+          } else {
+            const { from, to } = editor.state.selection;
+            const text = editor.state.doc.textBetween(from, to, ' ').trim();
+            editor
+              .chain()
+              .focus()
+              .deleteSelection()
+              .insertContent({
+                type: 'taskList',
+                content: [
+                  {
+                    type: 'taskItem',
+                    attrs: { checked: false },
+                    content: [{ type: 'paragraph', content: text ? [{ type: 'text', text }] : undefined }],
+                  },
+                ],
+              })
+              .run();
+          }
+        }}
+      >
+        <CheckSquare size={14} />
       </Button>
       <Button type="button" variant="ghost" size="icon-sm" title={t.commandQuote} aria-label={t.commandQuote} {...toggleButtonState(formatState.blockquote)} disabled={toolbarDisabled} onClick={() => editor.chain().focus().toggleBlockquote().run()}>
         <Quote size={14} />

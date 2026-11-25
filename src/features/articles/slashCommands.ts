@@ -1,6 +1,6 @@
 import type { SlashCommand } from './articleEditorConfig';
 
-// English shorthands so `/h1`, `/list`, `/table` work in every UI language.
+// English shorthands so `/h1`, `/list`, `/table`, `/todo`, `/columns` work in every UI language.
 export const slashCommandKeywords: Record<SlashCommand, readonly string[]> = {
   ai: ['ai', 'write', 'generate'],
   paragraph: ['p', 'paragraph', 'text'],
@@ -9,10 +9,13 @@ export const slashCommandKeywords: Record<SlashCommand, readonly string[]> = {
   heading3: ['h3', 'heading3'],
   bullet: ['ul', 'bullet', 'list', 'unordered'],
   ordered: ['ol', 'ordered', 'numbered', 'list'],
+  task: ['todo', 'task', 'check', 'checkbox'],
+  toggle: ['toggle', 'details', 'fold', 'faq'],
+  columns: ['columns', 'column', 'col', 'grid2', 'split'],
   quote: ['quote', 'blockquote'],
   code: ['code', 'codeblock', 'pre'],
   divider: ['hr', 'divider', 'line', 'separator'],
-  callout: ['callout', 'note', 'tip'],
+  callout: ['callout', 'note', 'tip', 'highlight'],
   image: ['img', 'image', 'picture', 'photo'],
   table: ['table', 'grid'],
   board: ['board', 'canvas', 'whiteboard', 'embed'],

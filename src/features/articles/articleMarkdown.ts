@@ -56,7 +56,34 @@ function serializeList(node: JSONContent, ordered: boolean, depth: number): stri
     .map((item, index) => {
       const marker = ordered ? `${start + index}.` : '-';
       const parts = (item.content ?? []).map((child) => {
-        const nested = child.type === 'bulletList' || child.type === 'orderedList';
+        const nested = child.type === 'bulletList' || child.type === 'orderedList' || child.type === 'taskList';
+        return { text: serializeBlock(child, depth + 1), nested };
+      });
+      const [first = { text: '', nested: false }, ...rest] = parts;
+      const continuation = rest
+        .filter((part) => part.text.length > 0)
+        .map((part) =>
+          part.nested
+            ? part.text
+            : part.text
+                .split('\n')
+                .map((line) => `${indent}  ${line}`)
+                .join('\n'),
+        )
+        .join('\n');
+      return `${indent}${marker} ${first.text}${continuation ? `\n${continuation}` : ''}`;
+    })
+    .join('\n');
+}
+
+function serializeTaskList(node: JSONContent, depth: number): string {
+  const indent = '  '.repeat(depth);
+  return (node.content ?? [])
+    .map((item) => {
+      const checked = Boolean(item.attrs?.checked);
+      const marker = checked ? '- [x]' : '- [ ]';
+      const parts = (item.content ?? []).map((child) => {
+        const nested = child.type === 'bulletList' || child.type === 'orderedList' || child.type === 'taskList';
         return { text: serializeBlock(child, depth + 1), nested };
       });
       const [first = { text: '', nested: false }, ...rest] = parts;
@@ -115,8 +142,9 @@ function serializeBlock(node: JSONContent, listDepth = 0): string {
         .join('\n');
     case 'codeBlock': {
       const code = (node.content ?? []).map((child) => child.text ?? '').join('');
+      const lang = typeof node.attrs?.language === 'string' && node.attrs.language !== 'plaintext' ? node.attrs.language.trim() : '';
       const fence = code.includes('```') ? '````' : '```';
-      return `${fence}\n${code}${code.endsWith('\n') ? '' : '\n'}${fence}`;
+      return `${fence}${lang}\n${code}${code.endsWith('\n') ? '' : '\n'}${fence}`;
     }
     case 'horizontalRule':
       return '---';
@@ -124,15 +152,38 @@ function serializeBlock(node: JSONContent, listDepth = 0): string {
       return serializeList(node, false, listDepth);
     case 'orderedList':
       return serializeList(node, true, listDepth);
+    case 'taskList':
+      return serializeTaskList(node, listDepth);
     case 'table':
       return serializeTable(node);
     case 'image':
       return serializeInline([node]);
-    case 'callout':
-      return serializeInline(node.content)
+    case 'callout': {
+      const emoji = typeof node.attrs?.emoji === 'string' && node.attrs.emoji && node.attrs.emoji !== 'i' ? `${node.attrs.emoji} ` : '';
+      const body = serializeInline(node.content);
+      return `${emoji}${body}`
         .split('\n')
         .map((line) => `> ${line}`)
         .join('\n');
+    }
+    case 'toggleBlock': {
+      const summary = typeof node.attrs?.summary === 'string' && node.attrs.summary.trim() ? node.attrs.summary.trim() : 'Details';
+      const inner = (node.content ?? [])
+        .map((child) => serializeBlock(child))
+        .filter(Boolean)
+        .join('\n\n');
+      return `<details>\n<summary>${summary}</summary>\n\n${inner}\n</details>`;
+    }
+    case 'columns':
+      return (node.content ?? [])
+        .map((col) =>
+          (col.content ?? [])
+            .map((child) => serializeBlock(child))
+            .filter(Boolean)
+            .join('\n\n'),
+        )
+        .filter(Boolean)
+        .join('\n\n');
     case 'boardEmbed': {
       const name = typeof node.attrs?.name === 'string' && node.attrs.name ? node.attrs.name : 'Untitled board';
       return `**Board:** ${name}`;
