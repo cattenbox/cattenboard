@@ -28,7 +28,7 @@ import { hasUnsavedChanges, isSaveShortcut, resolveSaveStatusLabel } from '../ar
 import { AUTOSAVE_DELAY_MS, closedSlashMenu, highlightColors, slashMenuMaxHeight, slashMenuWidth, textColors } from '../articleEditorConfig';
 import type { SlashCommand, SlashMenuState } from '../articleEditorConfig';
 import { BoardEmbedNode, CalloutNode } from '../articleEditorExtensions';
-import { canApplyRewrite } from '../articleStats';
+import { canApplyRewrite, mapRewriteRange } from '../articleStats';
 import { filterSlashCommands, nextSlashIndex, slashMenuKeyAction } from '../slashCommands';
 import type { ArticleLibraryProps } from '../types';
 import { useDismiss } from '../useDismiss';
@@ -138,7 +138,11 @@ export function ArticleEditor({
   const slashKeyHandlerRef = useRef<(event: KeyboardEvent) => boolean>(() => false);
   const slashMenuRef = useRef<HTMLDivElement>(null);
   const [linkPopover, setLinkPopover] = useState<{ url: string; hasLink: boolean; x: number; y: number } | null>(null);
-  const [rewritePreview, setRewritePreview] = useState<{ from: number; to: number; original: string; text: string; x: number; y: number } | null>(null);
+  const [rewritePreview, setRewritePreview] = useState<{ original: string; text: string; x: number; y: number } | null>(null);
+  // The range the pending AI rewrite targets, kept attached to its text across edits. Null when stale.
+  const rewriteRangeRef = useRef<{ from: number; to: number } | null>(null);
+  // Bumped whenever a pending rewrite must be abandoned (new request, article switch).
+  const rewriteRequestRef = useRef(0);
   const boardPickerRef = useRef<HTMLDivElement>(null);
   const aiPromptRef = useRef<HTMLDivElement>(null);
   useDismiss(boardPickerOpen, () => setBoardPickerOpen(false), boardPickerRef);
@@ -200,6 +204,7 @@ export function ArticleEditor({
           setAiPromptOpen(false);
           setColorMenuOpen(null);
           setLinkPopover(null);
+          rewriteRangeRef.current = null;
           setRewritePreview(null);
           return true;
         }
@@ -755,6 +760,9 @@ export function ArticleEditor({
       return;
     }
 
+    const requestId = ++rewriteRequestRef.current;
+    rewriteRangeRef.current = { from, to };
+    setRewritePreview(null);
     setOptimizing(true);
     onNotify?.(t.optimizingText, 'loading');
     try {
@@ -778,16 +786,18 @@ export function ArticleEditor({
       const data = (await response.json()) as { text?: string };
       if (!data.text) throw new Error('Missing optimized text');
 
+      // The article changed while the request was running: drop the result.
+      if (requestId !== rewriteRequestRef.current) return;
       // The user may have edited the document while the request was running.
-      if (!canApplyRewrite(readRangeText(from, to), selectedText)) throw new Error(t.rewriteSelectionChanged);
+      const range = rewriteRangeRef.current;
+      if (!range || !canApplyRewrite(readRangeText(range.from, range.to), selectedText)) throw new Error(t.rewriteSelectionChanged);
+      const { from: rangeFrom, to: rangeTo } = range;
 
-      const start = editor.view.coordsAtPos(from);
-      const end = editor.view.coordsAtPos(to);
+      const start = editor.view.coordsAtPos(rangeFrom);
+      const end = editor.view.coordsAtPos(rangeTo);
       const margin = 12;
       const opensUp = end.bottom + 8 + articleRewritePreviewMaxHeight > window.innerHeight;
       setRewritePreview({
-        from,
-        to,
         original: selectedText,
         text: data.text,
         x: Math.min(Math.max(start.left, margin), window.innerWidth - articleRewritePreviewWidth - margin),
@@ -804,17 +814,20 @@ export function ArticleEditor({
   const acceptRewrite = () => {
     if (!editor || !rewritePreview) return;
 
-    const { from, to, original, text } = rewritePreview;
+    const { original, text } = rewritePreview;
+    const range = rewriteRangeRef.current;
+    rewriteRangeRef.current = null;
     setRewritePreview(null);
-    if (!canApplyRewrite(readRangeText(from, to), original)) {
+    if (!range || !canApplyRewrite(readRangeText(range.from, range.to), original)) {
       onNotify?.(t.rewriteSelectionChanged, 'warning');
       return;
     }
-    editor.chain().focus().insertContentAt({ from, to }, text).run();
+    editor.chain().focus().insertContentAt(range, text).run();
     onNotify?.(t.textOptimized, 'success');
   };
 
   const discardRewrite = () => {
+    rewriteRangeRef.current = null;
     setRewritePreview(null);
     editor?.commands.focus();
   };
@@ -836,6 +849,23 @@ export function ArticleEditor({
   }, [articleLoading]);
 
   useEffect(() => {
+    if (!editor) return;
+    const followEdits = ({ transaction }: { transaction: { docChanged: boolean; mapping: { map: (pos: number, assoc?: number) => number } } }) => {
+      const range = rewriteRangeRef.current;
+      if (!range || !transaction.docChanged) return;
+      rewriteRangeRef.current = mapRewriteRange(range, (pos, assoc) => transaction.mapping.map(pos, assoc));
+    };
+    editor.on('transaction', followEdits);
+    return () => {
+      editor.off('transaction', followEdits);
+    };
+  }, [editor]);
+
+  useEffect(() => {
+    // A pending rewrite belongs to the previous document.
+    rewriteRequestRef.current += 1;
+    rewriteRangeRef.current = null;
+    setRewritePreview(null);
     if (articleId && editor) {
       void loadArticle(articleId);
     } else if (editor) {
