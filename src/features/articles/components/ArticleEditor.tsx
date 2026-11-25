@@ -28,11 +28,13 @@ import { hasUnsavedChanges, isSaveShortcut, resolveSaveStatusLabel } from '../ar
 import { AUTOSAVE_DELAY_MS, closedSlashMenu, highlightColors, slashMenuMaxHeight, slashMenuWidth, textColors } from '../articleEditorConfig';
 import type { SlashCommand, SlashMenuState } from '../articleEditorConfig';
 import { BoardEmbedNode, CalloutNode } from '../articleEditorExtensions';
+import { canApplyRewrite } from '../articleStats';
 import { filterSlashCommands, nextSlashIndex, slashMenuKeyAction } from '../slashCommands';
 import type { ArticleLibraryProps } from '../types';
 import { useDismiss } from '../useDismiss';
 import { ArticleBubbleMenu } from './ArticleBubbleMenu';
 import { ArticleLinkPopover, articleLinkPopoverWidth } from './ArticleLinkPopover';
+import { ArticleRewritePreview, articleRewritePreviewMaxHeight, articleRewritePreviewWidth } from './ArticleRewritePreview';
 import { ArticleEditorSkeleton } from './ArticleSkeletons';
 
 const articleEditorSurfaceClassName = [
@@ -136,6 +138,7 @@ export function ArticleEditor({
   const slashKeyHandlerRef = useRef<(event: KeyboardEvent) => boolean>(() => false);
   const slashMenuRef = useRef<HTMLDivElement>(null);
   const [linkPopover, setLinkPopover] = useState<{ url: string; hasLink: boolean; x: number; y: number } | null>(null);
+  const [rewritePreview, setRewritePreview] = useState<{ from: number; to: number; original: string; text: string; x: number; y: number } | null>(null);
   const boardPickerRef = useRef<HTMLDivElement>(null);
   const aiPromptRef = useRef<HTMLDivElement>(null);
   useDismiss(boardPickerOpen, () => setBoardPickerOpen(false), boardPickerRef);
@@ -197,6 +200,7 @@ export function ArticleEditor({
           setAiPromptOpen(false);
           setColorMenuOpen(null);
           setLinkPopover(null);
+          setRewritePreview(null);
           return true;
         }
         if (event.key === 'ArrowUp') {
@@ -732,6 +736,11 @@ export function ArticleEditor({
     t.sharingArticle,
   ]);
 
+  const readRangeText = (from: number, to: number) => {
+    if (!editor || to > editor.state.doc.content.size) return '';
+    return editor.state.doc.textBetween(from, to, '\n');
+  };
+
   const optimizeSelection = async () => {
     if (!endpoint || !editor) {
       onNotify?.(t.noDatabase, 'error');
@@ -769,13 +778,45 @@ export function ArticleEditor({
       const data = (await response.json()) as { text?: string };
       if (!data.text) throw new Error('Missing optimized text');
 
-      editor.chain().focus().insertContent(data.text).run();
-      onNotify?.(t.textOptimized, 'success');
+      // The user may have edited the document while the request was running.
+      if (!canApplyRewrite(readRangeText(from, to), selectedText)) throw new Error(t.rewriteSelectionChanged);
+
+      const start = editor.view.coordsAtPos(from);
+      const end = editor.view.coordsAtPos(to);
+      const margin = 12;
+      const opensUp = end.bottom + 8 + articleRewritePreviewMaxHeight > window.innerHeight;
+      setRewritePreview({
+        from,
+        to,
+        original: selectedText,
+        text: data.text,
+        x: Math.min(Math.max(start.left, margin), window.innerWidth - articleRewritePreviewWidth - margin),
+        y: opensUp ? Math.max(margin, start.top - articleRewritePreviewMaxHeight - 8) : end.bottom + 8,
+      });
+      onNotify?.(t.rewriteReady, 'success');
     } catch (err) {
       onNotify?.(err instanceof Error ? err.message : t.textOptimizeFailed, 'error');
     } finally {
       setOptimizing(false);
     }
+  };
+
+  const acceptRewrite = () => {
+    if (!editor || !rewritePreview) return;
+
+    const { from, to, original, text } = rewritePreview;
+    setRewritePreview(null);
+    if (!canApplyRewrite(readRangeText(from, to), original)) {
+      onNotify?.(t.rewriteSelectionChanged, 'warning');
+      return;
+    }
+    editor.chain().focus().insertContentAt({ from, to }, text).run();
+    onNotify?.(t.textOptimized, 'success');
+  };
+
+  const discardRewrite = () => {
+    setRewritePreview(null);
+    editor?.commands.focus();
   };
 
   useEffect(() => {
@@ -810,7 +851,7 @@ export function ArticleEditor({
     }
   }, [articleId, editor]);
 
-  const toolbarDisabled = !editor || articleLoading || saving || sharing || optimizing || generatingContent;
+  const toolbarDisabled = !editor || articleLoading || saving || sharing || optimizing || generatingContent || rewritePreview !== null;
 
   const dirty = hasUnsavedChanges(articleChangeVersion, lastSavedArticleVersionRef.current);
   const saveStatusLabel = resolveSaveStatusLabel({
@@ -924,6 +965,17 @@ export function ArticleEditor({
               // Outside clicks keep the focus target the user chose; Esc and Cancel return to the editor.
               if (reason !== 'outside') editor.commands.focus();
             }}
+          />
+        ) : null}
+        {rewritePreview && !articleLoading ? (
+          <ArticleRewritePreview
+            original={rewritePreview.original}
+            suggestion={rewritePreview.text}
+            x={rewritePreview.x}
+            y={rewritePreview.y}
+            t={t}
+            onAccept={acceptRewrite}
+            onDiscard={discardRewrite}
           />
         ) : null}
         {aiPromptOpen && !articleLoading ? (
