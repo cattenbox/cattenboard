@@ -53,9 +53,9 @@ export function ShareBoardModal({ apiEndpoint, boardId, workspaceId, articleCoun
   const busy = shareQuery.isLoading || shareMutation.isPending || resetMutation.isPending;
   const publicUrl = share?.publicPath ? `${window.location.origin}${share.publicPath}` : '';
 
-  const updateShare = async (input: { enabled: boolean; includeArticles?: boolean }) => {
+  const updateShare = async (input: { enabled: boolean; includeArticles?: boolean; allowPublicComments?: boolean }) => {
     try {
-      if ((input.enabled && !share) || input.includeArticles === true) {
+      if ((input.enabled && !share) || input.includeArticles === true || input.allowPublicComments === true) {
         if (!(await ensureSaved())) return;
       }
       await shareMutation.mutateAsync(input);
@@ -126,6 +126,19 @@ export function ShareBoardModal({ apiEndpoint, boardId, workspaceId, articleCoun
                 />
               </div>
             ) : null}
+
+            <div className="flex items-start justify-between gap-4">
+              <div className="grid gap-1">
+                <span className="text-sm font-bold text-slate-900">{t.comments}</span>
+                <span className={modalSubtitleClassName}>{t.shareAllowComments}</span>
+              </div>
+              <ShareSwitch
+                checked={Boolean(share?.allowPublicComments)}
+                disabled={busy}
+                label={t.shareAllowComments}
+                onChange={(allowPublicComments) => void updateShare({ enabled: true, allowPublicComments })}
+              />
+            </div>
 
             {confirmingReset ? (
               <div className="grid gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3">

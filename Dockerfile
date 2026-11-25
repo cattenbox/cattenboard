@@ -1,13 +1,40 @@
-FROM oven/bun:1.2.4-alpine
+# Stage 1: Build the Vite SPA bundle
+FROM oven/bun:1.2.4 AS build
+
+WORKDIR /app
+
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
+
+COPY tsconfig.json tsconfig.node.json vite.config.ts components.json index.html ./
+COPY public ./public
+COPY src ./src
+
+# Railway passes service variables as Docker build args when declared here.
+# Leave VITE_API_ENDPOINT unset in single-service Railway deploys so the SPA
+# calls same-origin /api/* automatically without CORS overhead.
+ARG VITE_CLERK_PUBLISHABLE_KEY=""
+ARG VITE_API_ENDPOINT=""
+ARG VITE_SENTRY_DSN=""
+ARG VITE_ANALYTICS_SCRIPT=""
+ARG SENTRY_ORG=""
+ARG SENTRY_PROJECT=""
+ARG SENTRY_AUTH_TOKEN=""
+
+RUN bun run build
+
+# Stage 2: Minimal production runtime serving both API (/api/*) and SPA (dist/)
+FROM oven/bun:1.2.4-slim AS runtime
 
 WORKDIR /app
 
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --production
 
-COPY server/ server/
-COPY scripts/ scripts/
-COPY drizzle/ drizzle/
+COPY --from=build /app/dist ./dist
+COPY server ./server
+COPY scripts ./scripts
+COPY drizzle ./drizzle
 COPY drizzle.config.ts ./
 
 ENV NODE_ENV=production

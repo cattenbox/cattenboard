@@ -28,22 +28,127 @@ export type GeneratedSequenceMessage = {
   type?: string;
 };
 
+export type GeneratedMindmapNode = {
+  id: string;
+  title: string;
+  description?: string;
+  children?: GeneratedMindmapNode[];
+};
+
 export type GeneratedDiagramContent = {
   name: string;
-  type?: 'flowchart' | 'sequence';
+  type?: 'flowchart' | 'sequence' | 'mindmap';
   nodes: GeneratedDiagramNode[];
   edges: GeneratedDiagramEdge[];
   participants?: GeneratedSequenceParticipant[];
   messages?: GeneratedSequenceMessage[];
+  root?: GeneratedMindmapNode;
 };
+
+const MAX_MINDMAP_DEPTH = 5;
+const MAX_MINDMAP_CHILDREN_PER_NODE = 8;
+const MAX_MINDMAP_TOTAL_NODES = 40;
+
+function normalizeMindmapTree(rawRoot: unknown): GeneratedMindmapNode | undefined {
+  const seenIds = new Set<string>();
+  let totalCount = 0;
+
+  const visit = (item: unknown, depth: number, fallbackPrefix: string): GeneratedMindmapNode | undefined => {
+    if (!item || typeof item !== 'object') return undefined;
+    if (depth > MAX_MINDMAP_DEPTH || totalCount >= MAX_MINDMAP_TOTAL_NODES) return undefined;
+
+    const candidate = item as {
+      id?: unknown;
+      title?: unknown;
+      name?: unknown;
+      label?: unknown;
+      description?: unknown;
+      children?: unknown;
+    };
+
+    const rawTitle =
+      typeof candidate.title === 'string' && candidate.title.trim()
+        ? candidate.title.trim()
+        : typeof candidate.name === 'string' && candidate.name.trim()
+          ? candidate.name.trim()
+          : typeof candidate.label === 'string' && candidate.label.trim()
+            ? candidate.label.trim()
+            : '';
+
+    if (!rawTitle) return undefined;
+
+    totalCount += 1;
+    let id = normalizeArticleId(
+      typeof candidate.id === 'string' && candidate.id.trim() ? candidate.id : fallbackPrefix,
+    );
+    if (seenIds.has(id)) {
+      id = `${id}-${totalCount}`;
+    }
+    seenIds.add(id);
+
+    const description =
+      typeof candidate.description === 'string' && candidate.description.trim()
+        ? candidate.description.trim().slice(0, 160)
+        : undefined;
+
+    const rawChildren = Array.isArray(candidate.children)
+      ? candidate.children.slice(0, MAX_MINDMAP_CHILDREN_PER_NODE)
+      : [];
+
+    const children =
+      depth < MAX_MINDMAP_DEPTH
+        ? rawChildren
+            .map((child, idx) => visit(child, depth + 1, `${id}-${idx + 1}`))
+            .filter((child): child is GeneratedMindmapNode => Boolean(child))
+        : [];
+
+    return {
+      id,
+      title: rawTitle.slice(0, 80),
+      ...(description ? { description } : {}),
+      ...(children.length > 0 ? { children } : {}),
+    };
+  };
+
+  return visit(rawRoot, 0, 'root');
+}
 
 export function normalizeGeneratedDiagramContent(value: unknown): GeneratedDiagramContent | undefined {
   if (!value || typeof value !== 'object') return undefined;
 
-  const diagram = value as { name?: unknown; type?: unknown; nodes?: unknown; edges?: unknown; participants?: unknown; messages?: unknown };
+  const diagram = value as {
+    name?: unknown;
+    type?: unknown;
+    nodes?: unknown;
+    edges?: unknown;
+    participants?: unknown;
+    messages?: unknown;
+    root?: unknown;
+  };
   if (typeof diagram.name !== 'string') return undefined;
   const requestedType = typeof diagram.type === 'string' ? diagram.type.toLowerCase().trim() : '';
-  const shouldParseSequence = requestedType === 'sequence' || Array.isArray(diagram.participants) || Array.isArray(diagram.messages);
+
+  const isMindmapType =
+    requestedType === 'mindmap' || requestedType === 'mind-map' || requestedType === 'mind_map';
+  const shouldParseMindmap =
+    isMindmapType || (diagram.root !== undefined && diagram.root !== null && typeof diagram.root === 'object');
+
+  if (shouldParseMindmap) {
+    const normalizedRoot = normalizeMindmapTree(diagram.root);
+    if (normalizedRoot) {
+      return {
+        name: diagram.name.trim().slice(0, 120) || 'Generated mindmap',
+        type: 'mindmap',
+        nodes: [],
+        edges: [],
+        root: normalizedRoot,
+      };
+    }
+    if (isMindmapType) return undefined;
+  }
+
+  const shouldParseSequence =
+    requestedType === 'sequence' || Array.isArray(diagram.participants) || Array.isArray(diagram.messages);
 
   if (shouldParseSequence) {
     const rawParticipants = (Array.isArray(diagram.participants) ? diagram.participants : [])

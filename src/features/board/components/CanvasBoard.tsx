@@ -28,6 +28,7 @@ import { alignShapes, distributeShapes } from '../alignDistribute';
 import type { AlignMode, ArrangeUnit } from '../alignDistribute';
 import { expandIdsToGroups, groupShapes, hasGroupedShape, ungroupShapes } from '../groups';
 import { reorderShapes } from '../zOrder';
+import { enforceFrameStackingOrder, expandIdsWithFrameChildren, frameSelection, rebindShapesToContainingFrames } from '../frames';
 import { isBoxShape, isBoxTool, isTextBearingShape } from '../shapeKinds';
 import { simplifyPoints } from '../simplifyPoints';
 import { CanvasContextMenu } from './CanvasContextMenu';
@@ -99,6 +100,7 @@ const CANVAS_DOUBLE_CLICK_MS = 400;
 const CANVAS_DOUBLE_CLICK_DISTANCE = 6;
 /** A rectangle or ellipse "drawn" with a click gets this size instead of a 1px speck. */
 const DEFAULT_SHAPE_SIZE = { width: 220, height: 132 };
+const DEFAULT_FRAME_SIZE = { width: 480, height: 320 };
 const PNG_EXPORT_PADDING = 32;
 const PNG_EXPORT_MAX_SIDE = 8000;
 const CULLING_MIN_SHAPES = 80;
@@ -168,6 +170,14 @@ export function CanvasBoard({
   onOpenShortcuts,
   onRegisterCommandRunner,
   onInsertImageFiles,
+  onInsertPdfFiles,
+  onInsertVideoFiles,
+  onPasteSpecialText,
+  onOpenBookmark,
+  onOpenVideo,
+  onOpenSubBoard,
+  onOpenPdfPage,
+  onActiveGestureChange,
 }: CanvasBoardProps) {
   const canvasInstructionsId = useId();
   const activeTool: Tool = readOnly ? 'hand' : activeToolProp;
@@ -259,8 +269,50 @@ export function CanvasBoard({
   const touchPointsRef = useRef(new Map<number, Point>());
   const pinchRef = useRef<PinchStart | null>(null);
 
-  const propsRef = useRef({ onShapesChange, onShapesPreview, onSelectionChange, onToolChange, onArticleOpen, onViewportChange, onUndo, onRedo, toolLocked, onToolLockChange, onOpenShortcuts, onInsertImageFiles });
-  propsRef.current = { onShapesChange, onShapesPreview, onSelectionChange, onToolChange, onArticleOpen, onViewportChange, onUndo, onRedo, toolLocked, onToolLockChange, onOpenShortcuts, onInsertImageFiles };
+  const propsRef = useRef({
+    onShapesChange,
+    onShapesPreview,
+    onSelectionChange,
+    onToolChange,
+    onArticleOpen,
+    onViewportChange,
+    onUndo,
+    onRedo,
+    toolLocked,
+    onToolLockChange,
+    onOpenShortcuts,
+    onInsertImageFiles,
+    onInsertPdfFiles,
+    onInsertVideoFiles,
+    onPasteSpecialText,
+    onOpenBookmark,
+    onOpenVideo,
+    onOpenSubBoard,
+    onOpenPdfPage,
+    onActiveGestureChange,
+  });
+  propsRef.current = {
+    onShapesChange,
+    onShapesPreview,
+    onSelectionChange,
+    onToolChange,
+    onArticleOpen,
+    onViewportChange,
+    onUndo,
+    onRedo,
+    toolLocked,
+    onToolLockChange,
+    onOpenShortcuts,
+    onInsertImageFiles,
+    onInsertPdfFiles,
+    onInsertVideoFiles,
+    onPasteSpecialText,
+    onOpenBookmark,
+    onOpenVideo,
+    onOpenSubBoard,
+    onOpenPdfPage,
+    onActiveGestureChange,
+  };
   const activeToolRef = useRef(activeTool);
   activeToolRef.current = activeTool;
   const readOnlyRef = useRef(readOnly);
@@ -655,6 +707,38 @@ export function CanvasBoard({
       return;
     }
 
+    if (tool === 'frame') {
+      const id = createId('frame');
+      const existingFrames = current.filter((s) => s.type === 'frame').length;
+      const width = mode === 'drop' ? DEFAULT_FRAME_SIZE.width : 1;
+      const height = mode === 'drop' ? DEFAULT_FRAME_SIZE.height : 1;
+      const frame: BoardShape = {
+        id,
+        type: 'frame',
+        x: point.x - (mode === 'drop' ? width / 2 : 0),
+        y: point.y - (mode === 'drop' ? height / 2 : 0),
+        width,
+        height,
+        title: `${t.frameDefaultTitle} ${existingFrames + 1}`,
+        fill: '#f8fafc',
+        stroke: '#cbd5e1',
+        opacity: 0.92,
+        order: existingFrames + 1,
+      };
+      const stacked = enforceFrameStackingOrder([frame, ...current]);
+      if (mode === 'draw') {
+        draftIdRef.current = id;
+        draftStartRef.current = point;
+        previewShapes(stacked);
+      } else {
+        const allNonFrameIds = new Set(stacked.filter((s) => s.type !== 'frame').map((s) => s.id));
+        commitShapes(rebindShapesToContainingFrames(stacked, allNonFrameIds));
+        finishTool();
+      }
+      onSelect(id);
+      return;
+    }
+
     if (isBoxTool(tool)) {
       const id = createId(tool);
       const width = mode === 'drop' ? DEFAULT_SHAPE_SIZE.width : 1;
@@ -971,7 +1055,7 @@ export function CanvasBoard({
       return;
     }
 
-    if (isBoxShape(draft)) {
+    if (isBoxShape(draft) || draft.type === 'frame') {
       // Shift: square / circle. Alt: grow from the centre.
       const box = boxFromDrag(draftStartRef.current ?? { x: draft.x, y: draft.y }, point, {
         square: Boolean(event.evt?.shiftKey),
@@ -980,7 +1064,7 @@ export function CanvasBoard({
       schedulePreview(() => {
         previewShapes(
           latestShapes().map((shape) =>
-            shape.id === draftId && isBoxShape(shape) ? { ...shape, ...box } : shape,
+            shape.id === draftId && (isBoxShape(shape) || shape.type === 'frame') ? { ...shape, ...box } : shape,
           ),
         );
       });
@@ -1055,16 +1139,26 @@ export function CanvasBoard({
       const origin = { x: 0, y: 0 };
       let discarded = false;
 
-      if (draft && isBoxShape(draft) && isClickSizedDrag(origin, { x: draft.width, y: draft.height }, scale)) {
+      if (draft && draft.type === 'frame') {
+        const center = draftStartRef.current ?? { x: draft.x, y: draft.y };
+        const sized = isClickSizedDrag(origin, { x: draft.width, y: draft.height }, scale)
+          ? current.map((shape) =>
+              shape.id === draftId
+                ? { ...draft, x: center.x - DEFAULT_FRAME_SIZE.width / 2, y: center.y - DEFAULT_FRAME_SIZE.height / 2, ...DEFAULT_FRAME_SIZE }
+                : shape,
+            )
+          : current;
+        const candidateIds = new Set(sized.filter((s) => s.type !== 'frame').map((s) => s.id));
+        commitShapes(rebindShapesToContainingFrames(enforceFrameStackingOrder(sized), candidateIds));
+      } else if (draft && isBoxShape(draft) && isClickSizedDrag(origin, { x: draft.width, y: draft.height }, scale)) {
         // A click rather than a drag: place a default-sized shape there.
         const center = draftStartRef.current ?? { x: draft.x, y: draft.y };
-        commitShapes(
-          current.map((shape) =>
-            shape.id === draftId
-              ? { ...draft, x: center.x - DEFAULT_SHAPE_SIZE.width / 2, y: center.y - DEFAULT_SHAPE_SIZE.height / 2, ...DEFAULT_SHAPE_SIZE }
-              : shape,
-          ),
+        const placed = current.map((shape) =>
+          shape.id === draftId
+            ? { ...draft, x: center.x - DEFAULT_SHAPE_SIZE.width / 2, y: center.y - DEFAULT_SHAPE_SIZE.height / 2, ...DEFAULT_SHAPE_SIZE }
+            : shape,
         );
+        commitShapes(rebindShapesToContainingFrames(placed, new Set([draftId])));
       } else if (
         draft?.type === 'connector' &&
         isClickSizedDrag({ x: draft.points[0], y: draft.points[1] }, { x: draft.points[draft.points.length - 2], y: draft.points[draft.points.length - 1] }, scale)
@@ -1080,7 +1174,7 @@ export function CanvasBoard({
         const points = simplifyPoints(draft.points, PEN_SIMPLIFY_TOLERANCE / scale);
         commitShapes(points === draft.points ? current : current.map((shape) => (shape.id === draftId ? { ...draft, points } : shape)));
       } else if (previewShapesRef.current) {
-        commitShapes(previewShapesRef.current);
+        commitShapes(rebindShapesToContainingFrames(previewShapesRef.current, new Set([draftId])));
       }
 
       if (activeTool !== 'pen' && !discarded) finishTool();
@@ -1155,7 +1249,20 @@ export function CanvasBoard({
     if (readOnly) return;
     const point = getCanvasPointFromClient(event.clientX, event.clientY);
 
-    const imageFiles = Array.from(event.dataTransfer.files).filter((file) => file.type.startsWith('image/'));
+    const droppedFiles = Array.from(event.dataTransfer.files);
+    const pdfFiles = droppedFiles.filter((file) => file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf'));
+    if (pdfFiles.length > 0 && onInsertPdfFiles) {
+      onInsertPdfFiles(pdfFiles, point);
+      return;
+    }
+
+    const videoFiles = droppedFiles.filter((file) => file.type.startsWith('video/'));
+    if (videoFiles.length > 0 && onInsertVideoFiles) {
+      onInsertVideoFiles(videoFiles, point);
+      return;
+    }
+
+    const imageFiles = droppedFiles.filter((file) => file.type.startsWith('image/'));
     if (imageFiles.length > 0) {
       onInsertImageFiles?.(imageFiles, point);
       return;
@@ -1248,9 +1355,33 @@ export function CanvasBoard({
   const trackConnectorClickRef = useRef(trackConnectorClick);
   trackConnectorClickRef.current = trackConnectorClick;
 
+  const openFrameTitleEditor = (frame: Extract<BoardShape, { type: 'frame' }>) => {
+    if (readOnlyRef.current || activeToolRef.current !== 'select' || frame.locked) return;
+    originalTextRef.current = frame.title;
+    originalHeightRef.current = null;
+    selectPlaceholderRef.current = false;
+    setTextEditor({
+      shapeId: frame.id,
+      value: frame.title,
+      x: frame.x * scale + position.x,
+      y: (frame.y - 30) * scale + position.y,
+      width: Math.max(180, Math.min(320, Math.abs(frame.width))) * scale,
+      height: 30 * scale,
+      color: '#0f172a',
+      fontFamily: 'Inter, ui-sans-serif, system-ui',
+      fontSize: 13,
+    });
+    onSelect(frame.id);
+  };
+  const openFrameTitleEditorRef = useRef(openFrameTitleEditor);
+  openFrameTitleEditorRef.current = openFrameTitleEditor;
+
   const applyTextToShapes = (shapesList: BoardShape[], shapeId: string, text: string) =>
     shapesList.map((shape) => {
       if (shape.id !== shapeId) return shape;
+      if (shape.type === 'frame') {
+        return { ...shape, title: text.replace(/\r?\n/g, ' ').trim() || t.frameDefaultTitle };
+      }
       if (shape.type === 'connector') {
         return withConnectorLabel(shape, text, getConnectorLabelEditorStyle(shape, style)) as BoardShape;
       }
@@ -1304,13 +1435,16 @@ export function CanvasBoard({
       previewShapes(insertCopiesBehind(latestShapes(), selected, createId));
     }
 
-    if (selected.length < 2) {
+    propsRef.current.onActiveGestureChange?.(true);
+    const dragMembers = expandIdsWithFrameChildren(latestShapes(), selected);
+
+    if (dragMembers.length < 2) {
       groupDragRef.current = null;
       return;
     }
 
     const origin = latestShapes();
-    const ids = new Set(selected);
+    const ids = new Set(dragMembers);
     // Pen strokes are moved by their node offset while dragging, so their
     // points wait for the drop.
     const previewIds = new Set(origin.filter((item) => ids.has(item.id) && item.type !== 'pen').map((item) => item.id));
@@ -1402,6 +1536,7 @@ export function CanvasBoard({
 
   const handleShapeDragEnd = useCallback((shape: BoardShape, event: Konva.KonvaEventObject<DragEvent>) => {
     shapeDragActiveRef.current = false;
+    propsRef.current.onActiveGestureChange?.(false);
     showAlignmentGuides([]);
     const groupDrag = groupDragRef.current;
     if (groupDrag) {
@@ -1418,7 +1553,8 @@ export function CanvasBoard({
       for (const item of groupDrag.origin) {
         if (item.type === 'pen' && groupDrag.ids.has(item.id)) shapeRefs.current[item.id]?.position({ x: 0, y: 0 });
       }
-      commitShapes(translateShapes(groupDrag.origin, groupDrag.ids, dx, dy));
+      const translated = translateShapes(groupDrag.origin, groupDrag.ids, dx, dy);
+      commitShapes(rebindShapesToContainingFrames(translated, groupDrag.ids));
       return;
     }
     if (shape.type === 'pen') {
@@ -1428,16 +1564,19 @@ export function CanvasBoard({
       node.position({ x: 0, y: 0 });
       // (An Alt-drag still has its previewed copy to commit.)
       if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && !duplicatedDragRef.current) return;
-      commitShapes(
-        latestShapes().map((current) =>
-          current.id === shape.id && current.type === 'pen' ? { ...current, points: translateConnectorPoints(current.points, dx, dy) } : current,
-        ),
+      const movedPen = latestShapes().map((current) =>
+        current.id === shape.id && current.type === 'pen' ? { ...current, points: translateConnectorPoints(current.points, dx, dy) } : current,
       );
+      commitShapes(rebindShapesToContainingFrames(movedPen, new Set([shape.id])));
       return;
     }
 
     if (!hasPosition(shape)) return;
-    commitShapes(movePositionedShapeInShapes(latestShapes(), shape.id, { x: event.target.x(), y: event.target.y() }));
+    const movedSingle = movePositionedShapeInShapes(latestShapes(), shape.id, { x: event.target.x(), y: event.target.y() });
+    const rebindCandidates = shape.type === 'frame'
+      ? new Set(movedSingle.filter((s) => s.type !== 'frame').map((s) => s.id))
+      : new Set([shape.id]);
+    commitShapes(rebindShapesToContainingFrames(movedSingle, rebindCandidates));
   }, [commitShapes, latestShapes, showAlignmentGuides]);
 
   // Resizing a multi-selection ends with one transformend per shape, all in
@@ -1578,6 +1717,11 @@ export function CanvasBoard({
     onHoverShape: (id) => setHoveredId(readOnlyRef.current || activeToolRef.current !== 'select' || (id !== undefined && lockedIdsRef.current.has(id)) ? undefined : id),
     onOpenTextEditor: (shape) => { if (!readOnlyRef.current && activeToolRef.current === 'select' && !shape.locked) openTextEditorRef.current(shape); },
     onOpenArticle: (articleId) => propsRef.current.onArticleOpen?.(articleId),
+    onRenameFrame: (frame) => openFrameTitleEditorRef.current(frame),
+    onOpenBookmark: (bookmark) => propsRef.current.onOpenBookmark?.(bookmark),
+    onOpenVideo: (video) => propsRef.current.onOpenVideo?.(video),
+    onOpenSubBoard: (boardRef) => propsRef.current.onOpenSubBoard?.(boardRef),
+    onOpenPdfPage: (pdfPage) => propsRef.current.onOpenPdfPage?.(pdfPage),
   }), [handleConnectorTranslateEnd, handleShapeDragEnd, handleShapeDragMove, handleShapeDragStart, handleShapeTransformEnd]);
 
   const connectorPointsById = useMemo(() => {
@@ -1923,9 +2067,25 @@ export function CanvasBoard({
       }
       case 'delete': {
         if (editable.size === 0) return false;
-        commitShapes(current.filter((shape) => !editable.has(shape.id)));
+        const remaining = current
+          .filter((shape) => !editable.has(shape.id))
+          .map((shape) => {
+            if (shape.frameId && editable.has(shape.frameId)) {
+              const { frameId: _orphaned, ...rest } = shape;
+              return rest as BoardShape;
+            }
+            return shape;
+          });
+        commitShapes(remaining);
         onSelectionChange([]);
         showToast(t.shapeDeleted, 'info');
+        return true;
+      }
+      case 'frameSelection': {
+        const framed = frameSelection(current, [...editable], createId, t.frameDefaultTitle);
+        if (!framed) return false;
+        commitShapes(framed.shapes);
+        onSelectionChange([framed.frameId]);
         return true;
       }
       case 'selectAll': {
@@ -1935,13 +2095,13 @@ export function CanvasBoard({
         return true;
       }
       case 'bringToFront':
-        return commitIfChanged(reorderShapes(current, editable, 'front'));
+        return commitIfChanged(enforceFrameStackingOrder(reorderShapes(current, editable, 'front')));
       case 'sendToBack':
-        return commitIfChanged(reorderShapes(current, editable, 'back'));
+        return commitIfChanged(enforceFrameStackingOrder(reorderShapes(current, editable, 'back')));
       case 'bringForward':
-        return commitIfChanged(reorderShapes(current, editable, 'forward'));
+        return commitIfChanged(enforceFrameStackingOrder(reorderShapes(current, editable, 'forward')));
       case 'sendBackward':
-        return commitIfChanged(reorderShapes(current, editable, 'backward'));
+        return commitIfChanged(enforceFrameStackingOrder(reorderShapes(current, editable, 'backward')));
       case 'group':
         return commitIfChanged(groupShapes(current, editable, createId('group')));
       case 'ungroup':
@@ -1999,9 +2159,10 @@ export function CanvasBoard({
 
   const viewCenter = (): Point => ({ x: (stageSize.width / 2 - position.x) / scale, y: (stageSize.height / 2 - position.y) / scale });
 
-  /** Text copied from somewhere else becomes a text shape in the middle of the view. */
+  /** Text copied from somewhere else becomes a bookmark, Mermaid diagram, or text shape in the middle of the view. */
   const pasteText = (text: string) => {
     const center = viewCenter();
+    if (propsRef.current.onPasteSpecialText?.(text, center)) return;
     const id = createId('text');
     commitShapes([
       ...latestShapes(),
@@ -2037,7 +2198,20 @@ export function CanvasBoard({
       if (belongsElsewhere(event)) return;
       const data = event.clipboardData;
 
-      const imageFiles = data ? Array.from(data.files).filter((file) => file.type.startsWith('image/')) : [];
+      const pastedFiles = data ? Array.from(data.files) : [];
+      const pdfFiles = pastedFiles.filter((file) => file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf'));
+      if (pdfFiles.length > 0 && propsRef.current.onInsertPdfFiles) {
+        event.preventDefault();
+        propsRef.current.onInsertPdfFiles(pdfFiles, clipboardHandlersRef.current.viewCenter());
+        return;
+      }
+      const videoFiles = pastedFiles.filter((file) => file.type.startsWith('video/'));
+      if (videoFiles.length > 0 && propsRef.current.onInsertVideoFiles) {
+        event.preventDefault();
+        propsRef.current.onInsertVideoFiles(videoFiles, clipboardHandlersRef.current.viewCenter());
+        return;
+      }
+      const imageFiles = pastedFiles.filter((file) => file.type.startsWith('image/'));
       if (imageFiles.length > 0) {
         event.preventDefault();
         propsRef.current.onInsertImageFiles?.(imageFiles, clipboardHandlersRef.current.viewCenter());

@@ -1,6 +1,7 @@
 export type Tool =
   | 'select'
   | 'hand'
+  | 'frame'
   | 'pen'
   | 'rectangle'
   | 'ellipse'
@@ -37,6 +38,8 @@ type ShapeMeta = {
   locked?: boolean;
   /** Shapes sharing a group id are selected and moved together. */
   groupId?: string;
+  /** Parent frame container id; shapes inside a frame move with it. */
+  frameId?: string;
   /**
    * Clockwise rotation in degrees around the shape's own origin (its x/y),
    * as Konva applies it. Not used by pen strokes and connectors.
@@ -151,6 +154,74 @@ export type BoardShape = ShapeMeta & (
       articleId: string;
       title: string;
       excerpt: string;
+    }
+  | {
+      id: string;
+      type: 'frame';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      title: string;
+      fill: string;
+      stroke: string;
+      opacity?: number;
+      order?: number;
+    }
+  | {
+      id: string;
+      type: 'bookmark';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      url: string;
+      title: string;
+      description: string;
+      siteName?: string;
+      faviconUrl?: string;
+      imageUrl?: string;
+      loading?: boolean;
+    }
+  | {
+      id: string;
+      type: 'video';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      src: string;
+      fileId?: string;
+      assetId?: string;
+      posterUrl?: string;
+      name: string;
+      opacity: number;
+    }
+  | {
+      id: string;
+      type: 'boardRef';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      targetBoardId: string;
+      title: string;
+      excerpt?: string;
+      shapeCount?: number;
+    }
+  | {
+      id: string;
+      type: 'pdfPage';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      fileName: string;
+      pageNumber: number;
+      totalPages: number;
+      excerptText: string;
+      dataUrl?: string;
+      src?: string;
     }
 );
 
@@ -283,4 +354,39 @@ export type WorkspaceSearchResult = {
     mimeType?: string;
     dataUrl?: string;
   };
+};
+
+export type ApiTokenSummary = {
+  tokenId: string;
+  workspaceId: string;
+  name: string;
+  tokenPrefix: string;
+  lastUsedAt?: string | null;
+  expiresAt?: string | null;
+  revokedAt?: string | null;
+  createdAt: string;
+};
+
+export type BoardVersionSummary = {
+  versionId: string;
+  boardId: string;
+  revision: number;
+  label: string;
+  shapeCount: number;
+  createdAt: string;
+};
+
+export type BoardCommentItem = {
+  commentId: string;
+  boardId: string;
+  parentCommentId?: string | null;
+  x: number;
+  y: number;
+  targetShapeId?: string | null;
+  authorUserId: string;
+  authorName: string;
+  body: string;
+  reaction?: string | null;
+  resolvedAt?: string | null;
+  createdAt: string;
 };

@@ -1,5 +1,6 @@
+import type { JSONContent } from '@tiptap/core';
 import { createContext, useContext } from 'react';
-import type { AgentSummary, BoardShape, BoardSnapshot, BoardStyle, Language, Point, Tool } from './types';
+import type { BoardShape, BoardSnapshot, BoardStyle, Language, Point, Tool } from './types';
 import type { Messages } from './i18n';
 import type { ToastKind } from '@/lib/notifications';
 import type { PngExportResult } from '@/features/board/pngExport';
@@ -31,6 +32,53 @@ export type AppContextValue = {
   shapes: BoardShape[];
   snapshot: BoardSnapshot;
   style: BoardStyle;
+
+  // Split-view article state & bridge (Capability 1)
+  splitArticleId: string | null;
+  splitPaneWidth: number;
+  splitInitialDraft: { title: string; content: JSONContent } | null;
+  splitPendingAppend: { id: string; blocks: JSONContent[] } | null;
+  onSelectSplitArticle: (articleId: string) => void;
+  onToggleSplitArticle: () => void;
+  onCloseSplitArticle: () => void;
+  onSplitPaneWidthChange: (width: number) => void;
+  onConsumedSplitAppend: (id: string) => void;
+  onSendSelectionToArticle: () => void;
+  onSendArticleSelectionToCanvas: (blocks: JSONContent[], plainText: string) => void;
+  onConvertArticleSelectionToDiagram: (plainText: string) => void;
+  onSyncArticleMetaToBoard: (meta: { articleId: string; title: string; excerpt: string }) => void;
+
+  // Presentation mode (Capability 3)
+  presenting: boolean;
+  presentationIndex: number;
+  onStartPresentation: () => void;
+  onExitPresentation: () => void;
+  onPresentationIndexChange: (index: number) => void;
+
+  // Context AI, Rich Media, Templates, MCP & History/Comments (Capabilities 2, 4, 5, 6, 7)
+  commentsVisible: boolean;
+  placingComment: boolean;
+  parentBoardCrumb: { boardId: string; name: string } | null;
+  onNavigateParentBoard: () => void;
+  onToggleComments: () => void;
+  onPlacingCommentChange: (placing: boolean) => void;
+  onOpenCommandPalette: () => void;
+  onOpenTemplates: () => void;
+  onOpenApiTokens: () => void;
+  onOpenVersionHistory: () => void;
+  onAiClusterSelection: () => void;
+  onAiSynthesizeArticleFromSelection: () => void;
+  onExportMermaid: () => void;
+  onImportPdfClick: () => void;
+  onInsertPdfFiles: (files: File[], at: Point) => void;
+  onInsertVideoFiles: (files: File[], at: Point) => void;
+  onPasteSpecialText: (text: string, at: Point) => boolean;
+  onOpenBookmark: (bookmark: Extract<BoardShape, { type: 'bookmark' }>) => void;
+  onOpenVideo: (video: Extract<BoardShape, { type: 'video' }>) => void;
+  onOpenSubBoard: (boardRef: Extract<BoardShape, { type: 'boardRef' }>) => void;
+  onOpenPdfPage: (pdfPage: Extract<BoardShape, { type: 'pdfPage' }>) => void;
+  onExtractPdfSticky: (pdfShape: Extract<BoardShape, { type: 'pdfPage' }>, customExcerpt?: string) => void;
+  onConvertBookmarkToArticle: (bookmark: Extract<BoardShape, { type: 'bookmark' }>) => void;
 
   // Board actions
   /** Load the board named by the URL when it differs from the one in state. */

@@ -7,3 +7,10 @@ dist
 npm-debug.log*
 bun.lockb
 pet-runs
+output
+test-results
+.playwright-cli
+.antigravitycli
+e2e
+tests
+docs

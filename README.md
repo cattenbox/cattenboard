@@ -159,6 +159,30 @@ The production container:
 
 Because Vite environment variables are baked into the frontend build, `VITE_CLERK_PUBLISHABLE_KEY` must be set before the Docker image is built. `VITE_API_ENDPOINT` is only needed when the frontend and API are deployed on different origins.
 
+## Deploying to Railway (Recommended Single-Service Setup)
+
+This repository includes `railway.toml` and a two-stage `Dockerfile` so a **single Railway service** builds the Vite SPA (`dist/`), runs Drizzle PostgreSQL migrations on startup (`scripts/start.sh`), and serves both the frontend and `/api/*` endpoints from one origin (no Cloudflare Pages / split-service CORS needed).
+
+1. In your Railway project, connect this GitHub repository as a single service (Railway automatically detects `railway.toml` + `Dockerfile`).
+2. Attach a Railway PostgreSQL database (or external Postgres / Supabase / Neon) and set `DATABASE_URL` (e.g. `${{Postgres.DATABASE_URL}}`).
+3. Configure service variables in Railway:
+
+```env
+DATABASE_URL=${{Postgres.DATABASE_URL}}
+VITE_CLERK_PUBLISHABLE_KEY=pk_live_xxx
+CLERK_SECRET_KEY=sk_live_xxx
+OPENROUTER_API_KEY=sk-or-xxx
+OPENROUTER_SITE_URL=https://your-domain.com
+TRUSTED_PROXY_HOPS=1
+```
+
+4. **Leave `VITE_API_ENDPOINT` and `CORS_ORIGINS` unset** (delete them if migrating from a two-service setup):
+   - Frontend requests automatically use same-origin `/api/*`.
+   - Same-origin requests and `RAILWAY_PUBLIC_DOMAIN` pass CORS automatically.
+   - Public share links (`/public/boards/:shareId` and `/public/articles/:shareId`) inject Open Graph meta tags directly on the Bun/Hono server.
+   - Railway injects `PORT` automatically and checks `/health` before switching traffic.
+5. Point your custom domain directly to the Railway service and add that domain to Clerk's allowed origins.
+
 ## Deploying to Dokploy
 
 Dokploy supports Docker Compose deployments from a Git repository. This repository includes `docker-compose.dokploy.yml` for the app service. Create PostgreSQL separately in Dokploy or use an external managed PostgreSQL instance, then pass its connection string through `DATABASE_URL`.

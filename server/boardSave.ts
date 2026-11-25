@@ -1,6 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { boards } from './db/schema';
 import type { db as appDb } from './db/client';
+import { recordBoardVersionForDatabase } from './boardVersions';
 
 type BoardDb = typeof appDb;
 
@@ -28,13 +29,38 @@ export type SaveBoardInput = {
   name: string;
   snapshot: unknown;
   baseRevision: BaseRevision;
+  checkpointLabel?: string;
 };
 
 export type SaveBoardResult =
   | { ok: true; revision: number }
   | { ok: false; conflict: true; revision: number; updatedAt: Date };
 
-export function createBoardSaver(database: BoardDb) {
+export type BoardSaveHookInfo = {
+  userId: string;
+  boardId: string;
+  revision: number;
+  snapshot: unknown;
+  checkpointLabel?: string;
+  now: Date;
+};
+
+export function createBoardSaver(
+  database: BoardDb,
+  options: { onSaved?: (info: BoardSaveHookInfo) => Promise<void> | void } = {},
+) {
+  const notifySaved =
+    options.onSaved ??
+    ((info: BoardSaveHookInfo) =>
+      recordBoardVersionForDatabase(database, {
+        userId: info.userId,
+        boardId: info.boardId,
+        revision: info.revision,
+        snapshot: info.snapshot,
+        checkpointLabel: info.checkpointLabel,
+        now: info.now,
+      }));
+
   const insertNew = async (input: SaveBoardInput, now: Date) => {
     const [created] = await database
       .insert(boards)
@@ -60,6 +86,22 @@ export function createBoardSaver(database: BoardDb) {
       .where(and(eq(boards.userId, input.userId), eq(boards.boardId, input.boardId)))
       .limit(1);
     return current;
+  };
+
+  const completeSuccess = async (input: SaveBoardInput, revision: number, now: Date): Promise<SaveBoardResult> => {
+    try {
+      await notifySaved({
+        userId: input.userId,
+        boardId: input.boardId,
+        revision,
+        snapshot: input.snapshot,
+        checkpointLabel: input.checkpointLabel,
+        now,
+      });
+    } catch {
+      // Checkpoint hook must never fail a successful board save.
+    }
+    return { ok: true, revision };
   };
 
   return async function saveBoard(input: SaveBoardInput): Promise<SaveBoardResult> {
@@ -89,7 +131,7 @@ export function createBoardSaver(database: BoardDb) {
         })
         .onConflictDoUpdate({ target: [boards.userId, boards.boardId], set: changes })
         .returning({ revision: boards.revision });
-      return { ok: true, revision: saved.revision };
+      return completeSuccess(input, saved.revision, now);
     }
 
     if (input.baseRevision > 0) {
@@ -106,7 +148,7 @@ export function createBoardSaver(database: BoardDb) {
           ),
         )
         .returning({ revision: boards.revision });
-      if (updated) return { ok: true, revision: updated.revision };
+      if (updated) return completeSuccess(input, updated.revision, now);
 
       const current = await readCurrent(input);
       if (current) return { ok: false, conflict: true, revision: current.revision, updatedAt: current.updatedAt };
@@ -114,7 +156,7 @@ export function createBoardSaver(database: BoardDb) {
     }
 
     const created = await insertNew(input, now);
-    if (created) return { ok: true, revision: created.revision };
+    if (created) return completeSuccess(input, created.revision, now);
 
     const current = await readCurrent(input);
     if (current) return { ok: false, conflict: true, revision: current.revision, updatedAt: current.updatedAt };

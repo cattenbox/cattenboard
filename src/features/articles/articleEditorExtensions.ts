@@ -1,10 +1,16 @@
 import { mergeAttributes, Node } from '@tiptap/core';
+import { ReactNodeViewRenderer } from '@tiptap/react';
+import { BoardEmbedNodeView } from './components/BoardEmbedNodeView';
 
 export const BoardEmbedNode = Node.create({
   name: 'boardEmbed',
   group: 'block',
   atom: true,
   selectable: true,
+
+  addNodeView() {
+    return ReactNodeViewRenderer(BoardEmbedNodeView);
+  },
 
   addAttributes() {
     return {

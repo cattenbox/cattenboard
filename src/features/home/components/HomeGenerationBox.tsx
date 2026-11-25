@@ -5,10 +5,12 @@ import {
   FileText,
   FolderOpen,
   LayoutGrid,
+  LayoutTemplate,
   Send,
   Sparkles,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { useAppContext } from '@/AppContext';
 import { EmptyListState } from '@/components/EmptyListState';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
@@ -182,6 +184,7 @@ export function HomeGenerationBox({
   onUsageLimitExceeded,
   scope,
 }: HomeGenerationBoxProps) {
+  const { onOpenTemplates } = useAppContext();
   const { getToken } = useAuth();
   const queryClient = useQueryClient();
   const [prompt, setPrompt] = useState('');
@@ -551,6 +554,10 @@ export function HomeGenerationBox({
         <section className={quickActionsSectionClassName}>
           <div className={sectionHeaderClassName}>
             <h2 className={sectionTitleClassName}>{t.quickActions}</h2>
+            <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs font-bold" onClick={onOpenTemplates}>
+              <LayoutTemplate size={14} />
+              {t.templates}
+            </Button>
           </div>
           <div className={quickActionGridClassName}>
             {quickActions.map((action) => (

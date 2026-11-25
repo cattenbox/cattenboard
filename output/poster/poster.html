@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Cattenbox Poster</title>
+<style>
+  @font-face {
+    font-family: "Geist Variable";
+    src: url("geist-latin-wght-normal.woff2") format("woff2");
+    font-weight: 100 900;
+  }
+  :root {
+    --ink: #171717;
+    --muted: #5b5f6b;
+    --theme: #7c3aed;
+    --theme-dark: #5b21b6;
+    --lav: #ede8fd;
+    --line: rgba(31, 41, 55, 0.14);
+    --yellow: #fde58a;
+    --pink: #fbcfe8;
+    --sky: #cfe3fd;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1080px; height: 1440px; }
+  body {
+    font-family: "Geist Variable", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+    color: var(--ink);
+    background:
+      radial-gradient(circle, rgba(124, 58, 237, 0.16) 1.4px, transparent 1.6px) 0 0 / 28px 28px,
+      #faf9ff;
+    position: relative;
+    overflow: hidden;
+  }
+
+  /* ---------- top ---------- */
+  .top {
+    position: absolute; left: 80px; top: 76px; right: 80px;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .brand { display: flex; align-items: center; gap: 16px; }
+  .brand img { width: 64px; height: 64px; border-radius: 16px; box-shadow: 0 8px 26px rgba(31,41,55,.10); }
+  .brand b { font-size: 30px; font-weight: 800; letter-spacing: -0.01em; }
+  .kicker {
+    font-size: 17px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
+    color: var(--theme); border: 1.5px solid rgba(124,58,237,.35); border-radius: 999px; padding: 9px 20px 9px 22px;
+    background: #fff;
+  }
+
+  h1 {
+    position: absolute; left: 80px; top: 180px; width: 940px;
+    font-size: 90px; line-height: 1.16; font-weight: 900; letter-spacing: -0.02em;
+  }
+  h1 .hl { position: relative; white-space: nowrap; }
+  h1 .hl::after {          /* marker underline, like the icon's ink */
+    content: ""; position: absolute; left: -6px; right: -6px; bottom: 6px; height: 26px;
+    background: var(--theme); opacity: .22; border-radius: 6px; transform: rotate(-1deg); z-index: -1;
+  }
+  .sub {
+    position: absolute; left: 80px; top: 420px; width: 800px;
+    font-size: 28px; line-height: 1.55; color: var(--muted); font-weight: 400;
+  }
+
+  /* ---------- the board (hero image as a canvas frame) ---------- */
+  .frame {
+    position: absolute; left: 80px; top: 580px; width: 920px; height: 450px;
+    border-radius: 4px; overflow: hidden; background: #fff;
+    border: 2px solid var(--theme);
+    box-shadow: 0 30px 70px rgba(91, 33, 182, 0.18);
+  }
+  .frame img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  /* selection handles: it's an element on the canvas */
+  .h { position: absolute; width: 18px; height: 18px; background: #fff; border: 2.5px solid var(--theme); border-radius: 5px; }
+  .h.tl { left: 71px; top: 571px; } .h.tr { left: 991px; top: 571px; }
+  .h.bl { left: 71px; top: 1021px; } .h.br { left: 991px; top: 1021px; }
+  .size-tag {
+    position: absolute; left: 540px; top: 1044px; transform: translateX(-50%);
+    background: var(--theme); color: #fff; font-size: 15px; font-weight: 700;
+    padding: 5px 12px; border-radius: 8px; letter-spacing: .02em;
+  }
+
+  .foot {
+    position: absolute; left: 80px; right: 80px; bottom: 44px;
+    display: flex; justify-content: space-between; align-items: center;
+    border-top: 1.5px solid var(--line); padding-top: 24px;
+  }
+  .foot span { font-size: 22px; color: var(--muted); }
+  .cta {
+    background: var(--theme); color: #fff; font-size: 24px; font-weight: 800;
+    padding: 14px 30px; border-radius: 12px; box-shadow: 0 10px 22px rgba(124,58,237,.25);
+  }
+  /* cursor */
+  .cursor { position: absolute; left: 820px; top: 905px; }
+  .cursor .name {
+    position: absolute; left: 26px; top: 26px; background: #ec4899; color: #fff;
+    font-size: 16px; font-weight: 700; padding: 5px 11px; border-radius: 8px; white-space: nowrap;
+  }
+
+  /* ---------- sticky notes connected to the board ---------- */
+  svg.wires { position: absolute; inset: 0; pointer-events: none; }
+  .note {
+    position: absolute; width: 280px; padding: 22px 24px 24px;
+    border-radius: 6px; box-shadow: 0 10px 28px rgba(31,41,55,.10);
+  }
+  .note small { display: block; font-size: 15px; font-weight: 800; letter-spacing: .1em; opacity: .55; margin-bottom: 8px; }
+  .note b { display: block; font-size: 30px; font-weight: 900; line-height: 1.2; margin-bottom: 8px; }
+  .note p { font-size: 19px; line-height: 1.45; color: #27272a; }
+  .n1 { left: 85px;  top: 1100px; background: var(--yellow); transform: rotate(-2deg); }
+  .n2 { left: 400px; top: 1100px; background: var(--pink);   transform: rotate(1.2deg); }
+  .n3 { left: 715px; top: 1100px; background: var(--sky);    transform: rotate(-1deg); }
+</style>
+</head>
+<body>
+
+  <div class="top">
+    <div class="brand"><img src="cattenbox-icon.png" alt=""><b>Cattenbox</b></div>
+    <span class="kicker">Infinite Whiteboard · AI</span>
+  </div>
+
+  <h1>把思考、写作和画布<br>放进<span class="hl">同一个工作台</span>。</h1>
+  <p class="sub">无限画布 + 长文编辑器 + AI 生成。<br>从一句提示词，到一张可视化计划，再到一篇完整文章。</p>
+
+  <div class="frame"><img src="cattenbox-brand-bg.png" alt=""></div>
+  <i class="h tl"></i><i class="h tr"></i><i class="h bl"></i><i class="h br"></i>
+  <span class="size-tag">∞ × ∞</span>
+
+  <svg class="wires" width="1080" height="1440" viewBox="0 0 1080 1440">
+    <defs>
+      <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0,0 L10,5 L0,10 z" fill="#7c3aed"/>
+      </marker>
+    </defs>
+    <g fill="none" stroke="#7c3aed" stroke-width="2.5" stroke-dasharray="8 7" stroke-linecap="round">
+      <path d="M225 1034 L225 1092" marker-end="url(#arr)"/>
+      <path d="M540 1076 L540 1092" marker-end="url(#arr)"/>
+      <path d="M855 1034 L855 1092" marker-end="url(#arr)"/>
+    </g>
+  </svg>
+
+  <div class="note n1"><small>CANVAS</small><b>无限画布</b><p>便签、形状、连线、<br>图片，随手摆，随时理。</p></div>
+  <div class="note n2"><small>WRITE</small><b>长文写作</b><p>类 Notion 编辑器，<br>文章与画布双向引用。</p></div>
+  <div class="note n3"><small>GENERATE</small><b>AI 生成</b><p>一键生成画布、文章、<br>图片与智能体。</p></div>
+
+  <div class="foot"><span>一个工作台，从想法到成稿 · 10 次免费 AI 生成</span><b class="cta">免费开始 →</b></div>
+
+  <div class="cursor">
+    <svg width="30" height="34" viewBox="0 0 30 34"><path d="M3 2 L26 18 L15 19.5 L9 31 Z" fill="#ec4899" stroke="#fff" stroke-width="2.5" stroke-linejoin="round"/></svg>
+    <span class="name">你</span>
+  </div>
+
+</body>
+</html>

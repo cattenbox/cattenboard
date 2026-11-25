@@ -4,6 +4,7 @@ export type BoardShareInfo = {
   publicShareId: string | null;
   sharedAt: string | null;
   shareIncludesArticles: boolean;
+  allowPublicComments?: boolean;
   publicPath: string | null;
 };
 
@@ -46,7 +47,7 @@ export function useBoardShareQuery(options: BoardShareOptions & { enabled: boole
 export function useBoardShareMutation(options: BoardShareOptions) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (input: { enabled: boolean; includeArticles?: boolean }) => {
+    mutationFn: async (input: { enabled: boolean; includeArticles?: boolean; allowPublicComments?: boolean }) => {
       const response = await requestShare(options, '/share', {
         method: 'PUT',
         body: JSON.stringify({ ...input, workspaceId: options.workspaceId }),

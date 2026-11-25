@@ -4,6 +4,7 @@ import {
   Diamond,
   Eraser,
   FileText,
+  Frame,
   Hand,
   ImagePlus,
   Lock,
@@ -35,6 +36,7 @@ type ToolbarProps = {
 const tools: Array<{ id: Tool; icon: ComponentType<{ size?: number }> }> = [
   { id: 'select', icon: MousePointer2 },
   { id: 'hand', icon: Hand },
+  { id: 'frame', icon: Frame },
   { id: 'pen', icon: PenLine },
   { id: 'rectangle', icon: Square },
   { id: 'ellipse', icon: Circle },

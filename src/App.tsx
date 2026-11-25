@@ -1,3 +1,4 @@
+import type { JSONContent } from '@tiptap/core';
 import { DEFAULT_BOARD_STYLE } from '@/features/board/defaultStyle';
 import { useBoardHistory } from '@/features/board/useBoardHistory';
 import { applyStylePatch } from '@/features/board/shapeStyle';
@@ -15,6 +16,20 @@ import { AgentSelect } from '@/features/agents/components/AgentSelect';
 import { ArticleInsertModal } from './components/ArticleInsertModal';
 import { ShareBoardModal } from './components/ShareBoardModal';
 import { BillingModal } from './components/BillingModal';
+import { CommandPalette, type PaletteCommandItem } from './components/CommandPalette';
+import { ApiTokensModal } from './components/ApiTokensModal';
+import { TemplateGalleryModal } from '@/features/templates/TemplateGalleryModal';
+import type { BoardTemplate } from '@/features/templates/templateCatalog';
+import { VersionHistoryDrawer } from '@/features/board/components/VersionHistoryDrawer';
+import { RichShapeMediaModal, type ActiveRichMediaShape } from '@/features/board/components/RichShapeMediaModal';
+import { createArticleId, makeExcerpt, textToArticleBlocks } from '@/features/articles/articleContent';
+import { articleBlocksToBoardShapes, shapesToArticleBlocks } from '@/features/board/articleCanvasBridge';
+import { applyAiClustersToShapes, enforceFrameStackingOrder, getOrderedFrames, type AiClusterGroupInput } from '@/features/board/frames';
+import { looksLikeMermaid, parseMermaidToShapes } from '@/features/board/mermaidImport';
+import { shapesToMermaid } from '@/features/board/mermaidExport';
+import { buildPdfPageShapes, createStickyFromPdfExcerpt, extractPdfPagesFromBytes } from '@/features/board/pdfExtractor';
+import { wouldCreateBoardCycle } from '@/features/board/boardCircularRefs';
+import { createId as createShapeId } from '@/features/board/canvasGeometry';
 import { updateShapeTextAndAutoHeight } from '@/features/board/textSizing';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -24,6 +39,7 @@ import { BoardConflictError, boardSaveClient } from '@/features/board/boardSaveC
 import { isBoardSnapshot } from '@/features/home/homeUtils';
 import { Textarea } from '@/components/ui/textarea';
 import { ImageInsertModal } from '@/features/assets/components/ImageInsertModal';
+import { readAiErrorMessage } from '@/lib/apiErrors';
 import {
   ARTICLE_REFERENCE_MIN_HEIGHT,
   ARTICLE_REFERENCE_WIDTH,
@@ -33,7 +49,10 @@ import { getAgentLayout, getGenerationAgents } from './agents';
 import { createSeedShapes } from './boardData';
 import {
   buildGeneratedDiagramShapes,
+  findFreeCanvasSpot,
   hasGeneratedDiagramContent,
+  offsetGeneratedShapesToPoint,
+  type GeneratedDiagram,
 } from './diagramGeneration';
 import { messages } from './i18n';
 import type { Messages } from './i18n';
@@ -52,10 +71,26 @@ import type {
   Language,
   Point,
   Tool,
+  WorkspaceSearchResult,
 } from './types';
 
 const AUTOSAVE_DELAY_MS = 1400;
 const BOARD_CONFLICT_TOAST_ID = 'board-save-conflict';
+const STANDALONE_URL_RE = /^https?:\/\/[^\s<>"]+$/i;
+
+function isVideoEmbedUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.hostname.includes('youtube.com') ||
+      parsed.hostname === 'youtu.be' ||
+      parsed.hostname.includes('loom.com') ||
+      /\.(mp4|webm|mov)(\?|$)/i.test(parsed.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
 
 export function App() {
   const ctx = useRouteContext({ strict: false }) as {
@@ -69,6 +104,7 @@ export function App() {
   const navigate = useNavigate();
   const { getToken, isSignedIn, orgId, userId } = useAppAuth();
   const importInputRef = useRef<HTMLInputElement>(null);
+  const pdfInputRef = useRef<HTMLInputElement>(null);
   const initialShapes = useMemo(() => createSeedShapes(t), []);
   const [boardId, setBoardId] = useState(() => createBoardId());
   const [workspaceId, setWorkspaceId] = useState('default');
@@ -88,6 +124,24 @@ export function App() {
   const [aiBoardOpen, setAiBoardOpen] = useState(false);
   const [aiBoardPrompt, setAiBoardPrompt] = useState('');
   const [aiBoardAgentId, setAiBoardAgentId] = useState('');
+  const [aiBoardInsertCurrent, setAiBoardInsertCurrent] = useState(true);
+
+  // New capability states
+  const [splitArticleId, setSplitArticleId] = useState<string | null>(null);
+  const [splitPaneWidth, setSplitPaneWidth] = useState(480);
+  const [splitInitialDraft, setSplitInitialDraft] = useState<{ title: string; content: JSONContent } | null>(null);
+  const [splitPendingAppend, setSplitPendingAppend] = useState<{ id: string; blocks: JSONContent[] } | null>(null);
+  const [presenting, setPresenting] = useState(false);
+  const [presentationIndex, setPresentationIndex] = useState(0);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [templateGalleryOpen, setTemplateGalleryOpen] = useState(false);
+  const [apiTokensOpen, setApiTokensOpen] = useState(false);
+  const [versionHistoryOpen, setVersionHistoryOpen] = useState(false);
+  const [commentsVisible, setCommentsVisible] = useState(false);
+  const [placingComment, setPlacingComment] = useState(false);
+  const [activeRichMedia, setActiveRichMedia] = useState<ActiveRichMediaShape>(null);
+  const [parentBoardStack, setParentBoardStack] = useState<Array<{ boardId: string; name: string }>>([]);
+
   const [scale, setScale] = useState(1);
   const [position, setPosition] = useState<Point>({
     x: window.innerWidth / 2 - 60,
@@ -95,14 +149,11 @@ export function App() {
   });
   const boardChangeVersionRef = useRef(0);
   const lastSavedBoardVersionRef = useRef(0);
-  // True while the server holds a newer copy of this board than this tab.
-  // Autosave pauses until the user picks which copy to keep.
   const boardConflictRef = useRef(false);
   const pngExporterRef = useRef<(() => PngExportResult) | null>(null);
   const registerPngExporter = useCallback((exporter: (() => PngExportResult) | null) => {
     pngExporterRef.current = exporter;
   }, []);
-  // The board held in state, updated synchronously (state lags a render behind).
   const currentBoardIdRef = useRef(boardId);
   const routeBoardLoadRef = useRef<string | undefined>(undefined);
   const openBoardByIdRef = useRef<(boardId: string) => void>(() => {});
@@ -124,6 +175,18 @@ export function App() {
     }
   }, [isSignedIn, orgId, workspaceId]);
 
+  // Global Cmd/Ctrl + K Command Palette shortcut
+  useEffect(() => {
+    const onGlobalKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, []);
+
   const notify = useCallback((message: string, kind: ToastKind = 'info') => {
     showToast(message, kind);
   }, []);
@@ -132,17 +195,14 @@ export function App() {
     setBillingModalOpen(true);
   }, []);
 
-  // Billing status
   const billing = useBillingStatus(apiEndpoint);
 
-  // Handle ?checkout=success&plan=... redirect from Creem
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const checkout = params.get('checkout');
     const plan = params.get('plan');
     const checkoutId = params.get('checkout_id');
     if (checkout === 'success' && plan && checkoutId && apiEndpoint) {
-      // Remove query params from URL without reload
       const url = new URL(window.location.href);
       url.searchParams.delete('checkout');
       url.searchParams.delete('plan');
@@ -153,7 +213,6 @@ export function App() {
       url.searchParams.delete('product_id');
       window.history.replaceState({}, '', url.pathname + url.search);
 
-      // Verify checkout and apply the plan server-side
       const endpoint = apiEndpoint.replace(/\/$/, '');
       void (async () => {
         try {
@@ -164,7 +223,6 @@ export function App() {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${token}`,
             },
-            // The server looks the checkout up at Creem; nothing else is trusted.
             body: JSON.stringify({ checkoutId }),
           });
           if (res.ok) {
@@ -180,7 +238,6 @@ export function App() {
     }
   }, []);
 
-  // TanStack Query hooks
   const agentsQuery = useAgentsQuery({
     apiEndpoint,
     workspaceId,
@@ -223,6 +280,15 @@ export function App() {
     rewriteHistory,
   } = useBoardHistory({ initialShapes, markBoardDirty });
 
+  const getVisibleBoardCenter = useCallback((): Point => {
+    const rightInset = splitArticleId ? splitPaneWidth + 24 : 0;
+    const usableW = Math.max(320, window.innerWidth - rightInset);
+    return {
+      x: (usableW / 2 - position.x) / scale,
+      y: (window.innerHeight / 2 - position.y) / scale,
+    };
+  }, [position.x, position.y, scale, splitArticleId, splitPaneWidth]);
+
   const imageOwnerId = workspaceId !== 'default' ? workspaceId : userId ?? 'anonymous';
   const { insertImageFiles, insertImageFromSource } = useBoardImages({
     ownerId: imageOwnerId,
@@ -230,10 +296,7 @@ export function App() {
     boardId,
     getBoardId: () => currentBoardIdRef.current,
     getShapes,
-    getViewCenter: () => ({
-      x: (window.innerWidth / 2 - position.x) / scale,
-      y: (window.innerHeight / 2 - position.y) / scale,
-    }),
+    getViewCenter: getVisibleBoardCenter,
     t,
     canUpload: authEnabled && Boolean(apiEndpoint) && Boolean(isSignedIn) && Boolean(userId),
     notify,
@@ -252,7 +315,6 @@ export function App() {
     [],
   );
 
-  // Every board switch goes through here so the ref never lags the state.
   const applyBoardId = useCallback((nextBoardId: string) => {
     currentBoardIdRef.current = nextBoardId;
     setBoardId(nextBoardId);
@@ -260,7 +322,6 @@ export function App() {
 
   const openBoardByIdStable = useCallback(
     (targetBoardId: string) => openBoardByIdRef.current(targetBoardId),
-    // A new identity when auth settles makes the board route ask again.
     [isSignedIn],
   );
 
@@ -292,7 +353,6 @@ export function App() {
     const selected = new Set(selectedIds);
     return shapes.filter((shape) => selected.has(shape.id));
   }, [selectedIds, shapes]);
-  // The first shape picked: what single-shape panels (text content) act on.
   const selectedShape = useMemo(
     () => selectedShapes.find((shape) => shape.id === selectedIds[0]) ?? selectedShapes[0],
     [selectedIds, selectedShapes],
@@ -328,7 +388,6 @@ export function App() {
       workspaceId,
     ],
   );
-
 
   useEffect(() => {
     if (!availableAiBoardAgents.length) {
@@ -420,7 +479,6 @@ export function App() {
     if (!authEnabled || !apiEndpoint || !isSignedIn) return undefined;
     if (boardChangeVersion <= lastSavedBoardVersionRef.current)
       return undefined;
-    // Retrying would only hit the same conflict; wait for the user's choice.
     if (boardConflictRef.current) return undefined;
 
     const timer = window.setTimeout(() => {
@@ -442,6 +500,7 @@ export function App() {
     setScale(nextSnapshot.viewport.scale);
     setPosition(nextSnapshot.viewport.position);
     setSelectedId(undefined);
+    setPresenting(false);
     setSaveStatus('');
     clearBoardConflict();
     markBoardSaved();
@@ -476,24 +535,17 @@ export function App() {
       notify(t.loaded, 'success');
     } catch {
       notify(t.loadFailed, 'error');
-      // Keep the choice on screen; the local edits are still unsaved.
       showBoardConflict();
     }
   };
 
-  // The board URL names a board that is not the one in state: a page refresh,
-  // a direct link, browser back/forward, or a board opened from an article.
-  // Load it instead of relabelling whatever is on the canvas with its id.
   const openBoardById = async (targetBoardId: string) => {
     if (targetBoardId === currentBoardIdRef.current) return;
     if (routeBoardLoadRef.current === targetBoardId) return;
 
-    // Clerk is still restoring the session (page refresh). The route asks
-    // again once it settles; taking the id now would skip the load.
     if (authEnabled && apiEndpoint && isSignedIn === undefined) return;
 
     if (!authEnabled || !apiEndpoint || !isSignedIn) {
-      // Nothing to load from; local-only boards just take the id.
       applyBoardId(targetBoardId);
       return;
     }
@@ -502,14 +554,12 @@ export function App() {
     setSaveStatus(t.loading);
     try {
       const saved = await fetchSavedBoard(targetBoardId);
-      // A newer navigation took over while this one was loading.
       if (routeBoardLoadRef.current !== targetBoardId) return;
 
       if (saved) {
         boardSaveClient.setRevision(targetBoardId, saved.revision);
         restoreSnapshot(saved.snapshot, targetBoardId);
       } else {
-        // Not stored yet: start blank under this id. It is saved on first edit.
         boardSaveClient.setRevision(targetBoardId, undefined);
         restoreSnapshot(
           {
@@ -535,7 +585,6 @@ export function App() {
       routeBoardLoadRef.current = undefined;
       setSaveStatus(t.loadFailed);
       notify(t.loadFailed, 'error');
-      // The canvas still holds another board; don't leave it under this URL.
       void navigate({ to: '/app', search: { section: 'boards' } });
     }
   };
@@ -633,6 +682,9 @@ export function App() {
     setSelectedId(undefined);
     setActiveTool('select');
     setBoardName(t.appTitle);
+    setPresenting(false);
+    setSplitArticleId(null);
+    setParentBoardStack([]);
     setSaveStatus('');
     clearBoardConflict();
     resetView();
@@ -667,7 +719,6 @@ export function App() {
       downloadFile(result.dataUrl, `${sanitizeFileName(boardName)}.png`);
       notify(t.exported, 'success');
     } catch {
-      // Images loaded from another origin without CORS headers taint the canvas.
       notify(t.exportPngFailed, 'error');
     }
   };
@@ -684,6 +735,15 @@ export function App() {
     URL.revokeObjectURL(url);
     setSaveStatus(t.exported);
     notify(t.exported, 'success');
+  };
+
+  const exportBoardMermaid = () => {
+    const sourceShapes = selectedShapes.length > 0 ? selectedShapes : shapes;
+    const mermaid = shapesToMermaid(sourceShapes);
+    void navigator.clipboard
+      ?.writeText(mermaid)
+      .then(() => notify(t.mermaidExported, 'success'))
+      .catch(() => notify(t.markdownCopyFailed, 'error'));
   };
 
   const importBoard = (file: File) => {
@@ -704,8 +764,6 @@ export function App() {
         const importedBoardId = parsed.boardId || createBoardId();
         restoreSnapshot({ ...parsed, boardId: importedBoardId });
         markBoardDirty();
-        // Keep the URL on the imported board; otherwise a refresh would reopen
-        // the board that was on screen before the import.
         if (window.location.pathname.startsWith('/boards/')) {
           void navigate({ to: '/boards/$boardId', params: { boardId: importedBoardId } });
         }
@@ -728,20 +786,17 @@ export function App() {
     event.target.value = '';
   };
 
-  const insertArticleReference = (article: ArticleSummary) => {
+  const insertArticleReference = (article: ArticleSummary, at?: Point) => {
     const width = ARTICLE_REFERENCE_WIDTH;
     const height = getArticleReferenceLayout({
       title: article.title,
       width,
     }).height;
-    const center = {
-      x: (window.innerWidth / 2 - position.x) / scale,
-      y: (window.innerHeight / 2 - position.y) / scale,
-    };
+    const center = at ?? getVisibleBoardCenter();
     const id = `article-${Math.random().toString(36).slice(2, 9)}`;
 
     commitShapes([
-      ...shapes,
+      ...getShapes(),
       {
         id,
         type: 'article',
@@ -756,6 +811,545 @@ export function App() {
     ]);
     setSelectedId(id);
     setActiveTool('select');
+  };
+
+  // --- Capability 1: Split-View Article Drawer & Bidirectional Bridge ---
+  const handleToggleSplitArticle = () => {
+    if (splitArticleId) {
+      setSplitArticleId(null);
+      return;
+    }
+    const existingArticleShape = shapes.find((s): s is Extract<BoardShape, { type: 'article' }> => s.type === 'article');
+    setSplitInitialDraft(null);
+    setSplitArticleId(existingArticleShape?.articleId ?? createArticleId());
+  };
+
+  const handleSendSelectionToArticle = () => {
+    if (selectedShapes.length === 0) return;
+    const blocks = shapesToArticleBlocks(selectedShapes, shapes);
+    if (blocks.length === 0) return;
+
+    let targetArticleId = splitArticleId;
+    if (!targetArticleId) {
+      const existingRef = shapes.find((s): s is Extract<BoardShape, { type: 'article' }> => s.type === 'article');
+      targetArticleId = existingRef?.articleId ?? createArticleId();
+      setSplitInitialDraft(null);
+      setSplitArticleId(targetArticleId);
+      if (!existingRef) {
+        insertArticleReference({
+          articleId: targetArticleId,
+          title: boardName.trim() || t.untitledArticle,
+          excerpt: '',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    }
+    setSplitPendingAppend({ id: `append-${Date.now()}`, blocks });
+    notify(t.sentToArticle, 'success');
+  };
+
+  const handleSendArticleSelectionToCanvas = (blocks: JSONContent[], plainText: string) => {
+    const effectiveBlocks: JSONContent[] = blocks.length > 0 ? blocks : textToArticleBlocks(plainText);
+    const center = getVisibleBoardCenter();
+    const spot = findFreeCanvasSpot(shapes, center, { width: 520, height: 320 });
+    const created = articleBlocksToBoardShapes(effectiveBlocks, spot);
+    if (created.length === 0) return;
+    commitShapes(enforceFrameStackingOrder([...shapes, ...created]));
+    setSelectedIds(created.filter((s) => s.type !== 'connector').map((s) => s.id));
+    notify(t.sentToCanvas, 'success');
+  };
+
+  const handleSyncArticleMetaToBoard = useCallback(
+    (meta: { articleId: string; title: string; excerpt: string }) => {
+      const current = getShapes();
+      let changed = false;
+      const updated = current.map((shape) => {
+        if (shape.type === 'article' && shape.articleId === meta.articleId) {
+          if (shape.title !== meta.title || shape.excerpt !== meta.excerpt) {
+            changed = true;
+            return { ...shape, title: meta.title, excerpt: meta.excerpt };
+          }
+        }
+        return shape;
+      });
+      if (changed) {
+        replaceCurrentShapes(updated);
+        markBoardDirty();
+      }
+    },
+    [getShapes, markBoardDirty, replaceCurrentShapes],
+  );
+
+  // --- Capability 2: Selection-Aware Context AI ---
+  const handleAiClusterSelection = async () => {
+    const items = selectedShapes
+      .map((shape) => {
+        if (isTextBearingShape(shape) && shape.text?.trim()) {
+          return { id: shape.id, type: shape.type, text: shape.text.trim() };
+        }
+        if (shape.type === 'bookmark') {
+          return { id: shape.id, type: shape.type, text: `${shape.title} - ${shape.description}`.trim() };
+        }
+        if (shape.type === 'pdfPage' && shape.excerptText.trim()) {
+          return { id: shape.id, type: shape.type, text: shape.excerptText.trim().slice(0, 400) };
+        }
+        return null;
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+
+    if (items.length < 2) {
+      notify(t.aiClusterNeedMore, 'warning');
+      return;
+    }
+    if (!apiEndpoint) {
+      notify(t.noDatabase, 'error');
+      return;
+    }
+
+    notify(t.aiClustering, 'loading');
+    try {
+      const token = await getActiveWorkspaceToken();
+      const response = await fetch(`${apiEndpoint.replace(/\/$/, '')}/boards/ai-cluster`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ items, language, workspaceId, projectId }),
+      });
+      if (!response.ok) {
+        const msg = await readAiErrorMessage(response, t.boardGenerateFailed, t, handleUsageLimitExceeded);
+        throw new Error(msg);
+      }
+      const data = (await response.json()) as {
+        clusters?: AiClusterGroupInput[];
+        summary?: string;
+        actionItems?: string[];
+      };
+      const result = applyAiClustersToShapes(
+        getShapes(),
+        data.clusters ?? [],
+        data.summary,
+        data.actionItems,
+        createShapeId,
+      );
+      commitShapes(result.shapes);
+      if (result.createdFrameIds.length > 0) setSelectedIds(result.createdFrameIds);
+      notify(t.aiClustered, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t.boardGenerateFailed, 'error');
+    }
+  };
+
+  const handleAiSynthesizeArticleFromSelection = async () => {
+    if (selectedShapes.length === 0) return;
+    if (!apiEndpoint) {
+      notify(t.noDatabase, 'error');
+      return;
+    }
+
+    const selectedSet = new Set(selectedShapes.map((s) => s.id));
+    const nodes = selectedShapes
+      .filter((s) => s.type !== 'connector')
+      .map((s) => ({
+        id: s.id,
+        type: s.type,
+        title:
+          'text' in s && s.text
+            ? s.text
+            : 'title' in s && s.title
+              ? s.title
+              : 'excerptText' in s
+                ? s.excerptText.slice(0, 300)
+                : s.type,
+      }));
+    const edges = shapes
+      .filter(
+        (s): s is Extract<BoardShape, { type: 'connector' }> =>
+          s.type === 'connector' && Boolean(s.startBindingId && s.endBindingId && selectedSet.has(s.startBindingId) && selectedSet.has(s.endBindingId)),
+      )
+      .map((c) => ({ from: c.startBindingId!, to: c.endBindingId!, label: c.label }));
+
+    notify(t.aiSynthesizingArticle, 'loading');
+    try {
+      const token = await getActiveWorkspaceToken();
+      const response = await fetch(`${apiEndpoint.replace(/\/$/, '')}/boards/ai-synthesize-article`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ boardName, nodes, edges, language, workspaceId, projectId }),
+      });
+      if (!response.ok) {
+        const msg = await readAiErrorMessage(response, t.contentGenerateFailed, t, handleUsageLimitExceeded);
+        throw new Error(msg);
+      }
+      const data = (await response.json()) as {
+        title?: string;
+        excerpt?: string;
+        markdown?: string;
+        content?: JSONContent;
+      };
+      const newArticleId = createArticleId();
+      const draftTitle = data.title?.trim() || `${boardName} - Notes`;
+      const draftContent: JSONContent =
+        data.content ?? { type: 'doc', content: textToArticleBlocks(data.markdown || '') };
+      const draftExcerpt = data.excerpt || makeExcerpt(data.markdown || '');
+
+      setSplitInitialDraft({ title: draftTitle, content: draftContent });
+      setSplitArticleId(newArticleId);
+      const spot = findFreeCanvasSpot(getShapes(), getVisibleBoardCenter(), { width: 320, height: 180 });
+      insertArticleReference(
+        {
+          articleId: newArticleId,
+          title: draftTitle,
+          excerpt: draftExcerpt,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        spot,
+      );
+      notify(t.aiSynthesizedArticle, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t.contentGenerateFailed, 'error');
+    }
+  };
+
+  const handleConvertArticleSelectionToDiagram = async (plainText: string) => {
+    if (!plainText.trim()) return;
+    if (looksLikeMermaid(plainText)) {
+      const parsed = parseMermaidToShapes(plainText, getVisibleBoardCenter());
+      if (parsed && parsed.shapes.length > 0) {
+        commitShapes(enforceFrameStackingOrder([...getShapes(), ...parsed.shapes]));
+        setSelectedIds(parsed.shapes.filter((s) => s.type !== 'connector').map((s) => s.id));
+        notify(t.mermaidPasted, 'success');
+        return;
+      }
+    }
+    if (!apiEndpoint) {
+      notify(t.noDatabase, 'error');
+      return;
+    }
+
+    notify(t.generatingBoard, 'loading');
+    try {
+      const token = await getActiveWorkspaceToken();
+      const response = await fetch(`${apiEndpoint.replace(/\/$/, '')}/articles/ai-selection-to-diagram`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ text: plainText, language }),
+      });
+      if (!response.ok) {
+        const msg = await readAiErrorMessage(response, t.boardGenerateFailed, t, handleUsageLimitExceeded);
+        throw new Error(msg);
+      }
+      const data = (await response.json()) as { board?: { name?: string; diagram?: GeneratedDiagram } };
+      if (!hasGeneratedDiagramContent(data.board?.diagram)) throw new Error(t.boardGenerateFailed);
+      const rawShapes = buildGeneratedDiagramShapes(data.board!.diagram, data.board?.name || boardName, 'generic');
+      const spot = findFreeCanvasSpot(getShapes(), getVisibleBoardCenter(), { width: 840, height: 520 });
+      const shifted = offsetGeneratedShapesToPoint(rawShapes, spot);
+      commitShapes(enforceFrameStackingOrder([...getShapes(), ...shifted]));
+      setSelectedIds(shifted.filter((s) => s.type !== 'connector').map((s) => s.id));
+      notify(t.boardGenerated, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t.boardGenerateFailed, 'error');
+    }
+  };
+
+  // --- Capability 3: Presentation Mode ---
+  const handleStartPresentation = () => {
+    const ordered = getOrderedFrames(shapes);
+    if (ordered.length === 0) {
+      notify(t.noFramesToPresent, 'info');
+      return;
+    }
+    setSelectedIds([]);
+    setPresentationIndex(0);
+    setPresenting(true);
+  };
+
+  // --- Capability 6: Rich Media Cards, Mermaid Paste, PDF & Templates ---
+  const handlePasteSpecialText = (rawText: string, at: Point): boolean => {
+    const trimmed = rawText.trim();
+    if (!trimmed) return false;
+
+    if (looksLikeMermaid(trimmed)) {
+      const parsed = parseMermaidToShapes(trimmed, at);
+      if (parsed && parsed.shapes.length > 0) {
+        commitShapes(enforceFrameStackingOrder([...getShapes(), ...parsed.shapes]));
+        setSelectedIds(parsed.shapes.filter((s) => s.type !== 'connector').map((s) => s.id));
+        notify(t.mermaidPasted, 'success');
+        return true;
+      }
+    }
+
+    if (STANDALONE_URL_RE.test(trimmed)) {
+      if (isVideoEmbedUrl(trimmed)) {
+        const id = createShapeId('video');
+        const videoShape: BoardShape = {
+          id,
+          type: 'video',
+          x: at.x - 160,
+          y: at.y - 100,
+          width: 320,
+          height: 200,
+          src: trimmed,
+          name: new URL(trimmed).hostname.replace(/^www\./, ''),
+          opacity: 1,
+        };
+        commitShapes([...getShapes(), videoShape]);
+        setSelectedIds([id]);
+        return true;
+      }
+
+      const bookmarkId = createShapeId('bookmark');
+      let host = trimmed;
+      try {
+        host = new URL(trimmed).hostname.replace(/^www\./, '');
+      } catch {
+        // keep raw
+      }
+      const canUnfurl = Boolean(apiEndpoint && isSignedIn);
+      const initialBookmark: BoardShape = {
+        id: bookmarkId,
+        type: 'bookmark',
+        x: at.x - 160,
+        y: at.y - 68,
+        width: 320,
+        height: 136,
+        url: trimmed,
+        title: host,
+        description: canUnfurl ? t.bookmarkLoading : trimmed,
+        siteName: host,
+        loading: canUnfurl,
+      };
+      commitShapes([...getShapes(), initialBookmark]);
+      setSelectedIds([bookmarkId]);
+
+      if (canUnfurl && apiEndpoint) {
+        void (async () => {
+          try {
+            const token = await getActiveWorkspaceToken();
+            const res = await fetch(`${apiEndpoint.replace(/\/$/, '')}/links/unfurl`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(token ? { Authorization: `Bearer ${token}` } : {}),
+              },
+              body: JSON.stringify({ url: trimmed }),
+            });
+            if (!res.ok) throw new Error('unfurl failed');
+            const meta = (await res.json()) as {
+              title?: string;
+              description?: string;
+              siteName?: string;
+              faviconUrl?: string;
+              imageUrl?: string;
+            };
+            replaceCurrentShapes(
+              getShapes().map((s) =>
+                s.id === bookmarkId && s.type === 'bookmark'
+                  ? {
+                      ...s,
+                      title: meta.title?.trim() || s.title,
+                      description: meta.description?.trim() || trimmed,
+                      siteName: meta.siteName?.trim() || s.siteName,
+                      faviconUrl: meta.faviconUrl,
+                      imageUrl: meta.imageUrl,
+                      loading: false,
+                    }
+                  : s,
+              ),
+            );
+            markBoardDirty();
+          } catch {
+            replaceCurrentShapes(
+              getShapes().map((s) =>
+                s.id === bookmarkId && s.type === 'bookmark'
+                  ? { ...s, description: trimmed, loading: false }
+                  : s,
+              ),
+            );
+          }
+        })();
+      }
+      return true;
+    }
+
+    return false;
+  };
+
+  const handleInsertPdfFiles = async (files: File[], at: Point) => {
+    const file = files[0];
+    if (!file) return;
+    try {
+      const buffer = await file.arrayBuffer();
+      const extracted = await extractPdfPagesFromBytes(new Uint8Array(buffer), file.name, 8);
+      const pages = extracted.pages.length > 0 ? extracted.pages : [{ pageNumber: 1, excerptText: file.name }];
+      const pdfCards = buildPdfPageShapes(pages, file.name, at, undefined, extracted.totalPages || pages.length);
+      if (pdfCards.length === 0) return;
+      commitShapes(enforceFrameStackingOrder([...getShapes(), ...pdfCards]));
+      setSelectedIds(pdfCards.map((c) => c.id));
+    } catch {
+      notify(t.importFailed, 'error');
+    }
+  };
+
+  const handlePdfInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const files = event.target.files ? Array.from(event.target.files) : [];
+    if (files.length > 0) {
+      void handleInsertPdfFiles(files, getVisibleBoardCenter());
+    }
+    event.target.value = '';
+  };
+
+  const handleInsertVideoFiles = (files: File[], at: Point) => {
+    const file = files[0];
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      notify(t.fileTooLarge, 'error');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      if (!dataUrl.startsWith('data:video/')) return;
+      const id = createShapeId('video');
+      commitShapes([
+        ...getShapes(),
+        {
+          id,
+          type: 'video',
+          x: at.x - 160,
+          y: at.y - 100,
+          width: 320,
+          height: 200,
+          src: dataUrl,
+          name: file.name,
+          opacity: 1,
+        },
+      ]);
+      setSelectedIds([id]);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleExtractPdfSticky = (pdfShape: Extract<BoardShape, { type: 'pdfPage' }>, customExcerpt?: string) => {
+    const sticky = createStickyFromPdfExcerpt(pdfShape, customExcerpt);
+    const link: BoardShape = {
+      id: createShapeId('connector'),
+      type: 'connector',
+      points: [pdfShape.x + pdfShape.width, pdfShape.y + 60, sticky.x, sticky.y + 60],
+      stroke: '#d97706',
+      strokeWidth: 2,
+      routing: 'curve',
+      arrowHead: 'end',
+      startBindingId: pdfShape.id,
+      endBindingId: sticky.id,
+    };
+    commitShapes([...getShapes(), sticky, link]);
+    setSelectedIds([sticky.id]);
+  };
+
+  const handleConvertBookmarkToArticle = async (bookmark: Extract<BoardShape, { type: 'bookmark' }>) => {
+    let markdown = `Source: [${bookmark.title || bookmark.url}](${bookmark.url})\n\n${bookmark.description || ''}`;
+    let pageTitle = bookmark.title || bookmark.url;
+    if (apiEndpoint && isSignedIn) {
+      try {
+        const token = await getActiveWorkspaceToken();
+        const res = await fetch(`${apiEndpoint.replace(/\/$/, '')}/links/unfurl`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({ url: bookmark.url, extractArticle: true }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { title?: string; readableMarkdown?: string };
+          if (data.title?.trim()) pageTitle = data.title.trim();
+          if (data.readableMarkdown?.trim()) {
+            markdown = `Source: [${pageTitle}](${bookmark.url})\n\n${data.readableMarkdown.trim()}`;
+          }
+        }
+      } catch {
+        // Fallback to existing bookmark summary
+      }
+    }
+    const newArtId = createArticleId();
+    setSplitInitialDraft({
+      title: pageTitle,
+      content: { type: 'doc', content: textToArticleBlocks(markdown) },
+    });
+    setSplitArticleId(newArtId);
+    insertArticleReference(
+      {
+        articleId: newArtId,
+        title: pageTitle,
+        excerpt: makeExcerpt(markdown),
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      { x: bookmark.x + bookmark.width + 200, y: bookmark.y + 70 },
+    );
+    notify(t.bookmarkConverted, 'success');
+  };
+
+  const handleOpenSubBoard = (boardRefShape: Extract<BoardShape, { type: 'boardRef' }>) => {
+    const graph = new Map<string, readonly string[]>([
+      [boardId, getShapes().filter((s): s is Extract<BoardShape, { type: 'boardRef' }> => s.type === 'boardRef').map((s) => s.targetBoardId)],
+    ]);
+    if (wouldCreateBoardCycle(boardRefShape.targetBoardId, boardId, graph) && boardRefShape.targetBoardId === boardId) {
+      notify(t.circularBoardRefBlocked, 'warning');
+      return;
+    }
+    setParentBoardStack((prev) => [...prev, { boardId, name: boardName || t.appTitle }]);
+    void navigate({ to: '/boards/$boardId', params: { boardId: boardRefShape.targetBoardId } });
+  };
+
+  const handleNavigateParentBoard = () => {
+    const parent = parentBoardStack[parentBoardStack.length - 1];
+    if (!parent) return;
+    setParentBoardStack((prev) => prev.slice(0, -1));
+    void navigate({ to: '/boards/$boardId', params: { boardId: parent.boardId } });
+  };
+
+  const handleSelectTemplate = (template: BoardTemplate) => {
+    const nextBoardId = createBoardId();
+    const pairedArtId = createArticleId();
+    const articleCard: BoardShape = {
+      id: `article-${pairedArtId}`,
+      type: 'article',
+      x: 560,
+      y: -260,
+      width: ARTICLE_REFERENCE_WIDTH,
+      height: ARTICLE_REFERENCE_MIN_HEIGHT,
+      articleId: pairedArtId,
+      title: template.pairedArticle.title,
+      excerpt: makeExcerpt(template.pairedArticle.markdown),
+    };
+    const allShapes = enforceFrameStackingOrder([...template.shapes, articleCard]);
+
+    applyBoardId(nextBoardId);
+    setBoardName(template.boardName);
+    resetHistory(allShapes);
+    setSelectedIds([]);
+    setActiveTool('select');
+    setScale(0.85);
+    setPosition({ x: window.innerWidth / 2 - 120, y: window.innerHeight / 2 + 20 });
+    setSplitInitialDraft({
+      title: template.pairedArticle.title,
+      content: { type: 'doc', content: textToArticleBlocks(template.pairedArticle.markdown) },
+    });
+    setSplitArticleId(pairedArtId);
+    setTemplateGalleryOpen(false);
+    markBoardDirty();
+    void navigate({ to: '/boards/$boardId', params: { boardId: nextBoardId } });
   };
 
   const buildGeneratedBoardShapes = (
@@ -874,8 +1468,7 @@ export function App() {
             getAgentLayout(
               data.board?.agentId || data.board?.agent || aiBoardAgentId,
             );
-          const nextBoardId = createBoardId();
-          const nextShapes = hasGeneratedDiagramContent(generatedDiagram)
+          const rawShapes = hasGeneratedDiagramContent(generatedDiagram)
             ? buildGeneratedDiagramShapes(
                 generatedDiagram,
                 generatedName,
@@ -886,11 +1479,25 @@ export function App() {
                 generatedName,
                 generatedLayout,
               );
+
+          const onBoardEditor = window.location.pathname.startsWith('/boards/');
+          if (onBoardEditor && aiBoardInsertCurrent) {
+            const spot = findFreeCanvasSpot(getShapes(), getVisibleBoardCenter(), { width: 900, height: 560 });
+            const shifted = offsetGeneratedShapesToPoint(rawShapes, spot);
+            commitShapes(enforceFrameStackingOrder([...getShapes(), ...shifted]));
+            setSelectedIds(shifted.filter((s) => s.type !== 'connector').map((s) => s.id));
+            setAiBoardPrompt('');
+            setAiBoardOpen(false);
+            notify(t.boardGenerated, 'success');
+            return;
+          }
+
+          const nextBoardId = createBoardId();
           applyBoardId(nextBoardId);
           setWorkspaceId(workspaceId);
           setProjectId(projectId);
           setBoardName(generatedName);
-          resetHistory(nextShapes);
+          resetHistory(rawShapes);
           setSelectedId(undefined);
           setActiveTool('select');
           setScale(1);
@@ -903,16 +1510,12 @@ export function App() {
           void navigate({ to: '/boards/$boardId', params: { boardId: nextBoardId } });
         },
         onError: (err) => {
-          // Keep modal open and prompt intact so the user can retry
           notify(err instanceof Error ? err.message : t.boardGenerateFailed, 'error');
         },
       },
     );
   };
 
-  // A change in the style panel becomes the default for new shapes and is
-  // applied to everything selected. Only the changed settings are touched, so
-  // the rest of each shape's style stays as it was.
   const handleStyleChange = (patch: Partial<BoardStyle>) => {
     setStyle((current) => ({ ...current, ...patch }));
     if (selectedShapes.length === 0) return;
@@ -929,6 +1532,106 @@ export function App() {
       ),
     );
   };
+
+  const paletteCommands = useMemo<PaletteCommandItem[]>(
+    () => [
+      {
+        id: 'new-board',
+        label: t.newBoard,
+        keywords: ['create', 'board', 'canvas'],
+        onSelect: () => {
+          const id = createNewBoard();
+          void navigate({ to: '/boards/$boardId', params: { boardId: id } });
+        },
+      },
+      {
+        id: 'templates',
+        label: t.templates,
+        keywords: ['starter', 'prd', 'cornell', 'architecture'],
+        onSelect: () => setTemplateGalleryOpen(true),
+      },
+      {
+        id: 'ai-generate',
+        label: t.aiGenerateBoard,
+        keywords: ['ai', 'diagram', 'mindmap', 'flowchart'],
+        onSelect: () => setAiBoardOpen(true),
+      },
+      {
+        id: 'split-article',
+        label: t.splitArticlePane,
+        keywords: ['doc', 'article', 'write', 'drawer'],
+        onSelect: handleToggleSplitArticle,
+      },
+      {
+        id: 'present',
+        label: t.presentFrames,
+        keywords: ['slides', 'frames', 'presentation'],
+        onSelect: handleStartPresentation,
+      },
+      {
+        id: 'version-history',
+        label: t.versionHistory,
+        keywords: ['time machine', 'restore', 'checkpoint'],
+        onSelect: () => setVersionHistoryOpen(true),
+      },
+      {
+        id: 'toggle-comments',
+        label: t.toggleComments,
+        keywords: ['pin', 'feedback', 'review'],
+        onSelect: () => setCommentsVisible((v) => !v),
+      },
+      {
+        id: 'api-tokens',
+        label: t.apiTokens,
+        keywords: ['mcp', 'claude', 'cursor', 'codex', 'token'],
+        onSelect: () => setApiTokensOpen(true),
+      },
+      {
+        id: 'export-png',
+        label: t.exportPng,
+        keywords: ['download', 'image', 'png'],
+        onSelect: exportBoardPng,
+      },
+      {
+        id: 'export-mermaid',
+        label: t.exportMermaid,
+        keywords: ['mermaid', 'code', 'flowchart'],
+        onSelect: exportBoardMermaid,
+      },
+      {
+        id: 'toggle-language',
+        label: `${t.language}: ${language === 'zh' ? 'English' : '中文'}`,
+        keywords: ['english', 'chinese', 'zh', 'en'],
+        onSelect: () => handleLanguageChange(language === 'zh' ? 'en' : 'zh'),
+      },
+    ],
+    [language, t, shapes, splitArticleId],
+  );
+
+  const handleOpenSearchResult = (result: WorkspaceSearchResult) => {
+    if (result.kind === 'board') {
+      const targetId = result.meta?.boardId || result.id;
+      void navigate({ to: '/boards/$boardId', params: { boardId: targetId } });
+    } else if (result.kind === 'article') {
+      const targetArtId = result.meta?.articleId || result.id;
+      if (window.location.pathname.startsWith('/boards/')) {
+        setSplitInitialDraft(null);
+        setSplitArticleId(targetArtId);
+      } else {
+        void navigate({ to: '/articles/$articleId', params: { articleId: targetArtId } });
+      }
+    } else if (result.kind === 'agent') {
+      void navigate({
+        to: '/agents/$agentId',
+        params: { agentId: result.meta?.agentId || result.id },
+        search: { workspaceId, projectId },
+      });
+    } else {
+      void navigate({ to: '/assets' });
+    }
+  };
+
+  const parentBoardCrumb = parentBoardStack.length > 0 ? parentBoardStack[parentBoardStack.length - 1] : null;
 
   const appContextValue = useMemo(
     () => ({
@@ -952,6 +1655,61 @@ export function App() {
       shapes,
       snapshot,
       style,
+      splitArticleId,
+      splitPaneWidth,
+      splitInitialDraft,
+      splitPendingAppend,
+      onSelectSplitArticle: (id: string) => {
+        setSplitInitialDraft(null);
+        setSplitArticleId(id);
+      },
+      onToggleSplitArticle: handleToggleSplitArticle,
+      onCloseSplitArticle: () => setSplitArticleId(null),
+      onSplitPaneWidthChange: setSplitPaneWidth,
+      onConsumedSplitAppend: (id: string) =>
+        setSplitPendingAppend((curr) => (curr?.id === id ? null : curr)),
+      onSendSelectionToArticle: handleSendSelectionToArticle,
+      onSendArticleSelectionToCanvas: handleSendArticleSelectionToCanvas,
+      onConvertArticleSelectionToDiagram: (plainText: string) =>
+        void handleConvertArticleSelectionToDiagram(plainText),
+      onSyncArticleMetaToBoard: handleSyncArticleMetaToBoard,
+      presenting,
+      presentationIndex,
+      onStartPresentation: handleStartPresentation,
+      onExitPresentation: () => setPresenting(false),
+      onPresentationIndexChange: setPresentationIndex,
+      commentsVisible,
+      placingComment,
+      parentBoardCrumb,
+      onNavigateParentBoard: handleNavigateParentBoard,
+      onToggleComments: () => {
+        setCommentsVisible((prev) => {
+          const next = !prev;
+          if (!next) setPlacingComment(false);
+          return next;
+        });
+      },
+      onPlacingCommentChange: setPlacingComment,
+      onOpenCommandPalette: () => setCommandPaletteOpen(true),
+      onOpenTemplates: () => setTemplateGalleryOpen(true),
+      onOpenApiTokens: () => setApiTokensOpen(true),
+      onOpenVersionHistory: () => setVersionHistoryOpen(true),
+      onAiClusterSelection: () => void handleAiClusterSelection(),
+      onAiSynthesizeArticleFromSelection: () => void handleAiSynthesizeArticleFromSelection(),
+      onExportMermaid: exportBoardMermaid,
+      onImportPdfClick: () => pdfInputRef.current?.click(),
+      onInsertPdfFiles: (files: File[], at: Point) => void handleInsertPdfFiles(files, at),
+      onInsertVideoFiles: handleInsertVideoFiles,
+      onPasteSpecialText: handlePasteSpecialText,
+      onOpenBookmark: (bookmark: Extract<BoardShape, { type: 'bookmark' }>) => {
+        window.open(bookmark.url, '_blank', 'noopener,noreferrer');
+      },
+      onOpenVideo: (video: Extract<BoardShape, { type: 'video' }>) => setActiveRichMedia(video),
+      onOpenSubBoard: handleOpenSubBoard,
+      onOpenPdfPage: (pdfPage: Extract<BoardShape, { type: 'pdfPage' }>) => setActiveRichMedia(pdfPage),
+      onExtractPdfSticky: handleExtractPdfSticky,
+      onConvertBookmarkToArticle: (bookmark: Extract<BoardShape, { type: 'bookmark' }>) =>
+        void handleConvertBookmarkToArticle(bookmark),
       onOpenBoardById: openBoardByIdStable,
       onBoardNameChange: handleBoardNameChange,
       onBoardSave: () => saveBoard('manual'),
@@ -959,8 +1717,14 @@ export function App() {
       onExportPng: exportBoardPng,
       onRegisterPngExporter: registerPngExporter,
       onArticleInsert: () => setArticleInsertOpen(true),
-      onArticleOpen: (articleId: string) =>
-        void navigate({ to: '/articles/$articleId', params: { articleId } }),
+      onArticleOpen: (targetArticleId: string) => {
+        if (window.location.pathname.startsWith('/boards/')) {
+          setSplitInitialDraft(null);
+          setSplitArticleId(targetArticleId);
+        } else {
+          void navigate({ to: '/articles/$articleId', params: { articleId: targetArticleId } });
+        }
+      },
       onImageInsert: () => setImageInsertOpen(true),
       onInsertImageFiles: insertImageFiles,
       onImport: () => importInputRef.current?.click(),
@@ -984,7 +1748,6 @@ export function App() {
       resetView,
       clearBoard,
       onOpenBoard: (nextBoardId: string, nextSnapshot: BoardSnapshot, revision?: number) => {
-        // Boards loaded from the server carry a revision; generated ones don't yet.
         boardSaveClient.setRevision(nextBoardId, revision);
         restoreSnapshot(nextSnapshot, nextBoardId);
       },
@@ -993,11 +1756,13 @@ export function App() {
     }),
     [
       activeTool, apiEndpoint, authEnabled, boardName, boardSaving, canRedo, canUndo, clearBoard,
-      commitShapes, createNewBoard, exportBoard, handleBoardNameChange,
-      handleLanguageChange, handleRedo, handleStyleChange, handleTextChange,
-      handleUndo, handleUsageLimitExceeded,
-      language, navigate, notify, position, previewShapes, projectId, resetView,
-      saveBoard, saveStatus, scale, selectedIds, selectedShape, selectedShapes, setSelectedId, shapes, snapshot, style, t,
+      commentsVisible, commitShapes, createNewBoard, exportBoard, handleBoardNameChange,
+      handleLanguageChange, handleRedo, handleStyleChange, handleSyncArticleMetaToBoard, handleTextChange,
+      handleUndo, handleUsageLimitExceeded, insertImageFiles,
+      language, navigate, notify, openBoardByIdStable, parentBoardCrumb, placingComment, position,
+      presentationIndex, presenting, previewShapes, projectId, registerPngExporter, resetView,
+      saveBoard, saveStatus, scale, selectedIds, selectedShape, selectedShapes, setSelectedId,
+      shapes, snapshot, splitArticleId, splitInitialDraft, splitPaneWidth, splitPendingAppend, style, t,
       updateViewport, workspaceId,
     ],
   );
@@ -1012,121 +1777,201 @@ export function App() {
           accept=".json,.whiteboard.json,application/json"
           onChange={handleImportInputChange}
         />
+        <Input
+          ref={pdfInputRef}
+          className="hidden"
+          type="file"
+          accept=".pdf,application/pdf"
+          onChange={handlePdfInputChange}
+        />
         <Outlet />
-      {imageInsertOpen ? (
-        <ImageInsertModal
-          authEnabled={authEnabled}
+
+        <CommandPalette
+          open={commandPaletteOpen}
+          onOpenChange={setCommandPaletteOpen}
           apiEndpoint={apiEndpoint}
+          workspaceId={workspaceId}
+          projectId={projectId}
+          commands={paletteCommands}
           t={t}
-          onClose={() => setImageInsertOpen(false)}
-          onInsert={insertImageFromSource}
-          onInsertFiles={insertImageFiles}
-          onUsageLimitExceeded={handleUsageLimitExceeded}
+          onOpenSearchResult={handleOpenSearchResult}
         />
-      ) : null}
-      {articleInsertOpen ? (
-        <ArticleInsertModal
-          authEnabled={authEnabled}
+
+        <TemplateGalleryModal
+          open={templateGalleryOpen}
+          language={language}
+          t={t}
+          onOpenChange={setTemplateGalleryOpen}
+          onClose={() => setTemplateGalleryOpen(false)}
+          onSelectTemplate={handleSelectTemplate}
+        />
+
+        <ApiTokensModal
+          open={apiTokensOpen}
           apiEndpoint={apiEndpoint}
-          currentBoardId={boardId}
+          workspaceId={workspaceId}
           t={t}
-          onClose={() => setArticleInsertOpen(false)}
-          onInsert={insertArticleReference}
+          onOpenChange={setApiTokensOpen}
+          onClose={() => setApiTokensOpen(false)}
         />
-      ) : null}
-      {shareOpen ? (
-        <ShareBoardModal
+
+        <VersionHistoryDrawer
+          open={versionHistoryOpen}
           apiEndpoint={apiEndpoint}
           boardId={boardId}
           workspaceId={workspaceId}
-          articleCount={new Set(shapes.filter((shape) => shape.type === 'article').map((shape) => shape.articleId)).size}
           t={t}
-          getToken={getActiveWorkspaceToken}
-          ensureSaved={ensureBoardSaved}
-          onClose={() => setShareOpen(false)}
+          onOpenChange={setVersionHistoryOpen}
+          onRestoreSnapshot={(restoredSnapshot, revision) => {
+            boardSaveClient.setRevision(boardId, revision);
+            restoreSnapshot(restoredSnapshot, boardId);
+          }}
         />
-      ) : null}
-      <BillingModal
-        open={billingModalOpen}
-        urgentMode={billingUrgentMode}
-        apiEndpoint={apiEndpoint}
-        billingStatus={billing.status}
-        t={t}
-        onClose={() => {
-          setBillingModalOpen(false);
-          setBillingUrgentMode(false);
-        }}
-        onRefresh={billing.refresh}
-      />
-      <Dialog.Root open={aiBoardOpen} onOpenChange={(open) => { if (!aiBoardGenerating) setAiBoardOpen(open); }}>
-        <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-[110] bg-slate-950/35 backdrop-blur-sm data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-[110] grid max-h-[min(840px,calc(100vh-40px))] w-[min(720px,calc(100vw-40px))] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-auto rounded-lg glass-strong p-5 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95">
-            <div className="flex items-start justify-between gap-4 max-[680px]:flex-col">
-              <div>
-                <Dialog.Title className="m-0 text-xl font-black text-slate-950">
-                  {t.aiGenerateBoardTitle}
-                </Dialog.Title>
-                <Dialog.Description className="m-0 text-sm text-slate-500">
-                  {t.aiGenerateBoardSubtitle}
-                </Dialog.Description>
+
+        <RichShapeMediaModal
+          item={activeRichMedia}
+          t={t}
+          onClose={() => setActiveRichMedia(null)}
+          onExtractPdfSticky={handleExtractPdfSticky}
+        />
+
+        {imageInsertOpen ? (
+          <ImageInsertModal
+            authEnabled={authEnabled}
+            apiEndpoint={apiEndpoint}
+            t={t}
+            onClose={() => setImageInsertOpen(false)}
+            onInsert={insertImageFromSource}
+            onInsertFiles={insertImageFiles}
+            onUsageLimitExceeded={handleUsageLimitExceeded}
+          />
+        ) : null}
+        {articleInsertOpen ? (
+          <ArticleInsertModal
+            authEnabled={authEnabled}
+            apiEndpoint={apiEndpoint}
+            currentBoardId={boardId}
+            t={t}
+            onClose={() => setArticleInsertOpen(false)}
+            onInsert={(art) => insertArticleReference(art)}
+          />
+        ) : null}
+        {shareOpen ? (
+          <ShareBoardModal
+            apiEndpoint={apiEndpoint}
+            boardId={boardId}
+            workspaceId={workspaceId}
+            articleCount={new Set(shapes.filter((shape) => shape.type === 'article').map((shape) => shape.articleId)).size}
+            t={t}
+            getToken={getActiveWorkspaceToken}
+            ensureSaved={ensureBoardSaved}
+            onClose={() => setShareOpen(false)}
+          />
+        ) : null}
+        <BillingModal
+          open={billingModalOpen}
+          urgentMode={billingUrgentMode}
+          apiEndpoint={apiEndpoint}
+          billingStatus={billing.status}
+          t={t}
+          onClose={() => {
+            setBillingModalOpen(false);
+            setBillingUrgentMode(false);
+          }}
+          onRefresh={billing.refresh}
+        />
+        <Dialog.Root open={aiBoardOpen} onOpenChange={(open) => { if (!aiBoardGenerating) setAiBoardOpen(open); }}>
+          <Dialog.Portal>
+            <Dialog.Overlay className="fixed inset-0 z-[110] bg-slate-950/35 backdrop-blur-sm data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0" />
+            <Dialog.Content className="fixed left-1/2 top-1/2 z-[110] grid max-h-[min(840px,calc(100vh-40px))] w-[min(720px,calc(100vw-40px))] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-auto rounded-lg glass-strong p-5 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95">
+              <div className="flex items-start justify-between gap-4 max-[680px]:flex-col">
+                <div>
+                  <Dialog.Title className="m-0 text-xl font-black text-slate-950">
+                    {t.aiGenerateBoardTitle}
+                  </Dialog.Title>
+                  <Dialog.Description className="m-0 text-sm text-slate-500">
+                    {t.aiGenerateBoardSubtitle}
+                  </Dialog.Description>
+                </div>
+                <Dialog.Close asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    title={t.close}
+                    aria-label={t.close}
+                    disabled={aiBoardGenerating}
+                  >
+                    <X size={16} />
+                  </Button>
+                </Dialog.Close>
               </div>
-              <Dialog.Close asChild>
+              <Textarea
+                value={aiBoardPrompt}
+                autoFocus
+                placeholder={t.aiBoardPromptPlaceholder}
+                disabled={aiBoardGenerating}
+                onChange={(event) => setAiBoardPrompt(event.target.value)}
+                onKeyDown={(event) => {
+                  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                    event.preventDefault();
+                    void generateBoardWithAI();
+                  }
+                }}
+              />
+              {typeof window !== 'undefined' && window.location.pathname.startsWith('/boards/') ? (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-bold text-slate-500">{t.aiInsertModeLabel}:</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={aiBoardInsertCurrent ? 'secondary' : 'outline'}
+                    className="h-7 text-xs"
+                    onClick={() => setAiBoardInsertCurrent(true)}
+                  >
+                    {t.aiInsertIntoCurrentBoard}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={!aiBoardInsertCurrent ? 'secondary' : 'outline'}
+                    className="h-7 text-xs"
+                    onClick={() => setAiBoardInsertCurrent(false)}
+                  >
+                    {t.aiCreateSeparateBoard}
+                  </Button>
+                </div>
+              ) : null}
+              <AgentSelect
+                agents={availableAiBoardAgents}
+                value={aiBoardAgentId}
+                label={t.aiAgent}
+                emptyLabel={t.noGenerationAgents}
+                placeholder={t.selectAgentPlaceholder}
+                disabled={aiBoardGenerating}
+                onChange={setAiBoardAgentId}
+              />
+              <div className="flex items-center gap-2">
+                <Dialog.Close asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={aiBoardGenerating}
+                  >
+                    {t.close}
+                  </Button>
+                </Dialog.Close>
                 <Button
                   type="button"
-                  variant="ghost"
-                  size="icon"
-                  title={t.close}
-                  aria-label={t.close}
-                  disabled={aiBoardGenerating}
+                  disabled={aiBoardGenerating || !aiBoardPrompt.trim()}
+                  onClick={() => void generateBoardWithAI()}
                 >
-                  <X size={16} />
+                  {aiBoardGenerating ? t.generatingBoard : t.generate}
                 </Button>
-              </Dialog.Close>
-            </div>
-            <Textarea
-              value={aiBoardPrompt}
-              autoFocus
-              placeholder={t.aiBoardPromptPlaceholder}
-              disabled={aiBoardGenerating}
-              onChange={(event) => setAiBoardPrompt(event.target.value)}
-              onKeyDown={(event) => {
-                if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-                  event.preventDefault();
-                  void generateBoardWithAI();
-                }
-              }}
-            />
-            <AgentSelect
-              agents={availableAiBoardAgents}
-              value={aiBoardAgentId}
-              label={t.aiAgent}
-              emptyLabel={t.noGenerationAgents}
-              placeholder={t.selectAgentPlaceholder}
-              disabled={aiBoardGenerating}
-              onChange={setAiBoardAgentId}
-            />
-            <div className="flex items-center gap-2">
-              <Dialog.Close asChild>
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={aiBoardGenerating}
-                >
-                  {t.close}
-                </Button>
-              </Dialog.Close>
-              <Button
-                type="button"
-                disabled={aiBoardGenerating || !aiBoardPrompt.trim()}
-                onClick={() => void generateBoardWithAI()}
-              >
-                {aiBoardGenerating ? t.generatingBoard : t.generate}
-              </Button>
-            </div>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
         <Toaster richColors position="bottom-right" />
       </div>
     </AppContext.Provider>

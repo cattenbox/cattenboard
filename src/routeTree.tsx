@@ -16,17 +16,23 @@ import {
 import { Inspector } from './components/Inspector';
 import { Toolbar } from './components/Toolbar';
 import { Topbar } from './components/Topbar';
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { CanvasBoard } from '@/features/board/components/CanvasBoard';
+import { SelectionFloatingBar } from '@/features/board/components/SelectionFloatingBar';
+import { PresentationOverlay } from '@/features/board/components/PresentationOverlay';
+import { BoardArticleSplitPane } from '@/features/board/components/BoardArticleSplitPane';
+import { CommentPinsLayer } from '@/features/board/components/CommentPinsLayer';
 import { ShortcutsDialog } from '@/features/board/components/ShortcutsDialog';
+import { getFitViewport } from '@/features/board/canvasGeometry';
+import { getOrderedFrames } from '@/features/board/frames';
 import { ZOOM_STEP, zoomAroundPoint } from '@/features/board/viewportMath';
 import type { BoardCommand } from '@/features/board/canvasShortcuts';
 import { authRoutePageClassName } from '@/features/home/components/homeStyles';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
-import type { Language } from './types';
+import type { BoardShape, Language } from './types';
 import type { Messages } from './i18n';
 
-// Router context passed from main.tsx
 export type RouterContext = {
   authEnabled: boolean;
   apiEndpoint: string;
@@ -82,7 +88,6 @@ const signUpCatchAllRoute = createRoute({
   component: () => null,
 });
 
-
 const landingRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/',
@@ -123,7 +128,6 @@ const publicBoardRoute = createRoute({
 // --- Auth-gated routes ---
 
 function requireAuth(context: RouterContext) {
-  // Skip redirect while Clerk is still loading (isSignedIn === undefined)
   if (context.authEnabled && context.isSignedIn === false) {
     throw redirect({ to: '/sign-in' });
   }
@@ -178,20 +182,24 @@ const boardRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/boards/$boardId',
   beforeLoad: ({ context }) => requireAuth(context),
+  validateSearch: (search: Record<string, unknown>): { frame?: string } => ({
+    frame: typeof search.frame === 'string' ? search.frame : undefined,
+  }),
   component: function EditorPage() {
     const ctx = useAppContext();
     const navigate = useNavigate();
     const { boardId: routeBoardId } = boardRoute.useParams();
+    const { frame: targetFrameId } = boardRoute.useSearch();
     const [toolLocked, setToolLocked] = useState(false);
     const [shortcutsOpen, setShortcutsOpen] = useState(false);
-    // The canvas owns command execution (it measures what is drawn); the
-    // style panel reaches it through this.
+    const [activeGesture, setActiveGesture] = useState(false);
+    const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
+
     const commandRunnerRef = useRef<((command: BoardCommand) => void) | null>(null);
     const registerCommandRunner = useCallback((run: ((command: BoardCommand) => void) | null) => {
       commandRunnerRef.current = run;
     }, []);
 
-    // The zoom buttons keep the middle of the screen in place.
     const zoomBy = (factor: number) =>
       ctx.onViewportChange(
         zoomAroundPoint({ scale: ctx.scale, position: ctx.position }, ctx.scale * factor, {
@@ -200,64 +208,98 @@ const boardRoute = createRoute({
         }),
       );
 
-    // Driven by the URL only. App state can briefly run ahead of the route
-    // (new board, import, AI generation set the board first and navigate
-    // after), and that must not trigger a reload of the board being left.
     useEffect(() => {
       ctx.onOpenBoardById(routeBoardId);
     }, [ctx.onOpenBoardById, routeBoardId]);
 
+    useEffect(() => {
+      if (!targetFrameId) return;
+      const frame = ctx.shapes.find((s) => s.id === targetFrameId && s.type === 'frame');
+      if (!frame) return;
+      const fit = getFitViewport([frame], { width: window.innerWidth, height: window.innerHeight - 96 });
+      if (fit) ctx.onViewportChange(fit);
+    }, [targetFrameId, ctx.shapes.length]);
+
+    const orderedFrames = useMemo(() => getOrderedFrames(ctx.shapes), [ctx.shapes]);
+    const referencedArticles = useMemo(() => {
+      const seen = new Set<string>();
+      return ctx.shapes.flatMap((shape) => {
+        if (shape.type !== 'article' || seen.has(shape.articleId)) return [];
+        seen.add(shape.articleId);
+        return [{ articleId: shape.articleId, title: shape.title }];
+      });
+    }, [ctx.shapes]);
+
     return (
       <>
-        <Topbar
-          zoom={ctx.scale}
-          language={ctx.language}
-          boardName={ctx.boardName}
-          t={ctx.t}
-          onZoomIn={() => zoomBy(ZOOM_STEP)}
-          onZoomOut={() => zoomBy(1 / ZOOM_STEP)}
-          onResetView={ctx.resetView}
-          onUndo={ctx.onUndo}
-          onRedo={ctx.onRedo}
-          onNewBoard={() => {
-            const id = ctx.onNewBoard();
-            void navigate({ to: '/boards/$boardId', params: { boardId: id } });
-          }}
-          onOpenHome={() => void navigate({ to: '/app', search: { section: 'boards' } })}
-          onBoardNameChange={ctx.onBoardNameChange}
-          onLanguageChange={ctx.onLanguageChange}
-          onExport={ctx.onExport}
-          onExportPng={ctx.onExportPng}
-          onImport={ctx.onImport}
-          onAIGenerateBoard={ctx.onAIGenerateBoard}
-          onOpenBilling={ctx.onOpenBilling}
-          onOpenAssets={() => void navigate({ to: '/assets' })}
-          onShare={ctx.onOpenShare}
-          onOpenArticles={() => void navigate({ to: '/app', search: { section: 'articles' } })}
-          canUndo={ctx.canUndo}
-          canRedo={ctx.canRedo}
-          saveStatus={
-            ctx.authEnabled && ctx.apiEndpoint
-              ? ctx.saveStatus
-              : ctx.saveStatus || ctx.t.authSetupRequired
-          }
-          authControls={
-            ctx.authEnabled ? (
-              <ClerkSaveControls t={ctx.t} busy={ctx.boardSaving} onSave={ctx.onBoardSave} />
-            ) : null
-          }
-          userControls={ctx.authEnabled ? <ClerkUserMenu /> : null}
-        />
-        <Toolbar
-          activeTool={ctx.activeTool}
-          t={ctx.t}
-          onToolChange={ctx.onToolChange}
-          toolLocked={toolLocked}
-          onToolLockChange={setToolLocked}
-          onImageInsert={ctx.onImageInsert}
-          onArticleInsert={ctx.onArticleInsert}
-        />
+        {!ctx.presenting ? (
+          <>
+            <Topbar
+              zoom={ctx.scale}
+              language={ctx.language}
+              boardName={ctx.boardName}
+              t={ctx.t}
+              onZoomIn={() => zoomBy(ZOOM_STEP)}
+              onZoomOut={() => zoomBy(1 / ZOOM_STEP)}
+              onResetView={ctx.resetView}
+              onUndo={ctx.onUndo}
+              onRedo={ctx.onRedo}
+              onNewBoard={() => {
+                const id = ctx.onNewBoard();
+                void navigate({ to: '/boards/$boardId', params: { boardId: id } });
+              }}
+              onOpenHome={() => void navigate({ to: '/app', search: { section: 'boards' } })}
+              onBoardNameChange={ctx.onBoardNameChange}
+              onLanguageChange={ctx.onLanguageChange}
+              onExport={ctx.onExport}
+              onExportPng={ctx.onExportPng}
+              onExportMermaid={ctx.onExportMermaid}
+              onImport={ctx.onImport}
+              onImportPdf={ctx.onImportPdfClick}
+              onAIGenerateBoard={ctx.onAIGenerateBoard}
+              onOpenBilling={ctx.onOpenBilling}
+              onOpenAssets={() => void navigate({ to: '/assets' })}
+              onShare={ctx.onOpenShare}
+              onOpenArticles={() => void navigate({ to: '/app', search: { section: 'articles' } })}
+              onToggleSplitArticle={ctx.onToggleSplitArticle}
+              splitArticleOpen={Boolean(ctx.splitArticleId)}
+              onStartPresentation={ctx.onStartPresentation}
+              onOpenCommandPalette={ctx.onOpenCommandPalette}
+              onOpenTemplates={ctx.onOpenTemplates}
+              onOpenVersionHistory={ctx.onOpenVersionHistory}
+              onToggleComments={ctx.onToggleComments}
+              commentsActive={ctx.commentsVisible}
+              onOpenApiTokens={ctx.onOpenApiTokens}
+              parentBoardCrumb={ctx.parentBoardCrumb}
+              onNavigateParentBoard={ctx.onNavigateParentBoard}
+              canUndo={ctx.canUndo}
+              canRedo={ctx.canRedo}
+              saveStatus={
+                ctx.authEnabled && ctx.apiEndpoint
+                  ? ctx.saveStatus
+                  : ctx.saveStatus || ctx.t.authSetupRequired
+              }
+              authControls={
+                ctx.authEnabled ? (
+                  <ClerkSaveControls t={ctx.t} busy={ctx.boardSaving} onSave={ctx.onBoardSave} />
+                ) : null
+              }
+              userControls={ctx.authEnabled ? <ClerkUserMenu /> : null}
+            />
+            <Toolbar
+              activeTool={ctx.activeTool}
+              t={ctx.t}
+              onToolChange={ctx.onToolChange}
+              toolLocked={toolLocked}
+              onToolLockChange={setToolLocked}
+              onImageInsert={ctx.onImageInsert}
+              onArticleInsert={ctx.onArticleInsert}
+            />
+          </>
+        ) : null}
+
         <CanvasBoard
+          readOnly={ctx.presenting}
           activeTool={ctx.activeTool}
           shapes={ctx.shapes}
           selectedIds={ctx.selectedIds}
@@ -279,35 +321,139 @@ const boardRoute = createRoute({
           onOpenShortcuts={() => setShortcutsOpen(true)}
           onRegisterCommandRunner={registerCommandRunner}
           onInsertImageFiles={ctx.onInsertImageFiles}
+          onInsertPdfFiles={ctx.onInsertPdfFiles}
+          onInsertVideoFiles={ctx.onInsertVideoFiles}
+          onPasteSpecialText={ctx.onPasteSpecialText}
+          onOpenBookmark={ctx.onOpenBookmark}
+          onOpenVideo={ctx.onOpenVideo}
+          onOpenSubBoard={ctx.onOpenSubBoard}
+          onOpenPdfPage={ctx.onOpenPdfPage}
+          onActiveGestureChange={setActiveGesture}
         />
-        <ShortcutsDialog open={shortcutsOpen} t={ctx.t} onOpenChange={setShortcutsOpen} />
-        <Inspector
-          selectedShapes={ctx.selectedShapes}
-          style={ctx.style}
+
+        {ctx.presenting ? (
+          <PresentationOverlay
+            frames={orderedFrames}
+            activeIndex={ctx.presentationIndex}
+            currentScale={ctx.scale}
+            currentPosition={ctx.position}
+            t={ctx.t}
+            onIndexChange={ctx.onPresentationIndexChange}
+            onViewportChange={ctx.onViewportChange}
+            onExit={ctx.onExitPresentation}
+          />
+        ) : (
+          <SelectionFloatingBar
+            selectedShapes={ctx.selectedShapes}
+            defaultStyle={ctx.style}
+            scale={ctx.scale}
+            position={ctx.position}
+            t={ctx.t}
+            rightInset={ctx.splitArticleId ? ctx.splitPaneWidth + 24 : 290}
+            hidden={activeGesture || ctx.placingComment}
+            onStyleChange={ctx.onStyleChange}
+            onCommand={(command) => commandRunnerRef.current?.(command)}
+            onAiCluster={ctx.onAiClusterSelection}
+            onAiSynthesizeArticle={ctx.onAiSynthesizeArticleFromSelection}
+            onSendSelectionToArticle={ctx.onSendSelectionToArticle}
+            onExtractPdfSticky={(pdf: Extract<BoardShape, { type: 'pdfPage' }>) => ctx.onExtractPdfSticky(pdf)}
+            onConvertBookmarkToArticle={ctx.onConvertBookmarkToArticle}
+            onOpenMoreStyles={() => setMobileInspectorOpen(true)}
+          />
+        )}
+
+        <CommentPinsLayer
+          apiEndpoint={ctx.apiEndpoint}
+          boardId={routeBoardId}
+          workspaceId={ctx.workspaceId}
+          shapes={ctx.shapes}
+          scale={ctx.scale}
+          position={ctx.position}
           t={ctx.t}
-          shapeCount={ctx.shapes.length}
-          onStyleChange={ctx.onStyleChange}
-          onCommand={(command) => commandRunnerRef.current?.(command)}
-          onTextChange={ctx.onTextChange}
-          onClear={ctx.clearBoard}
+          visible={ctx.commentsVisible && !ctx.presenting}
+          placingComment={ctx.placingComment}
+          onPlacingCommentChange={ctx.onPlacingCommentChange}
         />
-        <div role="group" aria-label={ctx.t.boardStatus} className="fixed bottom-4 left-5 z-40 flex items-center gap-3 rounded-lg glass-subtle px-4 py-2 text-sm font-semibold text-slate-500 dark:text-slate-400">
-          <span className="text-cyan-700">{ctx.t.tools[ctx.activeTool]}</span>
-          <span>{Math.round(ctx.scale * 100)}%</span>
-          <span>
-            {ctx.shapes.length}
-            {ctx.language === 'zh' ? ctx.t.objects : ` ${ctx.t.objects}`}
-          </span>
-          <button
-            type="button"
-            className="grid size-5 place-items-center rounded-full border border-slate-300 text-xs font-bold text-slate-500 hover:border-cyan-600 hover:text-cyan-700 dark:border-slate-600 dark:text-slate-400"
-            title={ctx.t.shortcutsTitle}
-            aria-label={ctx.t.shortcutsTitle}
-            onClick={() => setShortcutsOpen(true)}
-          >
-            ?
-          </button>
-        </div>
+
+        <ShortcutsDialog open={shortcutsOpen} t={ctx.t} onOpenChange={setShortcutsOpen} />
+
+        {!ctx.presenting && !ctx.splitArticleId ? (
+          <Inspector
+            selectedShapes={ctx.selectedShapes}
+            style={ctx.style}
+            t={ctx.t}
+            shapeCount={ctx.shapes.length}
+            onStyleChange={ctx.onStyleChange}
+            onCommand={(command) => commandRunnerRef.current?.(command)}
+            onTextChange={ctx.onTextChange}
+            onClear={ctx.clearBoard}
+          />
+        ) : null}
+
+        {!ctx.presenting && ctx.splitArticleId ? (
+          <BoardArticleSplitPane
+            articleId={ctx.splitArticleId}
+            referencedArticles={referencedArticles}
+            authEnabled={ctx.authEnabled}
+            apiEndpoint={ctx.apiEndpoint}
+            language={ctx.language}
+            t={ctx.t}
+            width={ctx.splitPaneWidth}
+            onWidthChange={ctx.onSplitPaneWidthChange}
+            initialDraft={ctx.splitInitialDraft}
+            pendingAppendBlocks={ctx.splitPendingAppend}
+            onConsumedAppendBlocks={ctx.onConsumedSplitAppend}
+            onSelectArticle={ctx.onSelectSplitArticle}
+            onOpenFullPage={(artId) => void navigate({ to: '/articles/$articleId', params: { articleId: artId } })}
+            onClose={ctx.onCloseSplitArticle}
+            onNotify={ctx.notify}
+            onOpenBoard={(bId) => void navigate({ to: '/boards/$boardId', params: { boardId: bId } })}
+            onUsageLimitExceeded={ctx.onUsageLimitExceeded}
+            onSendSelectionToCanvas={ctx.onSendArticleSelectionToCanvas}
+            onConvertSelectionToDiagram={ctx.onConvertArticleSelectionToDiagram}
+            onArticleMetaChange={ctx.onSyncArticleMetaToBoard}
+          />
+        ) : null}
+
+        <Sheet open={mobileInspectorOpen} onOpenChange={setMobileInspectorOpen}>
+          <SheetContent side="right" className="w-[320px] overflow-y-auto p-4">
+            <SheetHeader className="mb-3">
+              <SheetTitle>{ctx.t.style}</SheetTitle>
+            </SheetHeader>
+            <div className="[&>aside]:static [&>aside]:block [&>aside]:max-h-none [&>aside]:w-full [&>aside]:p-0 [&>aside]:shadow-none">
+              <Inspector
+                selectedShapes={ctx.selectedShapes}
+                style={ctx.style}
+                t={ctx.t}
+                shapeCount={ctx.shapes.length}
+                onStyleChange={ctx.onStyleChange}
+                onCommand={(command) => commandRunnerRef.current?.(command)}
+                onTextChange={ctx.onTextChange}
+                onClear={ctx.clearBoard}
+              />
+            </div>
+          </SheetContent>
+        </Sheet>
+
+        {!ctx.presenting ? (
+          <div role="group" aria-label={ctx.t.boardStatus} className="fixed bottom-4 left-5 z-40 flex items-center gap-3 rounded-lg glass-subtle px-4 py-2 text-sm font-semibold text-slate-500 dark:text-slate-400">
+            <span className="text-cyan-700">{ctx.t.tools[ctx.activeTool]}</span>
+            <span>{Math.round(ctx.scale * 100)}%</span>
+            <span>
+              {ctx.shapes.length}
+              {ctx.language === 'zh' ? ctx.t.objects : ` ${ctx.t.objects}`}
+            </span>
+            <button
+              type="button"
+              className="grid size-5 place-items-center rounded-full border border-slate-300 text-xs font-bold text-slate-500 hover:border-cyan-600 hover:text-cyan-700 dark:border-slate-600 dark:text-slate-400"
+              title={ctx.t.shortcutsTitle}
+              aria-label={ctx.t.shortcutsTitle}
+              onClick={() => setShortcutsOpen(true)}
+            >
+              ?
+            </button>
+          </div>
+        ) : null}
       </>
     );
   },
@@ -415,8 +561,6 @@ const catchAllRoute = createRoute({
   },
 });
 
-// --- Route tree ---
-
 const routeTree = rootRoute.addChildren([
   signInRoute.addChildren([signInCatchAllRoute]),
   signUpRoute.addChildren([signUpCatchAllRoute]),
@@ -435,11 +579,10 @@ const routeTree = rootRoute.addChildren([
 
 export const router = createRouter({
   routeTree,
-  context: undefined!,  // provided at runtime via RouterProvider
+  context: undefined!,
   defaultNotFoundComponent: () => null,
 });
 
-// Register router types
 declare module '@tanstack/react-router' {
   interface Register {
     router: typeof router;

@@ -26,13 +26,17 @@ const queryClient = new QueryClient({
   },
 });
 
+function resolveDefaultApiEndpoint() {
+  const configuredApiEndpoint = import.meta.env.VITE_API_ENDPOINT as string | undefined;
+  return configuredApiEndpoint?.trim() || `${window.location.origin}/api`;
+}
+
 function AuthenticatedRouter({ language, onLanguageChange }: {
   language: Language;
   onLanguageChange: (lang: Language) => void;
 }) {
   const { isSignedIn } = useAuth();
-  const configuredApiEndpoint = import.meta.env.VITE_API_ENDPOINT as string | undefined;
-  const apiEndpoint = configuredApiEndpoint?.trim() || window.location.origin;
+  const apiEndpoint = resolveDefaultApiEndpoint();
   const t = messages[language];
 
   return (
@@ -55,8 +59,7 @@ function UnauthenticatedRouter({ language, onLanguageChange }: {
   language: Language;
   onLanguageChange: (lang: Language) => void;
 }) {
-  const configuredApiEndpoint = import.meta.env.VITE_API_ENDPOINT as string | undefined;
-  const apiEndpoint = configuredApiEndpoint?.trim() || window.location.origin;
+  const apiEndpoint = resolveDefaultApiEndpoint();
   const t = messages[language];
 
   return (

@@ -4,6 +4,7 @@ import type { Tool } from '@/types';
 export const TOOL_SHORTCUTS: Record<Tool, string> = {
   select: 'V',
   hand: 'H',
+  frame: 'F',
   pen: 'P',
   rectangle: 'R',
   ellipse: 'O',
@@ -40,6 +41,7 @@ export type BoardCommand =
   | 'sendBackward'
   | 'group'
   | 'ungroup'
+  | 'frameSelection'
   | 'lock'
   | 'unlock'
   | 'toggleLock'
@@ -77,6 +79,7 @@ export function commandForKey(event: KeyLike): CanvasCommand | undefined {
     // layouts), so these go by physical key.
     if (event.shiftKey && event.code === 'Digit1') return 'zoomToFit';
     if (event.shiftKey && event.code === 'Digit2') return 'zoomToSelection';
+    if (event.shiftKey && event.key.toLowerCase() === 'f') return 'frameSelection';
     return undefined;
   }
 
