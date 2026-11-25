@@ -891,11 +891,11 @@ export function ArticleEditor({
     unsavedLabel: t.unsavedChanges,
     failedLabel: t.articleSaveFailed,
   });
-  // articleChangeVersion bumps on every edit; loading toggles when content is replaced without an update event.
+  // articleChangeVersion bumps on every edit; loading toggles and currentArticleId changes when content is replaced without an update event.
   const wordCount = useMemo(
     () => (editor && !articleLoading ? countArticleWords(editor.getText()) : 0),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [articleChangeVersion, articleLoading, editor],
+    [articleChangeVersion, articleLoading, currentArticleId, editor],
   );
 
   const saveShortcutRef = useRef<() => void>(() => undefined);
