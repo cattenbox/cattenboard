@@ -42,6 +42,7 @@ export function ArticleList({
   const queryClient = useQueryClient();
   const endpoint = apiEndpoint?.replace(/\/$/, '');
   const [status, setStatus] = useState('');
+  const [pendingDelete, setPendingDelete] = useState<ArticleSummary | null>(null);
   const getArticleToken = () => (workspaceId && workspaceId !== 'default' ? getToken({ organizationId: workspaceId, skipCache: true }) : getToken());
 
   const articlesQuery = useQuery({
@@ -111,10 +112,21 @@ export function ArticleList({
     },
   });
 
-  const deleteArticle = (articleId: string) => {
-    deleteArticleMutation.mutate(articleId);
-  };
+  useEffect(() => {
+    if (!pendingDelete) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !deleteArticleMutation.isPending) setPendingDelete(null);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [pendingDelete, deleteArticleMutation.isPending]);
 
+  const confirmDeleteArticle = () => {
+    if (!pendingDelete) return;
+    deleteArticleMutation.mutate(pendingDelete.articleId, {
+      onSettled: () => setPendingDelete(null),
+    });
+  };
   const showSkeleton = articlesQuery.isPending;
   const isBusy = loading || deleteArticleMutation.isPending;
   const showEmptyState = articles.length === 0 && !loading && !articlesQuery.isError;
@@ -149,6 +161,7 @@ export function ArticleList({
             tabIndex={0}
             onClick={() => onOpenArticle(article.articleId)}
             onKeyDown={(event) => {
+              if (event.target !== event.currentTarget) return;
               if (event.key === 'Enter' || event.key === ' ') {
                 event.preventDefault();
                 onOpenArticle(article.articleId);
@@ -161,6 +174,9 @@ export function ArticleList({
                 <div className={cardContentClassName}>
                   <strong className={cardStrongClassName}>{article.title}</strong>
                   <span className={`${cardMetaClassName} line-clamp-3`}>{article.excerpt || t.emptyArticle}</span>
+                  <time className={`${cardMetaClassName} text-xs`} dateTime={article.updatedAt}>
+                    {t.updated} {new Date(article.updatedAt).toLocaleString()}
+                  </time>
                 </div>
                 <div className={cardActionsClassName}>
                   <Button
@@ -183,7 +199,7 @@ export function ArticleList({
                     disabled={isBusy}
                     onClick={(event) => {
                       event.stopPropagation();
-                      deleteArticle(article.articleId);
+                      setPendingDelete(article);
                     }}
                   >
                     <Trash2 size={16} />
@@ -195,6 +211,9 @@ export function ArticleList({
                 <div className={cardContentClassName}>
                   <strong className={cardStrongClassName}>{article.title}</strong>
                   <span className={cardMetaClassName}>{article.excerpt || t.emptyArticle}</span>
+                  <time className={`${cardMetaClassName} text-xs`} dateTime={article.updatedAt}>
+                    {t.updated} {new Date(article.updatedAt).toLocaleString()}
+                  </time>
                 </div>
                 <Button
                   type="button"
@@ -205,7 +224,7 @@ export function ArticleList({
                   disabled={isBusy}
                   onClick={(event) => {
                     event.stopPropagation();
-                    deleteArticle(article.articleId);
+                    setPendingDelete(article);
                   }}
                 >
                   <Trash2 size={16} />
@@ -215,6 +234,39 @@ export function ArticleList({
           </article>
         ))}
       </div>
+      {pendingDelete ? (
+        <div className="fixed inset-0 z-[150] grid place-items-center bg-slate-950/40 p-5" role="presentation" onMouseDown={() => !deleteArticleMutation.isPending && setPendingDelete(null)}>
+          <div
+            className="grid w-[min(420px,100%)] gap-4 rounded-lg border border-slate-200 bg-white p-5 shadow-xl"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="delete-article-title"
+            aria-describedby="delete-article-description"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <div className="grid gap-2">
+              <div className="grid size-10 place-items-center rounded-full bg-red-50 text-red-600">
+                <Trash2 size={18} />
+              </div>
+              <h2 id="delete-article-title" className="text-lg font-black text-slate-950">
+                {t.deleteArticleConfirmTitle}
+              </h2>
+              <p id="delete-article-description" className="text-sm leading-6 text-slate-600">
+                {t.deleteArticleConfirmDescription(pendingDelete.title || t.untitledArticle)}
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <Button type="button" variant="outline" autoFocus disabled={deleteArticleMutation.isPending} onClick={() => setPendingDelete(null)}>
+                {t.cancel}
+              </Button>
+              <Button type="button" variant="destructive" disabled={deleteArticleMutation.isPending} onClick={confirmDeleteArticle}>
+                <Trash2 size={16} />
+                {t.deleteArticle}
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }

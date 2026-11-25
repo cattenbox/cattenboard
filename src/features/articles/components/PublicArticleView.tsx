@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { extractArticleHeadings } from '@/features/articles/articleHeadings';
 import { TracingBeam } from '@/components/ui/tracing-beam';
 import { sanitizeArticleHtml } from '@/lib/sanitizeHtml';
 import type { Messages } from '@/i18n';
@@ -38,6 +39,12 @@ export function PublicArticleView({ apiEndpoint, shareId, t }: PublicArticleView
   const [article, setArticle] = useState<ArticleDocument | null>(null);
   const [loading, setLoading] = useState(Boolean(shareId));
   const [error, setError] = useState('');
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const headings = useMemo(() => (article ? extractArticleHeadings(article.content) : []), [article]);
+
+  const scrollToHeading = (index: number) => {
+    bodyRef.current?.querySelectorAll('h1, h2, h3')[index]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   useEffect(() => {
     if (!endpoint || !shareId) {
@@ -87,8 +94,26 @@ export function PublicArticleView({ apiEndpoint, shareId, t }: PublicArticleView
         {!loading && article ? (
           <>
             <h1 className="mb-6 text-3xl font-black leading-tight text-slate-950 md:text-5xl">{article.title}</h1>
+            {headings.length >= 2 ? (
+              <nav aria-label={t.tableOfContents} className="mb-8 rounded-lg border border-slate-200 bg-slate-50 p-4">
+                <p className="mb-2 text-xs font-black uppercase tracking-[0.16em] text-slate-500">{t.tableOfContents}</p>
+                <ol className="grid gap-1">
+                  {headings.map((heading) => (
+                    <li key={heading.index} className={heading.level === 2 ? 'pl-4' : heading.level === 3 ? 'pl-8' : ''}>
+                      <button
+                        type="button"
+                        className="cursor-pointer text-left text-sm text-slate-700 underline-offset-4 hover:text-slate-950 hover:underline"
+                        onClick={() => scrollToHeading(heading.index)}
+                      >
+                        {heading.text}
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              </nav>
+            ) : null}
             <TracingBeam className="max-w-none pl-0 md:pl-10" containerRef={scrollContainerRef}>
-              <div className={publicArticleSurfaceClassName} dangerouslySetInnerHTML={{ __html: sanitizeArticleHtml(article.html) }} />
+              <div ref={bodyRef} className={publicArticleSurfaceClassName} dangerouslySetInnerHTML={{ __html: sanitizeArticleHtml(article.html) }} />
             </TracingBeam>
           </>
         ) : null}

@@ -1,3 +1,4 @@
+import { dismissLoadingToast } from '@/lib/notifications';
 import { useAuth } from '@clerk/clerk-react';
 import Color from '@tiptap/extension-color';
 import FontFamily from '@tiptap/extension-font-family';
@@ -12,8 +13,8 @@ import { TableRow } from '@tiptap/extension-table-row';
 import { TextStyle } from '@tiptap/extension-text-style';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import { Check, ClipboardCopy, Code2, Copy, FolderOpen, Heading1, Heading2, Heading3, ImagePlus, List as ListIcon, ListOrdered, MessageSquare, Minus, Pilcrow, Quote, Save, Share2, Sparkles, Table2 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Check, ClipboardCopy, Code2, Copy, FolderOpen, Heading1, Heading2, Heading3, ImagePlus, List as ListIcon, ListOrdered, MessageSquare, Minus, Pilcrow, Quote, Save, Share2, Sparkles, Table2, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Extension, type JSONContent } from '@tiptap/core';
 import { Plugin } from '@tiptap/pm/state';
 import { Button } from '@/components/ui/button';
@@ -24,11 +25,17 @@ import { useAppContext } from '@/AppContext';
 import type { ArticleDocument, BoardSummary } from '@/types';
 import { emptyContent, createArticleId, extractEmbeddedBoardIds, looksLikeMarkdown, makeExcerpt, textToArticleBlocks } from '../articleContent';
 import { articleJsonToMarkdown } from '../articleMarkdown';
+import { hasUnsavedChanges, isSaveShortcut, resolveSaveStatusLabel } from '../articleSaveState';
 import { AUTOSAVE_DELAY_MS, closedSlashMenu, highlightColors, slashMenuMaxHeight, slashMenuWidth, textColors } from '../articleEditorConfig';
 import type { SlashCommand, SlashMenuState } from '../articleEditorConfig';
 import { BoardEmbedNode, CalloutNode } from '../articleEditorExtensions';
+import { canApplyRewrite, countArticleWords, mapRewriteRange } from '../articleStats';
+import { filterSlashCommands, nextSlashIndex, slashMenuKeyAction } from '../slashCommands';
 import type { ArticleLibraryProps } from '../types';
+import { useDismiss } from '../useDismiss';
 import { ArticleBubbleMenu } from './ArticleBubbleMenu';
+import { ArticleLinkPopover, articleLinkPopoverWidth } from './ArticleLinkPopover';
+import { ArticleRewritePreview, articleRewritePreviewMaxHeight, articleRewritePreviewWidth } from './ArticleRewritePreview';
 import { ArticleEditorSkeleton } from './ArticleSkeletons';
 
 const articleEditorSurfaceClassName = [
@@ -105,7 +112,7 @@ export function ArticleEditor({
   const [currentArticleId, setCurrentArticleId] = useState(articleId || createArticleId());
   const [articleWorkspaceId, setArticleWorkspaceId] = useState(globalWorkspaceId);
   const [articleProjectId, setArticleProjectId] = useState('default');
-  const [title, setTitle] = useState<string>(t.untitledArticle);
+  const [title, setTitle] = useState('');
   const [boards, setBoards] = useState<BoardSummary[]>([]);
 
   // Sync workspace when global org changes (e.g. user switches or creates organization)
@@ -127,10 +134,24 @@ export function ArticleEditor({
   const [boardPickerOpen, setBoardPickerOpen] = useState(false);
   const [imageInsertOpen, setImageInsertOpen] = useState(false);
   const [colorMenuOpen, setColorMenuOpen] = useState<'text' | 'highlight' | null>(null);
+  const [slashActiveIndex, setSlashActiveIndex] = useState(0);
+  // The ref keeps the key handler independent of when TipTap refreshes its options.
+  const slashKeyHandlerRef = useRef<(event: KeyboardEvent) => boolean>(() => false);
+  const slashMenuRef = useRef<HTMLDivElement>(null);
+  const [linkPopover, setLinkPopover] = useState<{ url: string; hasLink: boolean; x: number; y: number } | null>(null);
+  const [rewritePreview, setRewritePreview] = useState<{ original: string; text: string; x: number; y: number } | null>(null);
+  // The range the pending AI rewrite targets, kept attached to its text across edits. Null when stale.
+  const rewriteRangeRef = useRef<{ from: number; to: number } | null>(null);
+  const rewritePreviewOpenRef = useRef(false);
+  // Bumped whenever a pending rewrite must be abandoned (new request, article switch).
+  const rewriteRequestRef = useRef(0);
+  const boardPickerRef = useRef<HTMLDivElement>(null);
+  const aiPromptRef = useRef<HTMLDivElement>(null);
+  useDismiss(boardPickerOpen, () => setBoardPickerOpen(false), boardPickerRef);
+  useDismiss(aiPromptOpen && !generatingContent, () => setAiPromptOpen(false), aiPromptRef);
   const articleChangeVersionRef = useRef(0);
   const lastSavedArticleVersionRef = useRef(0);
   const articleLoadingRef = useRef(Boolean(articleId));
-  const lastLoadedIdRef = useRef<string | null>(null);
 
   const markArticleDirty = useCallback(() => {
     if (articleLoadingRef.current) return;
@@ -178,11 +199,17 @@ export function ArticleEditor({
         class: articleEditorSurfaceClassName,
       },
       handleKeyDown: (_view, event) => {
+        if (slashKeyHandlerRef.current(event)) return true;
         if (event.key === 'Escape') {
           setSlashMenu(closedSlashMenu);
           setBoardPickerOpen(false);
           setAiPromptOpen(false);
           setColorMenuOpen(null);
+          setLinkPopover(null);
+          if (rewritePreviewOpenRef.current) {
+            rewriteRangeRef.current = null;
+            setRewritePreview(null);
+          }
           return true;
         }
         if (event.key === 'ArrowUp') {
@@ -337,7 +364,25 @@ export function ArticleEditor({
     { id: 'board', label: t.commandBoard, description: t.commandBoardDescription, icon: FolderOpen },
   ];
 
-  const visibleSlashCommands = slashCommands.filter((command) => command.label.toLowerCase().includes(slashMenu.query) || command.description.toLowerCase().includes(slashMenu.query));
+  const visibleSlashCommands = filterSlashCommands(slashCommands, slashMenu.query);
+  const activeSlashIndex = Math.min(slashActiveIndex, Math.max(visibleSlashCommands.length - 1, 0));
+
+  slashKeyHandlerRef.current = (event) => {
+    if (!slashMenu.open) return false;
+    const action = slashMenuKeyAction(event);
+    if (!action) return false;
+    if (action === 'run') {
+      const command = visibleSlashCommands[activeSlashIndex];
+      // With no match, let Enter insert a normal line break.
+      if (!command) return false;
+      event.preventDefault();
+      runSlashCommand(command.id);
+      return true;
+    }
+    event.preventDefault();
+    setSlashActiveIndex(nextSlashIndex(activeSlashIndex, action === 'next' ? 1 : -1, visibleSlashCommands.length));
+    return true;
+  };
   const availableBoards = boards.filter((board) => !board.referencedArticleIds?.includes(currentArticleId));
   const activeTextColor = (editor?.getAttributes('textStyle').color as string | undefined) ?? textColors[0];
   const activeHighlightColor = (editor?.getAttributes('highlight').color as string | undefined) ?? highlightColors[0];
@@ -351,16 +396,26 @@ export function ArticleEditor({
   const setSelectedLink = () => {
     if (!editor) return;
 
-    const previousUrl = editor.getAttributes('link').href as string | undefined;
-    const url = window.prompt(t.linkPrompt, previousUrl ?? '');
-    if (url === null) return;
+    const { from, to } = editor.state.selection;
+    const start = editor.view.coordsAtPos(from);
+    const end = editor.view.coordsAtPos(to);
+    const margin = 12;
+    setLinkPopover({
+      url: (editor.getAttributes('link').href as string | undefined) ?? '',
+      hasLink: editor.isActive('link'),
+      x: Math.min(Math.max(start.left, margin), window.innerWidth - articleLinkPopoverWidth - margin),
+      y: Math.min(end.bottom + 8, window.innerHeight - 140),
+    });
+  };
 
-    if (!url.trim()) {
-      editor.chain().focus().unsetLink().run();
-      return;
-    }
+  const applySelectedLink = (href: string) => {
+    editor?.chain().focus().extendMarkRange('link').setLink({ href }).run();
+    setLinkPopover(null);
+  };
 
-    editor.chain().focus().extendMarkRange('link').setLink({ href: url.trim() }).run();
+  const removeSelectedLink = () => {
+    editor?.chain().focus().extendMarkRange('link').unsetLink().run();
+    setLinkPopover(null);
   };
 
   const generateContent = async () => {
@@ -511,7 +566,7 @@ export function ArticleEditor({
       });
       if (response.status === 404) {
         setCurrentArticleId(nextArticleId);
-        setTitle(t.untitledArticle);
+        setTitle('');
         setPublicArticleUrl('');
         editor.commands.setContent(emptyContent, { emitUpdate: false });
         markArticleClean();
@@ -529,13 +584,9 @@ export function ArticleEditor({
       setPublicArticleUrl(data.article.publicShareId ? buildPublicArticleUrl(data.article.publicShareId) : '');
       editor.commands.setContent(data.article.content as JSONContent, { emitUpdate: false });
       markArticleClean();
-      if (lastLoadedIdRef.current !== nextArticleId) {
-        lastLoadedIdRef.current = nextArticleId;
-        onNotify?.(t.loaded, 'success');
-      }
     } catch {
       setCurrentArticleId(nextArticleId);
-      setTitle(t.untitledArticle);
+      setTitle('');
       setPublicArticleUrl('');
       editor.commands.setContent(emptyContent, { emitUpdate: false });
       markArticleClean();
@@ -694,6 +745,11 @@ export function ArticleEditor({
     t.sharingArticle,
   ]);
 
+  const readRangeText = (from: number, to: number) => {
+    if (!editor || to > editor.state.doc.content.size) return '';
+    return editor.state.doc.textBetween(from, to, '\n');
+  };
+
   const optimizeSelection = async () => {
     if (!endpoint || !editor) {
       onNotify?.(t.noDatabase, 'error');
@@ -708,6 +764,9 @@ export function ArticleEditor({
       return;
     }
 
+    const requestId = ++rewriteRequestRef.current;
+    rewriteRangeRef.current = { from, to };
+    setRewritePreview(null);
     setOptimizing(true);
     onNotify?.(t.optimizingText, 'loading');
     try {
@@ -731,24 +790,94 @@ export function ArticleEditor({
       const data = (await response.json()) as { text?: string };
       if (!data.text) throw new Error('Missing optimized text');
 
-      editor.chain().focus().insertContent(data.text).run();
-      onNotify?.(t.textOptimized, 'success');
+      // The article changed while the request was running: drop the result.
+      if (requestId !== rewriteRequestRef.current) {
+        dismissLoadingToast();
+        return;
+      }
+      // The user may have edited the document while the request was running.
+      const range = rewriteRangeRef.current;
+      if (!range || !canApplyRewrite(readRangeText(range.from, range.to), selectedText)) throw new Error(t.rewriteSelectionChanged);
+      const { from: rangeFrom, to: rangeTo } = range;
+
+      const start = editor.view.coordsAtPos(rangeFrom);
+      const end = editor.view.coordsAtPos(rangeTo);
+      const margin = 12;
+      const opensUp = end.bottom + 8 + articleRewritePreviewMaxHeight > window.innerHeight;
+      setRewritePreview({
+        original: selectedText,
+        text: data.text,
+        x: Math.min(Math.max(start.left, margin), window.innerWidth - articleRewritePreviewWidth - margin),
+        y: opensUp ? Math.max(margin, start.top - articleRewritePreviewMaxHeight - 8) : end.bottom + 8,
+      });
+      onNotify?.(t.rewriteReady, 'success');
     } catch (err) {
-      onNotify?.(err instanceof Error ? err.message : t.textOptimizeFailed, 'error');
+      if (requestId !== rewriteRequestRef.current) dismissLoadingToast();
+      else onNotify?.(err instanceof Error ? err.message : t.textOptimizeFailed, 'error');
     } finally {
       setOptimizing(false);
     }
   };
+
+  const acceptRewrite = () => {
+    if (!editor || !rewritePreview) return;
+
+    const { original, text } = rewritePreview;
+    const range = rewriteRangeRef.current;
+    rewriteRangeRef.current = null;
+    setRewritePreview(null);
+    if (!range || !canApplyRewrite(readRangeText(range.from, range.to), original)) {
+      onNotify?.(t.rewriteSelectionChanged, 'warning');
+      return;
+    }
+    editor.chain().focus().insertContentAt(range, text.includes('\n') ? textToArticleBlocks(text) : { type: 'text', text }).run();
+    onNotify?.(t.textOptimized, 'success');
+  };
+
+  const discardRewrite = () => {
+    rewriteRangeRef.current = null;
+    setRewritePreview(null);
+    editor?.commands.focus();
+  };
+
+  useEffect(() => {
+    setSlashActiveIndex(0);
+  }, [slashMenu.open, slashMenu.query]);
+
+  useEffect(() => {
+    slashMenuRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [activeSlashIndex, slashMenu.open]);
 
   useEffect(() => {
     void loadBoards();
   }, []);
 
   useEffect(() => {
+    rewritePreviewOpenRef.current = rewritePreview !== null;
+  }, [rewritePreview]);
+
+  useEffect(() => {
     articleLoadingRef.current = articleLoading;
   }, [articleLoading]);
 
   useEffect(() => {
+    if (!editor) return;
+    const followEdits = ({ transaction }: { transaction: { docChanged: boolean; mapping: { map: (pos: number, assoc?: number) => number } } }) => {
+      const range = rewriteRangeRef.current;
+      if (!range || !transaction.docChanged) return;
+      rewriteRangeRef.current = mapRewriteRange(range, (pos, assoc) => transaction.mapping.map(pos, assoc));
+    };
+    editor.on('transaction', followEdits);
+    return () => {
+      editor.off('transaction', followEdits);
+    };
+  }, [editor]);
+
+  useEffect(() => {
+    // A pending rewrite belongs to the previous document.
+    rewriteRequestRef.current += 1;
+    rewriteRangeRef.current = null;
+    setRewritePreview(null);
     if (articleId && editor) {
       void loadArticle(articleId);
     } else if (editor) {
@@ -756,7 +885,7 @@ export function ArticleEditor({
       setArticleLoading(false);
       setArticleSaveStatus('');
       setCurrentArticleId(createArticleId());
-      setTitle(t.untitledArticle);
+      setTitle('');
       setPublicArticleUrl('');
       editor.commands.setContent(emptyContent, { emitUpdate: false });
       markArticleClean();
@@ -764,7 +893,49 @@ export function ArticleEditor({
     }
   }, [articleId, editor]);
 
-  const toolbarDisabled = !editor || articleLoading || saving || sharing || optimizing || generatingContent;
+  const toolbarDisabled = !editor || articleLoading || saving || sharing || optimizing || generatingContent || rewritePreview !== null;
+
+  const dirty = hasUnsavedChanges(articleChangeVersion, lastSavedArticleVersionRef.current);
+  const saveStatusLabel = resolveSaveStatusLabel({
+    dirty,
+    saving,
+    status: articleSaveStatus,
+    unsavedLabel: t.unsavedChanges,
+    failedLabel: t.articleSaveFailed,
+  });
+  // articleChangeVersion bumps on every edit; loading toggles and currentArticleId changes when content is replaced without an update event.
+  const wordCount = useMemo(
+    () => (editor && !articleLoading ? countArticleWords(editor.getText()) : 0),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [articleChangeVersion, articleLoading, currentArticleId, editor],
+  );
+
+  const saveShortcutRef = useRef<() => void>(() => undefined);
+  saveShortcutRef.current = () => {
+    if (articleLoading || saving || sharing) return;
+    void saveArticle('manual');
+  };
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!isSaveShortcut(event)) return;
+      // Stop the browser's "Save page as" dialog even while a save is running.
+      event.preventDefault();
+      saveShortcutRef.current();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  useEffect(() => {
+    if (!dirty && !saving) return undefined;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [dirty, saving]);
 
   useEffect(() => {
     const titleInput = titleInputRef.current;
@@ -828,8 +999,35 @@ export function ArticleEditor({
             setImageInsertOpen={setImageInsertOpen}
           />
         ) : null}
+        {linkPopover && !articleLoading ? (
+          <ArticleLinkPopover
+            initialUrl={linkPopover.url}
+            hasLink={linkPopover.hasLink}
+            x={linkPopover.x}
+            y={linkPopover.y}
+            t={t}
+            onApply={applySelectedLink}
+            onRemove={removeSelectedLink}
+            onClose={(reason) => {
+              setLinkPopover(null);
+              // Outside clicks keep the focus target the user chose; Esc and Cancel return to the editor.
+              if (reason !== 'outside') editor.commands.focus();
+            }}
+          />
+        ) : null}
+        {rewritePreview && !articleLoading ? (
+          <ArticleRewritePreview
+            original={rewritePreview.original}
+            suggestion={rewritePreview.text}
+            x={rewritePreview.x}
+            y={rewritePreview.y}
+            t={t}
+            onAccept={acceptRewrite}
+            onDiscard={discardRewrite}
+          />
+        ) : null}
         {aiPromptOpen && !articleLoading ? (
-          <div className="fixed left-1/2 top-28 z-[130] grid w-[min(520px,calc(100vw-40px))] -translate-x-1/2 gap-2 rounded-lg border border-slate-200 bg-white p-4 shadow-xl" role="dialog" aria-label={t.commandAiWrite}>
+          <div ref={aiPromptRef} className="fixed left-1/2 top-28 z-[130] grid w-[min(520px,calc(100vw-40px))] -translate-x-1/2 gap-2 rounded-lg border border-slate-200 bg-white p-4 shadow-xl" role="dialog" aria-label={t.commandAiWrite}>
             <div>
               <Sparkles size={16} />
               <strong>{t.commandAiWrite}</strong>
@@ -858,7 +1056,18 @@ export function ArticleEditor({
           </div>
         ) : null}
         {boardPickerOpen && !articleLoading ? (
-          <div className="fixed left-1/2 top-28 z-[130] grid w-[min(520px,calc(100vw-40px))] -translate-x-1/2 gap-2 rounded-lg border border-slate-200 bg-white p-2 shadow-xl">
+          <div
+            ref={boardPickerRef}
+            role="dialog"
+            aria-label={t.insertBoard}
+            className="fixed left-1/2 top-28 z-[130] grid w-[min(520px,calc(100vw-40px))] -translate-x-1/2 gap-2 rounded-lg border border-slate-200 bg-white p-2 shadow-xl"
+          >
+            <div className="flex items-center justify-between gap-2 px-2 pt-1">
+              <strong className="text-sm font-semibold text-slate-900">{t.insertBoard}</strong>
+              <Button type="button" variant="ghost" size="icon-sm" aria-label={t.close} title={t.close} onClick={() => setBoardPickerOpen(false)}>
+                <X size={14} />
+              </Button>
+            </div>
             {availableBoards.length === 0 ? <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">{t.noAvailableBoards}</div> : null}
             {availableBoards.map((board) => (
               <Button key={board.boardId} type="button" variant="ghost" className={articleCommandItemClassName} onClick={() => insertBoardEmbed(board)}>
@@ -872,12 +1081,30 @@ export function ArticleEditor({
           </div>
         ) : null}
         {slashMenu.open && !articleLoading ? (
-          <div className="fixed z-[130] grid max-h-[360px] w-[280px] gap-2 overflow-auto rounded-lg border border-slate-200 bg-white p-2 shadow-xl" style={{ left: slashMenu.x, top: slashMenu.y }}>
+          <div
+            ref={slashMenuRef}
+            className="fixed z-[130] grid max-h-[360px] w-[280px] gap-2 overflow-auto rounded-lg border border-slate-200 bg-white p-2 shadow-xl"
+            style={{ left: slashMenu.x, top: slashMenu.y }}
+            role="listbox"
+            aria-label={t.slashCommands}
+          >
             <div className="text-xs font-semibold text-slate-500">{t.slashCommands}</div>
-            {(visibleSlashCommands.length ? visibleSlashCommands : slashCommands).map((command) => {
+            {visibleSlashCommands.length === 0 ? <div className="px-2 py-3 text-sm text-slate-500">{t.slashNoResults}</div> : null}
+            {visibleSlashCommands.map((command, index) => {
               const Icon = command.icon;
+              const active = index === activeSlashIndex;
               return (
-                <Button key={command.id} type="button" variant="ghost" className={articleCommandItemClassName} onMouseDown={(event) => event.preventDefault()} onClick={() => runSlashCommand(command.id)}>
+                <Button
+                  key={command.id}
+                  type="button"
+                  variant="ghost"
+                  role="option"
+                  aria-selected={active}
+                  className={active ? `${articleCommandItemClassName} bg-slate-100` : articleCommandItemClassName}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onMouseEnter={() => setSlashActiveIndex(index)}
+                  onClick={() => runSlashCommand(command.id)}
+                >
                   <Icon size={16} className={articleCommandIconClassName} />
                   <span className={articleCommandCopyClassName}>
                     <strong className={articleCommandTitleClassName}>{command.label}</strong>
@@ -903,9 +1130,12 @@ export function ArticleEditor({
       <aside className="sticky top-6 z-20 grid w-48 grid-cols-1 gap-3 rounded-lg glass-subtle p-3 max-[1100px]:static max-[1100px]:order-first max-[1100px]:mx-auto max-[1100px]:w-[min(860px,100%)] max-[1100px]:grid-cols-[auto_auto_minmax(0,1fr)] max-[680px]:grid-cols-1" aria-label={t.articleActions}>
         <div className="grid gap-1 max-[1100px]:col-span-3 max-[680px]:col-span-1">
           <span className="text-xs font-black uppercase tracking-[0.16em] text-slate-500">{t.articleActions}</span>
-          {articleSaveStatus ? <span className="text-xs font-semibold text-slate-500">{articleSaveStatus}</span> : null}
+          <span className="min-h-4 text-xs font-semibold text-slate-500" aria-live="polite">
+            {saveStatusLabel}
+          </span>
+          {!articleLoading ? <span className="text-xs text-slate-500">{t.wordCount(wordCount)}</span> : null}
         </div>
-        <Button type="button" className="w-full justify-start" disabled={articleLoading || saving || sharing} onClick={() => void saveArticle('manual')}>
+        <Button type="button" className="w-full justify-start" disabled={articleLoading || saving || sharing} title={`${t.save} (⌘S / Ctrl+S)`} onClick={() => void saveArticle('manual')}>
           <Save size={16} />
           {articleLoading || saving ? t.loading : t.save}
         </Button>
