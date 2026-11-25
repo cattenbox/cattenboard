@@ -112,6 +112,15 @@ export function ArticleList({
     },
   });
 
+  useEffect(() => {
+    if (!pendingDelete) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !deleteArticleMutation.isPending) setPendingDelete(null);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [pendingDelete, deleteArticleMutation.isPending]);
+
   const confirmDeleteArticle = () => {
     if (!pendingDelete) return;
     deleteArticleMutation.mutate(pendingDelete.articleId, {
@@ -152,6 +161,7 @@ export function ArticleList({
             tabIndex={0}
             onClick={() => onOpenArticle(article.articleId)}
             onKeyDown={(event) => {
+              if (event.target !== event.currentTarget) return;
               if (event.key === 'Enter' || event.key === ' ') {
                 event.preventDefault();
                 onOpenArticle(article.articleId);
@@ -233,9 +243,6 @@ export function ArticleList({
             aria-labelledby="delete-article-title"
             aria-describedby="delete-article-description"
             onMouseDown={(event) => event.stopPropagation()}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape' && !deleteArticleMutation.isPending) setPendingDelete(null);
-            }}
           >
             <div className="grid gap-2">
               <div className="grid size-10 place-items-center rounded-full bg-red-50 text-red-600">
