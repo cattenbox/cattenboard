@@ -84,22 +84,30 @@ export function TaskItemNodeView({ node, updateAttributes }: NodeViewProps) {
 
   return (
     <NodeViewWrapper
-      as="li"
+      as="div"
       data-task-item=""
       data-checked={String(checked)}
-      className="my-1.5 flex items-start gap-2.5 list-none"
+      className="flex items-start gap-2.5"
     >
-      <span contentEditable={false} className="mt-1.5 flex shrink-0 items-center select-none">
-        <input
-          type="checkbox"
-          checked={checked}
-          onChange={(event) => updateAttributes({ checked: event.target.checked })}
-          className="size-4 cursor-pointer rounded border-slate-300 accent-[color:var(--theme)]"
-        />
+      <span contentEditable={false} className="flex h-7 shrink-0 items-center select-none">
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={checked}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => updateAttributes({ checked: !checked })}
+          className={`grid size-[18px] cursor-pointer place-items-center rounded-[5px] border transition-colors ${
+            checked
+              ? 'border-[color:var(--theme)] bg-[color:var(--theme)] text-white'
+              : 'border-slate-300 bg-white hover:border-[color:var(--theme)] dark:border-slate-600 dark:bg-slate-900'
+          }`}
+        >
+          {checked ? <Check size={12} strokeWidth={3} /> : null}
+        </button>
       </span>
       <NodeViewContent
         as="div"
-        className={`min-w-0 flex-1 [&>p]:my-0 ${checked ? 'text-slate-400 line-through' : 'text-slate-800 dark:text-slate-100'}`}
+        className={`min-w-0 flex-1 leading-7 [&_p]:!my-0 ${checked ? 'text-slate-400 line-through' : 'text-slate-800 dark:text-slate-100'}`}
       />
     </NodeViewWrapper>
   );
@@ -134,7 +142,10 @@ export function ToggleBlockNodeView({ node, updateAttributes }: NodeViewProps) {
         />
       </div>
       <div className={isOpen ? 'mt-2 border-l-2 border-slate-200 pl-4 dark:border-slate-700' : 'hidden'}>
-        <NodeViewContent as="div" className="min-w-0" />
+        <NodeViewContent
+          as="div"
+          className="min-w-0 [&_[data-node-view-content-react]>:first-child]:!mt-0 [&_[data-node-view-content-react]>:last-child]:!mb-0"
+        />
       </div>
     </NodeViewWrapper>
   );
@@ -234,7 +245,7 @@ export function ColumnsNodeView({ node, editor, getPos }: NodeViewProps) {
       </div>
       <NodeViewContent
         as="div"
-        className={`grid gap-4 ${gridColsClass} [&>[data-column]]:min-w-0 [&>[data-column]]:rounded-xl [&>[data-column]]:border [&>[data-column]]:border-dashed [&>[data-column]]:border-slate-200/90 [&>[data-column]]:bg-slate-50/40 [&>[data-column]]:p-3 dark:[&>[data-column]]:border-slate-800`}
+        className={`grid gap-4 ${gridColsClass} [&>[data-node-view-content-react]]:contents [&_[data-column]]:min-w-0 [&_[data-column]]:rounded-xl [&_[data-column]]:border [&_[data-column]]:border-dashed [&_[data-column]]:border-slate-200/90 [&_[data-column]]:bg-slate-50/40 [&_[data-column]]:p-3 [&_[data-column]>:first-child]:!mt-0 [&_[data-column]>:last-child]:!mb-0 dark:[&_[data-column]]:border-slate-800`}
       />
     </NodeViewWrapper>
   );

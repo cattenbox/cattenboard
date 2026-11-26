@@ -149,7 +149,10 @@ export const TaskItemNode = Node.create({
   },
 
   addNodeView() {
-    return ReactNodeViewRenderer(TaskItemNodeView);
+    return ReactNodeViewRenderer(TaskItemNodeView, {
+      as: 'li',
+      className: 'list-none',
+    });
   },
 
   parseHTML() {

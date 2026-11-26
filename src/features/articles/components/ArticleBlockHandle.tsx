@@ -88,11 +88,12 @@ export function ArticleBlockHandle({ editor, surfaceWrapperRef, disabled = false
       const resolved = resolveTopLevelBlockAtIndex(editor, matchedIndex);
       if (!resolved) return;
       const elRect = matchedEl.getBoundingClientRect();
+      const verticalOffset = matchedEl.tagName === 'H1' ? 6 : matchedEl.tagName === 'H2' ? 4 : 2;
       setHovered({
         index: matchedIndex,
         pos: resolved.pos,
         nodeSize: resolved.nodeSize,
-        top: elRect.top - wrapperRect.top + 2,
+        top: elRect.top - wrapperRect.top + verticalOffset,
       });
     };
 
@@ -243,7 +244,7 @@ export function ArticleBlockHandle({ editor, surfaceWrapperRef, disabled = false
     <div
       ref={handleRef}
       style={{ top: `${Math.max(0, hovered.top)}px` }}
-      className="absolute left-2 z-30 flex items-center gap-0.5 select-none max-[680px]:hidden"
+      className="absolute -left-3 z-30 flex items-center gap-0.5 select-none max-[680px]:hidden"
     >
       <button
         type="button"

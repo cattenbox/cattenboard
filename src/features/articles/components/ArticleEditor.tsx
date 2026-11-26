@@ -49,6 +49,11 @@ const articleEditorSurfaceClassName = [
   '[&_h2]:mb-3 [&_h2]:mt-6 [&_h2]:text-2xl [&_h2]:font-black [&_h2]:text-slate-950',
   '[&_h3]:mb-3 [&_h3]:mt-6 [&_h3]:text-xl [&_h3]:font-black [&_h3]:text-slate-950',
   '[&_p]:my-3 [&_a]:text-slate-950 [&_a]:underline [&_a]:decoration-slate-300 [&_a]:underline-offset-4',
+  '[&_ul:not([data-task-list])]:my-3 [&_ul:not([data-task-list])]:list-disc [&_ul:not([data-task-list])]:pl-6',
+  '[&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-6',
+  '[&_li>p]:my-1',
+  '[&_.article-task-list]:my-3 [&_.article-task-list]:grid [&_.article-task-list]:gap-1 [&_.article-task-list]:list-none [&_.article-task-list]:pl-0',
+  '[&_[data-task-item]_.article-task-list]:!mt-1 [&_[data-task-item]_.article-task-list]:!mb-0',
   '[&_img]:my-5 [&_img]:block [&_img]:max-h-[520px] [&_img]:max-w-full [&_img]:rounded-lg [&_img]:shadow-lg',
   '[&_table]:my-5 [&_table]:w-full [&_table]:table-fixed [&_table]:overflow-hidden [&_table]:rounded-lg [&_table]:border [&_table]:border-slate-300',
   '[&_td]:relative [&_td]:min-w-[72px] [&_td]:border [&_td]:border-slate-300 [&_td]:px-3 [&_td]:py-2 [&_td]:align-top',
@@ -1196,7 +1201,7 @@ export function ArticleEditor({
         aria-busy={articleLoading}
       >
         {articleLoading ? <ArticleEditorSkeleton /> : null}
-        <div ref={surfaceWrapperRef} className={articleLoading ? 'hidden' : `relative ${compactMode ? '' : 'md:pl-10'}`}>
+        <div ref={surfaceWrapperRef} className={articleLoading ? 'hidden' : `relative ${compactMode ? '' : 'min-[681px]:pl-12'}`}>
           {editor && findReplaceOpen && !articleLoading ? (
             <ArticleFindReplaceBar
               editor={editor}

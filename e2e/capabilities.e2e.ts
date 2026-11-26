@@ -41,6 +41,37 @@ test('frames, presentation mode, floating bar, and split-view article bridge wor
   await expect(splitPane).toBeVisible();
   await expect(splitPane).toContainText('New idea');
 
+  // 4. Insert a Todo item via /task and verify checkbox-text vertical center alignment
+  const proseMirror = splitPane.locator('.ProseMirror');
+  await proseMirror.click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('/task');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('代码设计');
+
+  const taskItem = splitPane.locator('[data-task-item]').first();
+  await expect(taskItem).toContainText('代码设计');
+  const alignment = await taskItem.evaluate((el) => {
+    const checkbox = el.querySelector('[role="checkbox"]');
+    const paragraph = el.querySelector('p');
+    if (!checkbox || !paragraph) return null;
+    const cbRect = checkbox.getBoundingClientRect();
+    const pRect = paragraph.getBoundingClientRect();
+    return {
+      cbCenterY: cbRect.top + cbRect.height / 2,
+      pCenterY: pRect.top + pRect.height / 2,
+      cbRight: cbRect.right,
+      pLeft: pRect.left,
+    };
+  });
+  expect(alignment).not.toBeNull();
+  expect(Math.abs(alignment!.cbCenterY - alignment!.pCenterY)).toBeLessThanOrEqual(1.5);
+  expect(alignment!.cbRight).toBeLessThan(alignment!.pLeft);
+
+  await taskItem.getByRole('checkbox').click();
+  await expect(taskItem.getByRole('checkbox')).toHaveAttribute('aria-checked', 'true');
+
   expect(errors).toEqual([]);
 });
 
