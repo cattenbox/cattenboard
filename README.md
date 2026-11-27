@@ -169,7 +169,7 @@ Because Vite environment variables are baked into the frontend build, `VITE_CLER
 This repository includes `.railway/railway.ts` (Railway Infrastructure as Code) and a two-stage `Dockerfile` so a **single Railway service** builds the Vite SPA (`dist/`), runs Drizzle PostgreSQL migrations on startup (`scripts/start.sh`), and serves both the frontend and `/api/*` endpoints from one origin (no Cloudflare Pages / split-service CORS needed).
 
 1. In your Railway project, connect this GitHub repository as a single service (or apply `.railway/railway.ts` via `railway config apply`).
-2. Attach a PostgreSQL database (recommended: **Neon** in `aws-us-west-2` to match Railway `us-west2`, or Railway Postgres) and set `DATABASE_URL` (Neon Pooled `-pooler` URL with `sslmode=verify-full`) plus optional `DIRECT_URL` (Neon Direct unpooled URL with `sslmode=verify-full` for startup migrations).
+2. Attach a PostgreSQL database (recommended: **Neon** in Singapore `aws-ap-southeast-1`, or Railway Postgres) and set `DATABASE_URL` (Neon Pooled `-pooler` URL with `sslmode=verify-full`) plus optional `DIRECT_URL` (Neon Direct unpooled URL with `sslmode=verify-full` for startup migrations).
 3. Configure service variables in Railway:
 
 ```env

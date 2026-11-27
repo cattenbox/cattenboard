@@ -24,13 +24,13 @@ describe('database configuration helpers', () => {
     expect(resolveDatabaseUrl({ DATABASE_URL: '' })).toBe(DEFAULT_LOCAL_DATABASE_URL);
     expect(resolveDatabaseUrl({ DATABASE_URL: '   ' })).toBe(DEFAULT_LOCAL_DATABASE_URL);
     expect(
-      resolveDatabaseUrl({ DATABASE_URL: '  postgresql://user:pass@ep-x-pooler.us-west-2.aws.neon.tech/neondb?sslmode=verify-full  ' }),
-    ).toBe('postgresql://user:pass@ep-x-pooler.us-west-2.aws.neon.tech/neondb?sslmode=verify-full');
+      resolveDatabaseUrl({ DATABASE_URL: '  postgresql://user:pass@ep-x-pooler.ap-southeast-1.aws.neon.tech/neondb?sslmode=verify-full  ' }),
+    ).toBe('postgresql://user:pass@ep-x-pooler.ap-southeast-1.aws.neon.tech/neondb?sslmode=verify-full');
   });
 
   test('resolveDirectDatabaseUrl prefers non-empty DIRECT_URL and safely falls back when blank', () => {
-    const pooled = 'postgresql://user:pass@ep-x-pooler.us-west-2.aws.neon.tech/neondb?sslmode=verify-full';
-    const direct = 'postgresql://user:pass@ep-x.us-west-2.aws.neon.tech/neondb?sslmode=verify-full';
+    const pooled = 'postgresql://user:pass@ep-x-pooler.ap-southeast-1.aws.neon.tech/neondb?sslmode=verify-full';
+    const direct = 'postgresql://user:pass@ep-x.ap-southeast-1.aws.neon.tech/neondb?sslmode=verify-full';
 
     expect(resolveDirectDatabaseUrl({ DATABASE_URL: pooled, DIRECT_URL: direct })).toBe(direct);
     expect(resolveDirectDatabaseUrl({ DATABASE_URL: pooled, DIRECT_URL: `  ${direct}  ` })).toBe(direct);
