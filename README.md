@@ -83,7 +83,12 @@ The API runs at `http://localhost:8787`.
 | `VITE_CLERK_PUBLISHABLE_KEY` | Yes | Frontend build | Clerk publishable key. |
 | `VITE_API_ENDPOINT` | Local dev only | Frontend build | API base URL when frontend and API are on different origins. Locally use `http://localhost:8787`. In production it defaults to the current origin. |
 | `CLERK_SECRET_KEY` | Yes | API runtime | Clerk secret key for token verification. |
-| `DATABASE_URL` | Yes | API runtime | PostgreSQL connection string. |
+| `DATABASE_URL` | Yes | API runtime | PostgreSQL connection string. On Neon, use the **Pooled** (`-pooler`) URL with `sslmode=verify-full`. |
+| `DIRECT_URL` | No | Migrations & backups | Direct (unpooled) PostgreSQL connection string used by `db:migrate`, Drizzle Kit, and backup/restore scripts. On Neon, use the **Direct** URL (without `-pooler`) with `sslmode=verify-full`. Falls back to `DATABASE_URL` when unset or blank. |
+| `DB_CONNECT_TIMEOUT_MS` | No | API runtime & migrations | Client-side database connection timeout in ms. Defaults to `10000`. |
+| `DB_QUERY_TIMEOUT_MS` | No | API runtime | Client-side query timeout in ms. Defaults to `20000`. |
+| `DB_POOL_MAX` | No | API runtime | Maximum `pg.Pool` client count. Defaults to `10`. |
+| `DB_IDLE_TIMEOUT_MS` | No | API runtime | Idle client release timeout in ms (allows Neon scale-to-zero). Defaults to `10000`. |
 | `SERVER_PORT` | No | API runtime | API/static server port. Defaults to `8787`. |
 | `DB_MIGRATION_MAX_ATTEMPTS` | No | API runtime | Startup migration retry count. Defaults to `30`. |
 | `DB_MIGRATION_RETRY_SECONDS` | No | API runtime | Seconds between migration retries. Defaults to `5`. |
@@ -164,11 +169,12 @@ Because Vite environment variables are baked into the frontend build, `VITE_CLER
 This repository includes `.railway/railway.ts` (Railway Infrastructure as Code) and a two-stage `Dockerfile` so a **single Railway service** builds the Vite SPA (`dist/`), runs Drizzle PostgreSQL migrations on startup (`scripts/start.sh`), and serves both the frontend and `/api/*` endpoints from one origin (no Cloudflare Pages / split-service CORS needed).
 
 1. In your Railway project, connect this GitHub repository as a single service (or apply `.railway/railway.ts` via `railway config apply`).
-2. Attach a Railway PostgreSQL database (or external Postgres / Supabase / Neon) and set `DATABASE_URL` (e.g. `${{Postgres.DATABASE_URL}}`).
+2. Attach a PostgreSQL database (recommended: **Neon** in `aws-us-west-2` to match Railway `us-west2`, or Railway Postgres) and set `DATABASE_URL` (Neon Pooled `-pooler` URL with `sslmode=verify-full`) plus optional `DIRECT_URL` (Neon Direct unpooled URL with `sslmode=verify-full` for startup migrations).
 3. Configure service variables in Railway:
 
 ```env
-DATABASE_URL=${{Postgres.DATABASE_URL}}
+DATABASE_URL=postgresql://<role>:<password>@<endpoint>-pooler.<region>.aws.neon.tech/neondb?sslmode=verify-full&channel_binding=require
+DIRECT_URL=postgresql://<role>:<password>@<endpoint>.<region>.aws.neon.tech/neondb?sslmode=verify-full&channel_binding=require
 VITE_CLERK_PUBLISHABLE_KEY=pk_live_xxx
 CLERK_SECRET_KEY=sk_live_xxx
 OPENROUTER_API_KEY=sk-or-xxx
@@ -243,34 +249,12 @@ Useful Dokploy docs:
 
 ## Troubleshooting
 
-### Supabase Free project keepalive
+### Neon PostgreSQL connection & scale-to-zero notes
 
-`.github/workflows/db-keepalive.yml` runs a small read-only database query every
-six hours, independently of website traffic or whether the app server is running.
-It checks `public.boards` without returning user content or changing any data.
-The existing `/health` endpoint does not query Postgres and is not a database keepalive.
-
-To enable it:
-
-1. In GitHub repository **Settings → Secrets and variables → Actions**, configure
-   the `DATABASE_URL` repository secret (also used by the backup workflow).
-   Use the Supabase **Connect → Session pooler** PostgreSQL connection string
-   for IPv4-compatible GitHub-hosted runners; URL-encode special characters in
-   the password. The account needs `SELECT` access to `public.boards`.
-2. Merge/push the workflow to the repository's default branch and enable GitHub Actions.
-3. Open **Actions → Database Keepalive → Run workflow** and confirm a successful run.
-   A missing secret or failed query makes the run fail; there are three attempts,
-   query/connection timeouts, and a five-minute job limit.
-
-This is best-effort activity, not a guarantee against free-tier pausing. An already
-paused project must first be resumed in the Supabase dashboard. GitHub schedules
-can be delayed; in public repositories they are automatically disabled after 60
-days without repository activity. Check Actions periodically and re-enable the
-schedule if necessary. Workflow executions do not replace repository activity.
-Failure notifications follow your GitHub Actions notification settings.
-
-References: [Supabase project pausing](https://supabase.com/docs/guides/platform/free-project-pausing)
-and [GitHub scheduled workflows](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule).
+- **Pooled vs Direct URLs**: Set `DATABASE_URL` to Neon's **Pooled** (`-pooler`) connection string for runtime API traffic, and `DIRECT_URL` to Neon's **Direct** (unpooled) connection string for `bun run db:migrate`, `drizzle-kit`, and backups (`.github/workflows/db-backup.yml` and `scripts/db-backup.sh` prefer `DIRECT_URL` and fall back to `DATABASE_URL`).
+- **SSL & channel binding**: Use `sslmode=verify-full` so `pg` (`node-postgres` v8.21+) verifies Neon's TLS certificate without emitting `sslmode=require` deprecation warnings. `channel_binding=require` is verified compatible with Bun `1.2.4` and `pg@8.21.0`.
+- **Table owner role & RLS**: Run migrations and serve traffic as the Neon table owner role (e.g. `neondb_owner`). All application tables have non-`FORCE` Row Level Security enabled as defense-in-depth, which the table owner bypasses while non-owner roles are blocked by default.
+- **Scale-to-zero**: Neon suspends idle compute automatically and resumes on demand (typically within ~1–2s), covered by `DB_CONNECT_TIMEOUT_MS` (default `10000` ms) and `scripts/start.sh` migration retries. Do **not** schedule periodic keepalive queries against Neon, as waking idle compute consumes Neon compute hours unnecessarily.
 
 ### `getaddrinfo EAI_AGAIN <database-host>`
 
