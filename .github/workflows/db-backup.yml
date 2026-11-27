@@ -9,7 +9,7 @@ jobs:
   backup:
     runs-on: ubuntu-latest
     steps:
-      # pg_dump must be >= the server major version (Supabase runs Postgres 17);
+      # pg_dump must be >= the server major version (Neon runs Postgres 17);
       # Ubuntu's default postgresql-client is older, so install from PGDG.
       - name: Install PostgreSQL 17 client
         run: |
@@ -19,16 +19,18 @@ jobs:
 
       - name: Dump database
         env:
+          DIRECT_URL: ${{ secrets.DIRECT_URL }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: |
           set -euo pipefail
-          if [[ -z "${DATABASE_URL:-}" ]]; then
-            echo '::error::DATABASE_URL secret is not configured.'
+          DB_URL="${DIRECT_URL:-${DATABASE_URL:-}}"
+          if [[ -z "$DB_URL" ]]; then
+            echo '::error::Configure DIRECT_URL (preferred Neon unpooled connection) or DATABASE_URL secret.'
             exit 1
           fi
           TIMESTAMP=$(date +%Y%m%d_%H%M%S)
           FILENAME="whiteboard_backup_${TIMESTAMP}.sql.gz"
-          /usr/lib/postgresql/17/bin/pg_dump "$DATABASE_URL" --no-owner --no-acl | gzip > "$FILENAME"
+          /usr/lib/postgresql/17/bin/pg_dump "$DB_URL" --schema=public --schema=drizzle --no-owner --no-acl | gzip > "$FILENAME"
           echo "FILENAME=$FILENAME" >> "$GITHUB_ENV"
           echo "Backup size: $(du -h "$FILENAME" | cut -f1)"
 
