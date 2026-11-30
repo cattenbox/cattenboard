@@ -20,9 +20,9 @@
     "@clerk/backend": "^3.4.11",
     "@clerk/clerk-react": "^5.61.6",
     "@clerk/localizations": "^4.6.7",
-    "@esbuild/darwin-arm64": "^0.28.0",
+    "@esbuild/darwin-arm64": "^0.28.2",
     "@fontsource-variable/geist": "^5.2.9",
-    "@rollup/rollup-darwin-arm64": "^4.60.4",
+    "@rollup/rollup-darwin-arm64": "^4.69.1",
     "@sentry/bun": "^10.57.0",
     "@sentry/react": "^10.57.0",
     "@sentry/vite-plugin": "^5.3.0",
@@ -76,7 +76,7 @@
     "drizzle-kit": "^0.31.10",
     "railway": "^3.17.0",
     "tailwindcss": "^4.3.0",
-    "tsx": "^4.22.3",
+    "tsx": "^4.23.15",
     "typescript": "^5.7.0"
   }
 }
