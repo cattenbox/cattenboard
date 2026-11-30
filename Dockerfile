@@ -1,5 +1,5 @@
 # Stage 1: Build the Vite SPA bundle
-FROM oven/bun:1.2.4 AS build
+FROM oven/bun:1.4.5 AS build
 
 WORKDIR /app
 
@@ -24,7 +24,7 @@ ARG SENTRY_AUTH_TOKEN=""
 RUN bun run build
 
 # Stage 2: Minimal production runtime serving both API (/api/*) and SPA (dist/)
-FROM oven/bun:1.2.4-slim AS runtime
+FROM oven/bun:1.4.5-slim AS runtime
 
 WORKDIR /app
 
