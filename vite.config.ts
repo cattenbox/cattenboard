@@ -4,8 +4,8 @@ import tailwindcss from '@tailwindcss/vite';
 import { sentryVitePlugin } from '@sentry/vite-plugin';
 import { fileURLToPath } from 'node:url';
 
-export function manualChunks(id: string) {
-  if (!id.includes('/node_modules/')) return undefined;
+export function dependencyChunkName(id: string) {
+  if (!id.includes('/node_modules/')) return null;
 
   const dependencyPath = id.split('/node_modules/')[1] ?? id;
 
@@ -46,11 +46,12 @@ export default defineConfig({
       '@': fileURLToPath(new URL('./src', import.meta.url)),
     },
   },
+  css: { devSourcemap: true },
   build: {
     sourcemap: 'hidden',
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks,
+        codeSplitting: { groups: [{ name: dependencyChunkName }] },
       },
     },
   },
