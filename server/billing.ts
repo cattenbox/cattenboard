@@ -1,9 +1,55 @@
 import { and, eq, lt, sql } from 'drizzle-orm';
+import {
+  FREE_ACTIVE_DRAFT_LIMIT,
+  FREE_CONCURRENT_EDITOR_LIMIT,
+  FREE_VERSION_HISTORY_LIMIT,
+} from '../shared/collaboration';
 import { billingCheckouts, userBilling } from './db/schema';
 import type { db as appDb } from './db/client';
 
 export const FREE_AI_GENERATION_LIMIT = 10;
 export const CREDITS_PER_PACK = 20;
+export const PREMIUM_VERSION_HISTORY_LIMIT = 50;
+
+export type BillingTier = 'free' | 'premium';
+
+export type CollaborationEntitlements = {
+  tier: BillingTier;
+  isPremium: boolean;
+  /** `null` represents unlimited concurrent editors (Premium). Free tier is capped at 3. */
+  maxConcurrentEditors: number | null;
+  /** `null` represents unlimited active AI drafts (Premium). Free tier is capped at 1. */
+  maxActiveDrafts: number | null;
+  /** Maximum visible & restorable board version checkpoints: 10 (Free) vs 50 (Premium). */
+  maxVisibleVersions: number;
+  /** Whether owners can invite external collaborators by email. */
+  canInviteExternalCollaborators: boolean;
+  /** Whether owners can create commenter/editor share links or set expiration on share links. */
+  canCreatePrivilegedShareLinks: boolean;
+};
+
+export function buildCollaborationEntitlements(isPremium: boolean): CollaborationEntitlements {
+  if (isPremium) {
+    return {
+      tier: 'premium',
+      isPremium: true,
+      maxConcurrentEditors: null,
+      maxActiveDrafts: null,
+      maxVisibleVersions: PREMIUM_VERSION_HISTORY_LIMIT,
+      canInviteExternalCollaborators: true,
+      canCreatePrivilegedShareLinks: true,
+    };
+  }
+  return {
+    tier: 'free',
+    isPremium: false,
+    maxConcurrentEditors: FREE_CONCURRENT_EDITOR_LIMIT,
+    maxActiveDrafts: FREE_ACTIVE_DRAFT_LIMIT,
+    maxVisibleVersions: FREE_VERSION_HISTORY_LIMIT,
+    canInviteExternalCollaborators: false,
+    canCreatePrivilegedShareLinks: false,
+  };
+}
 
 export type BillingStatus = {
   userId: string;
@@ -220,6 +266,33 @@ export function createBillingService(database: BillingDb) {
     await claimCheckout(database, userId, checkoutId, plan);
   };
 
+  /**
+   * Read-only lookup of whether a board's owning workspace (`boardOwnerId`) has
+   * an active Premium subscription (Creem DB flag OR live Clerk Billing claim).
+   */
+  const isWorkspacePremium = async (boardOwnerId: string, hasClerkPremium = false): Promise<boolean> => {
+    if (hasClerkPremium) return true;
+    const [row] = await database
+      .select({ isPremium: userBilling.isPremium })
+      .from(userBilling)
+      .where(eq(userBilling.userId, boardOwnerId))
+      .limit(1);
+    return Boolean(row?.isPremium);
+  };
+
+  /**
+   * Computes collaboration entitlements (concurrent editor seats, active draft cap,
+   * visible version history cap, external invite & privileged share link gates)
+   * based on the board owner workspace's subscription tier.
+   */
+  const getCollaborationEntitlements = async (
+    boardOwnerId: string,
+    hasClerkPremium = false,
+  ): Promise<CollaborationEntitlements> => {
+    const premium = await isWorkspacePremium(boardOwnerId, hasClerkPremium);
+    return buildCollaborationEntitlements(premium);
+  };
+
   return {
     getOrCreateStatus,
     checkAndIncrementAiUsage,
@@ -227,5 +300,18 @@ export function createBillingService(database: BillingDb) {
     grantCreditsOnce,
     grantPremiumOnce,
     recordCheckoutSeen,
+    isWorkspacePremium,
+    getCollaborationEntitlements,
   };
+}
+
+export async function getWorkspaceCollaborationEntitlements(
+  database: BillingDb,
+  boardOwnerId: string,
+  options: { hasClerkPremium?: boolean } = {},
+): Promise<CollaborationEntitlements> {
+  return createBillingService(database).getCollaborationEntitlements(
+    boardOwnerId,
+    Boolean(options.hasClerkPremium),
+  );
 }

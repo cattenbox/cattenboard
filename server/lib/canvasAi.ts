@@ -1,14 +1,21 @@
 import * as Sentry from '@sentry/bun';
 import type { Context } from 'hono';
+import { canEditBoard } from '../../shared/collaboration';
 import { isSafeAiInput } from '../aiSafety';
+import {
+  canPerformBoardAction,
+  defaultBoardAccessService,
+  type ResolveBoardAccessInput,
+  type ResolveBoardAccessResult,
+} from '../boardAccess';
 import { moderatePrompt } from '../creem';
 import { logger } from '../logger';
 import { enforceAiUsageLimit, fetchOpenRouter } from './aiUsage';
 import { articleContentToHtml, textToArticleContent } from './articleContent';
-import { getAuthScope } from './auth';
+import { getAuthScope, resolveScopeDefaultBoardRole, type AuthScope } from './auth';
 import { normalizeGeneratedDiagramContent } from './diagram';
 import { extractJsonObject, readMessageContent } from './openRouter';
-import { makeExcerpt } from './validation';
+import { makeExcerpt, normalizeBoardId } from './validation';
 
 export const CLUSTER_COLOR_PALETTE = [
   '#fef08a',
@@ -59,11 +66,52 @@ export type SynthesizedArticleResult = {
 
 export type CanvasAiDeps = {
   authenticate?: typeof getAuthScope;
+  resolveAccess?: (input: ResolveBoardAccessInput) => Promise<ResolveBoardAccessResult>;
   moderate?: typeof moderatePrompt;
   enforceUsage?: typeof enforceAiUsageLimit;
   callOpenRouter?: typeof fetchOpenRouter;
   getApiKey?: () => string | undefined;
 };
+
+export async function enforceAiBoardPermission(
+  context: Context,
+  scope: AuthScope,
+  body: Record<string, unknown>,
+  resolveAccess: (input: ResolveBoardAccessInput) => Promise<ResolveBoardAccessResult> = defaultBoardAccessService.resolveBoardAccess,
+) {
+  const rawBoardId = typeof body.boardId === 'string' ? body.boardId.trim() : '';
+  if (rawBoardId) {
+    const requestedOwnerId =
+      typeof body.boardOwnerId === 'string' && body.boardOwnerId.trim()
+        ? body.boardOwnerId.trim()
+        : typeof body.ownerId === 'string' && body.ownerId.trim()
+          ? body.ownerId.trim()
+          : (context.req.query('owner') ?? context.req.query('boardOwnerId') ?? '').trim() || undefined;
+    const shareToken =
+      typeof body.shareToken === 'string' && body.shareToken.trim()
+        ? body.shareToken.trim()
+        : (context.req.query('share') ?? context.req.query('shareToken') ?? context.req.header('x-share-token') ?? '').trim() || undefined;
+
+    const access = await resolveAccess({
+      boardId: normalizeBoardId(rawBoardId),
+      actor: scope,
+      requestedOwnerId,
+      shareToken,
+    });
+    if (!access.ok) {
+      return context.json({ error: access.error, code: access.code }, access.status);
+    }
+    if (!canPerformBoardAction(access.role, 'ai')) {
+      return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+    }
+    return null;
+  }
+
+  if (!canEditBoard(resolveScopeDefaultBoardRole(scope))) {
+    return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+  }
+  return null;
+}
 
 const MINDMAP_SCHEMA_SPEC =
   '{"name":"short title","type":"mindmap","root":{"id":"root","title":"central topic","description":"optional short summary","children":[{"id":"branch-1","title":"branch title","description":"optional detail","children":[{"id":"leaf-1","title":"sub-point"}]}]}}';
@@ -274,6 +322,7 @@ function buildOpenRouterHeaders(apiKey: string) {
 
 export function createAiClusterHandler(deps: CanvasAiDeps = {}) {
   const authenticate = deps.authenticate ?? getAuthScope;
+  const resolveAccess = deps.resolveAccess ?? defaultBoardAccessService.resolveBoardAccess;
   const moderate = deps.moderate ?? moderatePrompt;
   const enforceUsage = deps.enforceUsage ?? enforceAiUsageLimit;
   const callOpenRouter = deps.callOpenRouter ?? fetchOpenRouter;
@@ -291,6 +340,10 @@ export function createAiClusterHandler(deps: CanvasAiDeps = {}) {
         language?: unknown;
         workspaceId?: unknown;
         projectId?: unknown;
+        boardId?: unknown;
+        boardOwnerId?: unknown;
+        ownerId?: unknown;
+        shareToken?: unknown;
       };
 
       const auth = await authenticate(
@@ -298,6 +351,9 @@ export function createAiClusterHandler(deps: CanvasAiDeps = {}) {
         typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
+
+      const permissionError = await enforceAiBoardPermission(context, auth.scope, body, resolveAccess);
+      if (permissionError) return permissionError;
 
       const items = parseClusterItems(body.items);
       if (items.length === 0) {
@@ -368,6 +424,7 @@ export function createAiClusterHandler(deps: CanvasAiDeps = {}) {
 
 export function createAiSynthesizeArticleHandler(deps: CanvasAiDeps = {}) {
   const authenticate = deps.authenticate ?? getAuthScope;
+  const resolveAccess = deps.resolveAccess ?? defaultBoardAccessService.resolveBoardAccess;
   const moderate = deps.moderate ?? moderatePrompt;
   const enforceUsage = deps.enforceUsage ?? enforceAiUsageLimit;
   const callOpenRouter = deps.callOpenRouter ?? fetchOpenRouter;
@@ -388,6 +445,10 @@ export function createAiSynthesizeArticleHandler(deps: CanvasAiDeps = {}) {
         language?: unknown;
         workspaceId?: unknown;
         projectId?: unknown;
+        boardId?: unknown;
+        boardOwnerId?: unknown;
+        ownerId?: unknown;
+        shareToken?: unknown;
       };
 
       const auth = await authenticate(
@@ -395,6 +456,9 @@ export function createAiSynthesizeArticleHandler(deps: CanvasAiDeps = {}) {
         typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
+
+      const permissionError = await enforceAiBoardPermission(context, auth.scope, body, resolveAccess);
+      if (permissionError) return permissionError;
 
       const { nodes, edges } = parseSynthesisNodesAndEdges(body);
       if (nodes.length === 0) {
@@ -481,6 +545,7 @@ export function createAiSynthesizeArticleHandler(deps: CanvasAiDeps = {}) {
 
 export function createAiSelectionToDiagramHandler(deps: CanvasAiDeps = {}) {
   const authenticate = deps.authenticate ?? getAuthScope;
+  const resolveAccess = deps.resolveAccess ?? defaultBoardAccessService.resolveBoardAccess;
   const moderate = deps.moderate ?? moderatePrompt;
   const enforceUsage = deps.enforceUsage ?? enforceAiUsageLimit;
   const callOpenRouter = deps.callOpenRouter ?? fetchOpenRouter;
@@ -498,6 +563,10 @@ export function createAiSelectionToDiagramHandler(deps: CanvasAiDeps = {}) {
         diagramType?: unknown;
         language?: unknown;
         workspaceId?: unknown;
+        boardId?: unknown;
+        boardOwnerId?: unknown;
+        ownerId?: unknown;
+        shareToken?: unknown;
       };
 
       const auth = await authenticate(
@@ -505,6 +574,9 @@ export function createAiSelectionToDiagramHandler(deps: CanvasAiDeps = {}) {
         typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
+
+      const permissionError = await enforceAiBoardPermission(context, auth.scope, body, resolveAccess);
+      if (permissionError) return permissionError;
 
       const text = typeof body.text === 'string' ? body.text.trim() : '';
       if (!text) {

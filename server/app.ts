@@ -26,6 +26,7 @@ import { mcpRoutes } from './routes/mcp';
 import { unfurlRoutes } from './routes/unfurl';
 import { boardVersionsRoutes } from './routes/boardVersions';
 import { boardCommentsRoutes } from './routes/boardComments';
+import { collaborationRoutes } from './routes/collaboration';
 
 // Block automated scanner probes before they hit CORS, rate-limit, or auth.
 // These paths never exist in our app; early-returning avoids Sentry noise.
@@ -36,9 +37,11 @@ const HASHED_ASSET_RE = /-[A-Za-z0-9_-]{8,}\.(js|css|woff2|png|svg|webp|jpg|jpeg
 
 const API_ONLY_PREFIXES = [
   '/api/',
+  '/ws/',
   '/board-files/',
   '/public-boards/',
   '/public-articles/',
+  '/share-links/',
   '/billing/',
   '/links/',
 ];
@@ -208,6 +211,7 @@ export function createApp(options: CreateAppOptions = {}) {
   apiRoutes.route('/', billingRoutes);
   apiRoutes.route('/', workspacesRoutes);
   apiRoutes.route('/', agentsRoutes);
+  apiRoutes.route('/', collaborationRoutes);
   apiRoutes.route('/', boardsRoutes);
   apiRoutes.route('/', articlesRoutes);
   apiRoutes.route('/', publicRoutes);
