@@ -1,6 +1,8 @@
 import type { JSONContent } from '@tiptap/core';
 import { createContext, useContext } from 'react';
 import type { BoardShape, BoardSnapshot, BoardStyle, Language, Point, Tool } from './types';
+import type { BoardRole, EffectiveMode } from './types/collaboration';
+import type { BoardCollaborationStore } from '@/features/collaboration';
 import type { Messages } from './i18n';
 import type { ToastKind } from '@/lib/notifications';
 import type { PngExportResult } from '@/features/board/pngExport';
@@ -11,6 +13,12 @@ export type AppContextValue = {
   apiEndpoint?: string;
   language: Language;
   t: Messages;
+
+  // Collaboration store
+  collaborationStore: BoardCollaborationStore;
+  collabReadOnly: boolean;
+  collabRole: BoardRole;
+  collabEffectiveMode: EffectiveMode;
 
   // Workspace scope
   workspaceId: string;
