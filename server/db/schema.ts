@@ -13,6 +13,7 @@ export const workspaces = pgTable(
     userId: text('user_id').notNull(),
     workspaceId: text('workspace_id').notNull(),
     name: text('name').notNull(),
+    defaultMemberRole: text('default_member_role').notNull().default('editor'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -117,6 +118,7 @@ export const articles = pgTable(
     excerpt: text('excerpt').notNull().default(''),
     content: jsonb('content').notNull(),
     html: text('html').notNull().default(''),
+    revision: integer('revision').notNull().default(1),
     boardId: text('board_id'),
     publicShareId: text('public_share_id'),
     publishedAt: timestamp('published_at', { withTimezone: true }),
@@ -181,6 +183,7 @@ export const apiTokens = pgTable(
     name: text('name').notNull(),
     tokenPrefix: text('token_prefix').notNull(),
     tokenHash: text('token_hash').notNull(),
+    allowDirectWrite: boolean('allow_direct_write').notNull().default(false),
     lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
     expiresAt: timestamp('expires_at', { withTimezone: true }),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
@@ -201,6 +204,11 @@ export const boardVersions = pgTable(
     revision: integer('revision').notNull(),
     label: text('label').notNull().default(''),
     snapshot: jsonb('snapshot').notNull(),
+    actorType: text('actor_type').notNull().default('human'),
+    actorUserId: text('actor_user_id'),
+    actorName: text('actor_name').notNull().default(''),
+    changeSummary: jsonb('change_summary'),
+    sourceDraftId: text('source_draft_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
@@ -227,5 +235,131 @@ export const boardComments = pgTable(
   },
   (table) => ({
     boardIdx: index('board_comments_board_idx').on(table.boardOwnerId, table.boardId, table.createdAt),
+  }),
+);
+
+// ── Multiplayer collaboration & AI Harness tables (Phase 1 & Phase 2/3) ──
+
+export const boardYjsDocs = pgTable(
+  'board_yjs_docs',
+  {
+    boardOwnerId: text('board_owner_id').notNull(),
+    docType: text('doc_type').notNull(), // 'board' | 'article'
+    docId: text('doc_id').notNull(), // boardId or articleId
+    stateData: bytea('state_data').notNull(), // Y.encodeStateAsUpdate(ydoc)
+    stateVector: bytea('state_vector').notNull(), // Y.encodeStateVector(ydoc)
+    compactedSeq: integer('compacted_seq').notNull().default(0),
+    schemaVersion: integer('schema_version').notNull().default(1),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.boardOwnerId, table.docType, table.docId] }),
+  }),
+);
+
+export const boardYjsUpdates = pgTable(
+  'board_yjs_updates',
+  {
+    updateId: text('update_id').primaryKey(), // upd_<uuid> or ULID
+    boardOwnerId: text('board_owner_id').notNull(),
+    docType: text('doc_type').notNull(), // 'board' | 'article'
+    docId: text('doc_id').notNull(),
+    seq: integer('seq').notNull(),
+    updateData: bytea('update_data').notNull(),
+    actorUserId: text('actor_user_id').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    docSeqIdx: index('board_yjs_updates_doc_seq_idx').on(
+      table.boardOwnerId,
+      table.docType,
+      table.docId,
+      table.seq,
+    ),
+  }),
+);
+
+export const boardMembers = pgTable(
+  'board_members',
+  {
+    memberId: text('member_id').primaryKey(), // mbr_<uuid>
+    boardOwnerId: text('board_owner_id').notNull(),
+    boardId: text('board_id').notNull(),
+    memberUserId: text('member_user_id'), // Clerk userId once accepted
+    invitedEmail: text('invited_email'), // lowercased email
+    role: text('role').notNull(), // 'owner' | 'editor' | 'commenter' | 'viewer'
+    status: text('status').notNull().default('pending'), // 'pending' | 'active' | 'revoked'
+    inviteTokenHash: text('invite_token_hash'),
+    invitedBy: text('invited_by').notNull(),
+    acceptedAt: timestamp('accepted_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    boardUserUnique: uniqueIndex('board_members_board_user_unique').on(
+      table.boardOwnerId,
+      table.boardId,
+      table.memberUserId,
+    ),
+    boardEmailIdx: index('board_members_board_email_idx').on(
+      table.boardOwnerId,
+      table.boardId,
+      table.invitedEmail,
+    ),
+    userBoardsIdx: index('board_members_user_boards_idx').on(table.memberUserId, table.status),
+    inviteTokenIdx: uniqueIndex('board_members_invite_token_unique').on(table.inviteTokenHash),
+  }),
+);
+
+export const boardShareLinks = pgTable(
+  'board_share_links',
+  {
+    linkId: text('link_id').primaryKey(), // shl_<uuid>
+    boardOwnerId: text('board_owner_id').notNull(),
+    boardId: text('board_id').notNull(),
+    shareToken: text('share_token').notNull(), // sh_<32hex>
+    role: text('role').notNull(), // 'viewer' | 'commenter' | 'editor'
+    requireAuth: boolean('require_auth').notNull().default(true),
+    includeArticles: boolean('include_articles').notNull().default(false),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdBy: text('created_by').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    tokenUnique: uniqueIndex('board_share_links_token_unique').on(table.shareToken),
+    boardIdx: index('board_share_links_board_idx').on(table.boardOwnerId, table.boardId),
+  }),
+);
+
+export const boardDrafts = pgTable(
+  'board_drafts',
+  {
+    draftId: text('draft_id').primaryKey(), // drf_<uuid>
+    boardOwnerId: text('board_owner_id').notNull(),
+    boardId: text('board_id').notNull(),
+    baseRevision: integer('base_revision').notNull(),
+    baseSnapshot: jsonb('base_snapshot').notNull(),
+    draftSnapshot: jsonb('draft_snapshot').notNull(),
+    articleDiffs: jsonb('article_diffs'),
+    title: text('title').notNull().default(''),
+    summary: text('summary').notNull().default(''),
+    status: text('status').notNull().default('editing'), // 'editing' | 'ready_for_review' | 'merged' | 'changes_requested' | 'discarded'
+    actorType: text('actor_type').notNull(), // 'human' | 'ai_builtin' | 'mcp_agent'
+    actorUserId: text('actor_user_id').notNull(),
+    actorName: text('actor_name').notNull().default(''),
+    layoutReport: jsonb('layout_report'),
+    reviewNote: text('review_note'),
+    mergedVersionId: text('merged_version_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    boardStatusIdx: index('board_drafts_board_status_idx').on(
+      table.boardOwnerId,
+      table.boardId,
+      table.status,
+      table.createdAt,
+    ),
   }),
 );

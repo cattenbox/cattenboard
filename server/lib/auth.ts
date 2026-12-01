@@ -1,14 +1,27 @@
-import { AuthUpstreamError, verifyClerkToken } from '../clerkAuth';
+import {
+  AuthUpstreamError,
+  extractClerkActorProfile,
+  extractClerkOrgClaim,
+  verifyClerkToken,
+} from '../clerkAuth';
+import { mapOrgRoleToBoardRole, type BoardRole } from '../../shared/collaboration';
 import { logger } from '../logger';
 import { API_TOKEN_PREFIX, verifyApiToken } from './apiTokens';
 import { normalizeWorkspaceId } from './validation';
 
 export type AuthScope = {
   actorUserId: string;
+  actorEmail?: string;
+  actorName?: string;
   dataOwnerId: string;
   workspaceId: string;
   orgId?: string;
   orgSlug?: string;
+  orgRole?: string;
+  authType?: 'clerk' | 'api_token';
+  apiTokenId?: string;
+  apiTokenName?: string;
+  apiTokenAllowDirectWrite?: boolean;
   claims: Record<string, unknown>;
 };
 
@@ -24,16 +37,26 @@ export type AuthResult =
     };
 
 export function readActiveOrgClaim(payload: Record<string, unknown>) {
-  const v1OrgId = typeof payload.org_id === 'string' ? payload.org_id : undefined;
-  const v1OrgSlug = typeof payload.org_slug === 'string' ? payload.org_slug : undefined;
-  const v2Org = payload.o && typeof payload.o === 'object' ? (payload.o as Record<string, unknown>) : undefined;
-  const v2OrgId = typeof v2Org?.id === 'string' ? v2Org.id : undefined;
-  const v2OrgSlug = typeof v2Org?.slg === 'string' ? v2Org.slg : undefined;
+  return extractClerkOrgClaim(payload);
+}
 
-  return {
-    orgId: v1OrgId || v2OrgId,
-    orgSlug: v1OrgSlug || v2OrgSlug,
-  };
+/**
+ * Resolves the default workspace/board role for an authenticated `AuthScope`.
+ * - API tokens always resolve to `'editor'` (never `'owner'`).
+ * - Personal mode (no orgId) resolves to `'owner'`.
+ * - Organization mode maps `org:admin` -> `'owner'` and members -> `defaultMemberRole` (default `'editor'`).
+ */
+export function resolveScopeDefaultBoardRole(
+  scope: Pick<AuthScope, 'orgId' | 'orgRole' | 'authType'>,
+  defaultMemberRole: BoardRole = 'editor',
+): BoardRole {
+  if (scope.authType === 'api_token') {
+    return 'editor';
+  }
+  return mapOrgRoleToBoardRole(scope.orgRole, {
+    hasOrg: Boolean(scope.orgId),
+    defaultMemberRole,
+  });
 }
 
 export async function getAuthScope(authorization?: string, requestedWorkspaceId?: string | null): Promise<AuthResult> {
@@ -50,7 +73,8 @@ export async function getAuthScope(authorization?: string, requestedWorkspaceId?
   try {
     const claims = await verifyClerkToken(token);
     const actorUserId = typeof claims.sub === 'string' ? claims.sub : '';
-    const { orgId, orgSlug } = readActiveOrgClaim(claims);
+    const { orgId, orgSlug, orgRole } = readActiveOrgClaim(claims);
+    const { email: actorEmail, name: actorName } = extractClerkActorProfile(claims);
 
     if (!actorUserId) {
       return { ok: false, status: 401, error: 'Unauthorized' };
@@ -68,10 +92,14 @@ export async function getAuthScope(authorization?: string, requestedWorkspaceId?
         ok: true,
         scope: {
           actorUserId,
+          ...(actorEmail ? { actorEmail } : {}),
+          ...(actorName ? { actorName } : {}),
           dataOwnerId: orgId,
           workspaceId,
           orgId,
           orgSlug,
+          orgRole,
+          authType: 'clerk',
           claims,
         },
       };
@@ -86,8 +114,11 @@ export async function getAuthScope(authorization?: string, requestedWorkspaceId?
       ok: true,
       scope: {
         actorUserId,
+        ...(actorEmail ? { actorEmail } : {}),
+        ...(actorName ? { actorName } : {}),
         dataOwnerId: actorUserId,
         workspaceId: 'default',
+        authType: 'clerk',
         claims,
       },
     };
