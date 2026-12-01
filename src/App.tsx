@@ -1,6 +1,6 @@
 import type { JSONContent } from '@tiptap/core';
 import { DEFAULT_BOARD_STYLE } from '@/features/board/defaultStyle';
-import { useBoardHistory } from '@/features/board/useBoardHistory';
+import { useBoardCollaborationStore } from '@/features/collaboration';
 import { applyStylePatch } from '@/features/board/shapeStyle';
 import { isTextBearingShape } from '@/features/board/shapeKinds';
 import { useAppAuth } from '@/lib/appAuth';
@@ -267,9 +267,14 @@ export function App() {
   }, []);
 
   const {
+    store: collaborationStore,
     shapes,
     canUndo,
     canRedo,
+    readOnly: collabReadOnly,
+    role: collabRole,
+    effectiveMode: collabEffectiveMode,
+    remoteSyncActive,
     previewShapes,
     commitShapes,
     undoHistory,
@@ -278,7 +283,18 @@ export function App() {
     replaceCurrentShapes,
     getShapes,
     rewriteHistory,
-  } = useBoardHistory({ initialShapes, markBoardDirty });
+  } = useBoardCollaborationStore({
+    initialShapes,
+    initialMeta: {
+      version: 1,
+      boardId,
+      workspaceId,
+      projectId,
+      name: boardName,
+      language,
+    },
+    markBoardDirty,
+  });
 
   const getVisibleBoardCenter = useCallback((): Point => {
     const rightInset = splitArticleId ? splitPaneWidth + 24 : 0;
@@ -477,6 +493,7 @@ export function App() {
 
   useEffect(() => {
     if (!authEnabled || !apiEndpoint || !isSignedIn) return undefined;
+    if (remoteSyncActive) return undefined;
     if (boardChangeVersion <= lastSavedBoardVersionRef.current)
       return undefined;
     if (boardConflictRef.current) return undefined;
@@ -486,17 +503,27 @@ export function App() {
     }, AUTOSAVE_DELAY_MS);
 
     return () => window.clearTimeout(timer);
-  }, [apiEndpoint, authEnabled, boardChangeVersion, isSignedIn, saveBoard]);
+  }, [apiEndpoint, authEnabled, boardChangeVersion, isSignedIn, remoteSyncActive, saveBoard]);
 
   const restoreSnapshot = (
     nextSnapshot: BoardSnapshot,
     nextBoardId = nextSnapshot.boardId || boardId,
   ) => {
+    const nextWorkspaceId = nextSnapshot.workspaceId || 'default';
+    const nextProjectId = nextSnapshot.projectId || 'default';
+    const nextBoardName = nextSnapshot.name || t.appTitle;
     applyBoardId(nextBoardId);
-    setWorkspaceId(nextSnapshot.workspaceId || 'default');
-    setProjectId(nextSnapshot.projectId || 'default');
-    setBoardName(nextSnapshot.name || t.appTitle);
-    resetHistory(nextSnapshot.shapes);
+    setWorkspaceId(nextWorkspaceId);
+    setProjectId(nextProjectId);
+    setBoardName(nextBoardName);
+    resetHistory(nextSnapshot.shapes, {
+      version: 1,
+      boardId: nextBoardId,
+      workspaceId: nextWorkspaceId,
+      projectId: nextProjectId,
+      name: nextBoardName,
+      language: nextSnapshot.language,
+    });
     setScale(nextSnapshot.viewport.scale);
     setPosition(nextSnapshot.viewport.position);
     setSelectedId(undefined);
@@ -626,6 +653,7 @@ export function App() {
 
     const nextShapes = translateSeedContent(shapes);
     replaceCurrentShapes(nextShapes);
+    collaborationStore.setMeta({ language: nextLanguage });
     markBoardDirty();
     onLanguageChange(nextLanguage);
   };
@@ -660,11 +688,14 @@ export function App() {
   };
 
   const handleBoardNameChange = (name: string) => {
+    if (collabReadOnly) return;
     setBoardName(name);
+    collaborationStore.setMeta({ name });
     markBoardDirty();
   };
 
   const clearBoard = () => {
+    if (collabReadOnly) return;
     commitShapes([]);
     setSelectedId(undefined);
   };
@@ -675,10 +706,19 @@ export function App() {
   }) => {
     const emptyShapes: BoardShape[] = [];
     const emptyBoardId = createBoardId();
+    const nextWorkspaceId = scope?.workspaceId || 'default';
+    const nextProjectId = scope?.projectId || 'default';
     applyBoardId(emptyBoardId);
-    setWorkspaceId(scope?.workspaceId || 'default');
-    setProjectId(scope?.projectId || 'default');
-    resetHistory(emptyShapes);
+    setWorkspaceId(nextWorkspaceId);
+    setProjectId(nextProjectId);
+    resetHistory(emptyShapes, {
+      version: 1,
+      boardId: emptyBoardId,
+      workspaceId: nextWorkspaceId,
+      projectId: nextProjectId,
+      name: t.appTitle,
+      language,
+    });
     setSelectedId(undefined);
     setActiveTool('select');
     setBoardName(t.appTitle);
@@ -1337,7 +1377,14 @@ export function App() {
 
     applyBoardId(nextBoardId);
     setBoardName(template.boardName);
-    resetHistory(allShapes);
+    resetHistory(allShapes, {
+      version: 1,
+      boardId: nextBoardId,
+      workspaceId,
+      projectId,
+      name: template.boardName,
+      language,
+    });
     setSelectedIds([]);
     setActiveTool('select');
     setScale(0.85);
@@ -1497,7 +1544,14 @@ export function App() {
           setWorkspaceId(workspaceId);
           setProjectId(projectId);
           setBoardName(generatedName);
-          resetHistory(rawShapes);
+          resetHistory(rawShapes, {
+            version: 1,
+            boardId: nextBoardId,
+            workspaceId,
+            projectId,
+            name: generatedName,
+            language,
+          });
           setSelectedId(undefined);
           setActiveTool('select');
           setScale(1);
@@ -1639,6 +1693,10 @@ export function App() {
       apiEndpoint,
       language,
       t,
+      collaborationStore,
+      collabReadOnly,
+      collabRole,
+      collabEffectiveMode,
       workspaceId,
       projectId,
       activeTool,
@@ -1756,6 +1814,7 @@ export function App() {
     }),
     [
       activeTool, apiEndpoint, authEnabled, boardName, boardSaving, canRedo, canUndo, clearBoard,
+      collabEffectiveMode, collaborationStore, collabReadOnly, collabRole,
       commentsVisible, commitShapes, createNewBoard, exportBoard, handleBoardNameChange,
       handleLanguageChange, handleRedo, handleStyleChange, handleSyncArticleMetaToBoard, handleTextChange,
       handleUndo, handleUsageLimitExceeded, insertImageFiles,
