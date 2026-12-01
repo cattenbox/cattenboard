@@ -10,16 +10,25 @@ import {
 } from '../boardAccess';
 import { parseBaseRevision, type SaveBoardInput, type SaveBoardResult } from '../boardSave';
 import { defaultBoardVersionService, type BoardVersionService } from '../boardVersions';
+import { defaultCollaborationRoomManager } from '../collaboration/roomManager';
 import { getAuthScope, resolveScopeDefaultBoardRole, type AuthScope } from '../lib/auth';
 import { saveBoardSnapshot } from '../lib/services';
 import { normalizeBoardId } from '../lib/validation';
 import { logger } from '../logger';
+
+export type BoardSnapshotRoomSyncFn = (params: {
+  boardOwnerId: string;
+  boardId: string;
+  snapshot: unknown;
+  actorUserId?: string;
+}) => Promise<void> | void;
 
 export type BoardVersionsRoutesDeps = {
   service?: BoardVersionService;
   authenticate?: typeof getAuthScope;
   saveBoard?: (input: SaveBoardInput) => Promise<SaveBoardResult>;
   resolveAccess?: (input: ResolveBoardAccessInput) => Promise<ResolveBoardAccessResult>;
+  onBoardSnapshotSynced?: BoardSnapshotRoomSyncFn;
 };
 
 function readRequestedOwnerId(context: Context, body?: Record<string, unknown>): string | undefined {
@@ -98,6 +107,19 @@ export function createBoardVersionsRoutes(deps: BoardVersionsRoutesDeps = {}) {
   const resolveAccess =
     deps.resolveAccess ??
     (deps.service ? createScopeFallbackResolver() : defaultBoardAccessService.resolveBoardAccess);
+  const syncRestoredSnapshot: BoardSnapshotRoomSyncFn =
+    deps.onBoardSnapshotSynced ??
+    (async ({ boardOwnerId, boardId, snapshot, actorUserId }) => {
+      if (deps.service && !defaultCollaborationRoomManager.hasActiveRoom(boardOwnerId, boardId)) {
+        return;
+      }
+      await defaultCollaborationRoomManager.applyServerSnapshotToRoom(
+        boardOwnerId,
+        boardId,
+        snapshot,
+        { actorUserId },
+      );
+    });
   const router = new Hono();
 
   router.get('/boards/:boardId/versions', async (context) => {
@@ -318,6 +340,17 @@ export function createBoardVersionsRoutes(deps: BoardVersionsRoutesDeps = {}) {
           },
           409,
         );
+      }
+
+      try {
+        await syncRestoredSnapshot({
+          boardOwnerId: access.boardOwnerId,
+          boardId,
+          snapshot: restored.snapshot,
+          actorUserId: auth.scope.actorUserId,
+        });
+      } catch (syncErr) {
+        logger.warn({ err: syncErr, boardId }, 'Failed to sync restored board snapshot to active collaboration room');
       }
 
       return context.json({

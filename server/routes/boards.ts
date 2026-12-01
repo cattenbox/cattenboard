@@ -19,6 +19,7 @@ import {
 } from '../boardAccess';
 import { moderatePrompt } from '../creem';
 import { logger } from '../logger';
+import { defaultCollaborationRoomManager } from '../collaboration/roomManager';
 import { parseBaseRevision, type SaveBoardInput, type SaveBoardResult } from '../boardSave';
 import { saveBoardSnapshot } from '../lib/services';
 import {
@@ -48,6 +49,15 @@ export type BoardsRoutesDeps = {
   deleteBoard?: (ownerId: string, boardId: string) => Promise<void>;
   saveShareState?: (ownerId: string, boardId: string, state: BoardShareState) => Promise<void>;
   aiDeps?: CanvasAiDeps;
+  onBoardSnapshotSynced?: (params: {
+    boardOwnerId: string;
+    boardId: string;
+    workspaceId: string;
+    projectId: string;
+    name: string;
+    snapshot: unknown;
+    actorUserId?: string;
+  }) => Promise<void> | void;
 };
 
 function readRequestedOwnerId(context: Context, body?: Record<string, unknown>): string | undefined {
@@ -93,6 +103,32 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
   const saveBoard = deps.saveBoard ?? saveBoardSnapshot;
   const deleteBoard = deps.deleteBoard ?? defaultDeleteBoard;
   const saveBoardShareState = deps.saveShareState ?? defaultSaveBoardShareState;
+  const syncSavedSnapshot =
+    deps.onBoardSnapshotSynced ??
+    (async (params: {
+      boardOwnerId: string;
+      boardId: string;
+      workspaceId: string;
+      projectId: string;
+      name: string;
+      snapshot: unknown;
+      actorUserId?: string;
+    }) => {
+      if (deps.saveBoard && !defaultCollaborationRoomManager.hasActiveRoom(params.boardOwnerId, params.boardId)) {
+        return;
+      }
+      await defaultCollaborationRoomManager.applyServerSnapshotToRoom(
+        params.boardOwnerId,
+        params.boardId,
+        params.snapshot,
+        {
+          workspaceId: params.workspaceId,
+          projectId: params.projectId,
+          name: params.name,
+          actorUserId: params.actorUserId,
+        },
+      );
+    });
   const router = new Hono();
 
   router.get('/boards', async (context) => {
@@ -275,18 +311,20 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
 
       const checkpointLabel = typeof body.checkpointLabel === 'string' ? body.checkpointLabel : undefined;
 
+      const savedSnapshot = {
+        ...snapshot,
+        boardId,
+        workspaceId: targetWorkspaceId,
+        projectId: targetProjectId,
+      };
+
       const result = await saveBoard({
         userId: targetOwnerId,
         workspaceId: targetWorkspaceId,
         projectId: targetProjectId,
         boardId,
         name: snapshot.name,
-        snapshot: {
-          ...snapshot,
-          boardId,
-          workspaceId: targetWorkspaceId,
-          projectId: targetProjectId,
-        },
+        snapshot: savedSnapshot,
         baseRevision: base.baseRevision,
         checkpointLabel,
       });
@@ -296,6 +334,20 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
           { error: 'board_conflict', revision: result.revision, updatedAt: result.updatedAt.toISOString() },
           409,
         );
+      }
+
+      try {
+        await syncSavedSnapshot({
+          boardOwnerId: targetOwnerId,
+          boardId,
+          workspaceId: targetWorkspaceId,
+          projectId: targetProjectId,
+          name: snapshot.name,
+          snapshot: savedSnapshot,
+          actorUserId: auth.scope.actorUserId,
+        });
+      } catch (syncErr) {
+        logger.warn({ err: syncErr, boardId }, 'Failed to sync REST board save to active collaboration room');
       }
 
       return context.json({ ok: true, revision: result.revision, boardOwnerId: targetOwnerId });

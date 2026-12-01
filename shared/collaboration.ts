@@ -44,6 +44,13 @@ export const WS_HEARTBEAT_TIMEOUT_MS = 50_000;
 export const WS_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
 export const WS_TICKET_TTL_SECONDS = 30;
 
+export const WS_CLOSE_CODES = {
+  HEARTBEAT_TIMEOUT: 4008,
+  INVALID_FRAME: 4400,
+  UNAUTHORIZED: 4401,
+  ACCESS_REVOKED: 4403,
+} as const;
+
 // ── Role capability matrix (pure functions) ──
 
 export function isBoardRole(value: unknown): value is BoardRole {
@@ -179,7 +186,12 @@ export type SessionReadyControlEvent = {
   effectiveMode: EffectiveMode;
   seatCount: number;
   seatLimit: number | null;
+  activeEditorCount?: number;
+  maxConcurrentEditors?: number | null;
+  canClaimSeat?: boolean;
   isPremium: boolean;
+  userId?: string;
+  color?: string;
   activeDraftCount?: number;
   activeAgents?: Array<{ actorUserId: string; actorName: string; draftId?: string }>;
 };
@@ -202,7 +214,20 @@ export type PermissionChangedControlEvent = {
   seatMode: SeatMode;
   effectiveMode: EffectiveMode;
   revoked?: boolean;
-  reason?: 'role_updated' | 'member_removed' | 'link_revoked';
+  reason?:
+    | 'role_updated'
+    | 'member_removed'
+    | 'link_revoked'
+    | 'link_disabled'
+    | 'link_reset'
+    | 'link_updated';
+};
+
+export type AccessRevokedControlEvent = {
+  type: 'access_revoked';
+  reason: 'member_removed' | 'link_disabled' | 'link_revoked' | 'link_reset' | 'link_expired';
+  boardId?: string;
+  message?: string;
 };
 
 export type SeatStatusChangedControlEvent = {
@@ -211,6 +236,9 @@ export type SeatStatusChangedControlEvent = {
   effectiveMode: EffectiveMode;
   seatCount: number;
   seatLimit: number | null;
+  activeEditorCount?: number;
+  maxConcurrentEditors?: number | null;
+  canClaimSeat?: boolean;
   reason: 'free_tier_limit' | 'seat_available' | 'seat_claimed';
 };
 
@@ -266,6 +294,7 @@ export type CollabControlEvent =
   | RoomStateControlEvent
   | CommentControlEvent
   | PermissionChangedControlEvent
+  | AccessRevokedControlEvent
   | SeatStatusChangedControlEvent
   | ClaimEditSeatControlEvent
   | DraftNotificationControlEvent

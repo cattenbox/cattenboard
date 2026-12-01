@@ -14,6 +14,7 @@ import {
   validateAndNormalizeAppendedShapes,
 } from '../lib/mermaidBoard';
 import { saveBoardSnapshot } from '../lib/services';
+import { defaultCollaborationRoomManager } from '../collaboration/roomManager';
 import {
   ensureDefaultProject,
   makeExcerpt,
@@ -405,6 +406,21 @@ export function createDrizzleMcpWorkspaceBackend(): McpWorkspaceBackend {
         baseRevision: input.baseRevision,
       });
       if (!res.ok) return { ok: false, revision: res.revision };
+      try {
+        await defaultCollaborationRoomManager.applyServerSnapshotToRoom(
+          scope.dataOwnerId,
+          input.boardId,
+          input.snapshot,
+          {
+            workspaceId: scope.workspaceId,
+            projectId: input.projectId,
+            name: input.name,
+            actorUserId: scope.actorUserId,
+          },
+        );
+      } catch (syncErr) {
+        logger.warn({ err: syncErr, boardId: input.boardId }, 'Failed to sync MCP board save to active collaboration room');
+      }
       return { ok: true, revision: res.revision };
     },
 

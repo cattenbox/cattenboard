@@ -1,6 +1,6 @@
 import * as Sentry from '@sentry/bun';
 import { Hono, type Context } from 'hono';
-import { getBoardRoleCapabilities } from '../../shared/collaboration';
+import { getBoardRoleCapabilities, type CommentControlEvent } from '../../shared/collaboration';
 import { buildCollaborationEntitlements, hasPremiumPlan } from '../billing';
 import {
   canPerformBoardAction,
@@ -13,14 +13,22 @@ import {
   type BoardCommentService,
   type CreateCommentPayload,
 } from '../boardComments';
+import { defaultCollaborationRoomManager } from '../collaboration/roomManager';
 import { getAuthScope, resolveScopeDefaultBoardRole, type AuthScope } from '../lib/auth';
 import { normalizeBoardId } from '../lib/validation';
 import { logger } from '../logger';
+
+export type BoardCommentBroadcastFn = (
+  boardOwnerId: string,
+  boardId: string,
+  payload: Omit<CommentControlEvent, 'type' | 'boardId'> & { boardId?: string },
+) => void;
 
 export type BoardCommentsRoutesDeps = {
   service?: BoardCommentService;
   authenticate?: typeof getAuthScope;
   resolveAccess?: (input: ResolveBoardAccessInput) => Promise<ResolveBoardAccessResult>;
+  onCommentEvent?: BoardCommentBroadcastFn;
 };
 
 function readRequestedOwnerId(context: Context, body?: Record<string, unknown>): string | undefined {
@@ -98,6 +106,11 @@ export function createBoardCommentsRoutes(deps: BoardCommentsRoutesDeps = {}) {
   const resolveAccess =
     deps.resolveAccess ??
     (deps.service ? createScopeFallbackResolver() : defaultBoardAccessService.resolveBoardAccess);
+  const broadcastComment: BoardCommentBroadcastFn =
+    deps.onCommentEvent ??
+    ((boardOwnerId, boardId, payload) => {
+      defaultCollaborationRoomManager.broadcastCommentEvent(boardOwnerId, boardId, payload);
+    });
   const router = new Hono();
 
   router.get('/boards/:boardId/comments', async (context) => {
@@ -174,6 +187,13 @@ export function createBoardCommentsRoutes(deps: BoardCommentsRoutesDeps = {}) {
         return context.json({ error: created.error }, 404);
       }
 
+      broadcastComment(access.boardOwnerId, boardId, {
+        action: 'created',
+        boardId,
+        commentId: created.comment.commentId,
+        comment: created.comment as unknown as Record<string, unknown>,
+      });
+
       return context.json({ comment: created.comment });
     } catch (error) {
       logger.error(error);
@@ -227,6 +247,13 @@ export function createBoardCommentsRoutes(deps: BoardCommentsRoutesDeps = {}) {
         return context.json({ error: updated.error }, 404);
       }
 
+      broadcastComment(access.boardOwnerId, boardId, {
+        action: 'updated',
+        boardId,
+        commentId: updated.comment.commentId,
+        comment: updated.comment as unknown as Record<string, unknown>,
+      });
+
       return context.json({ comment: updated.comment });
     } catch (error) {
       logger.error(error);
@@ -272,6 +299,12 @@ export function createBoardCommentsRoutes(deps: BoardCommentsRoutesDeps = {}) {
       if (!deleted) {
         return context.json({ error: 'Comment not found' }, 404);
       }
+
+      broadcastComment(access.boardOwnerId, boardId, {
+        action: 'deleted',
+        boardId,
+        commentId,
+      });
 
       return context.json({ ok: true });
     } catch (error) {

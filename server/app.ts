@@ -75,6 +75,39 @@ export function isSpaDocumentNavigation(req: {
   return accept.includes('text/html');
 }
 
+export function buildAllowedOrigins(env: Record<string, string | undefined> = process.env): Set<string> {
+  const configuredOrigins = new Set(
+    env.CORS_ORIGINS
+      ? env.CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean)
+      : ['http://localhost:5173', 'http://127.0.0.1:5173'],
+  );
+  if (env.RAILWAY_PUBLIC_DOMAIN) {
+    configuredOrigins.add(`https://${env.RAILWAY_PUBLIC_DOMAIN.trim()}`);
+  }
+  return configuredOrigins;
+}
+
+/**
+ * Validates WebSocket upgrade `Origin` header consistently with HTTP CORS policy.
+ * Non-browser clients without an `Origin` header are allowed (they still must present
+ * a valid one-time WS ticket).
+ */
+export function isAllowedWsOrigin(
+  origin: string | null,
+  reqUrl: string,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  if (!origin) return true;
+  const configuredOrigins = buildAllowedOrigins(env);
+  if (configuredOrigins.has(origin)) return true;
+  try {
+    if (origin === new URL(reqUrl).origin) return true;
+  } catch {
+    // Ignore malformed URLs
+  }
+  return false;
+}
+
 export type CreateAppOptions = {
   distDir?: string;
   findPublicArticle?: (shareId: string) => Promise<{ title: string; excerpt: string; publicShareId: string } | null>;
@@ -127,14 +160,7 @@ export function createApp(options: CreateAppOptions = {}) {
     await next();
   });
 
-  const configuredOrigins = new Set(
-    process.env.CORS_ORIGINS
-      ? process.env.CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean)
-      : ['http://localhost:5173', 'http://127.0.0.1:5173'],
-  );
-  if (process.env.RAILWAY_PUBLIC_DOMAIN) {
-    configuredOrigins.add(`https://${process.env.RAILWAY_PUBLIC_DOMAIN.trim()}`);
-  }
+  const configuredOrigins = buildAllowedOrigins();
 
   app.use(
     '*',
