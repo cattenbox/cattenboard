@@ -299,7 +299,7 @@ const boardRoute = createRoute({
         ) : null}
 
         <CanvasBoard
-          readOnly={ctx.presenting}
+          readOnly={ctx.presenting || ctx.collabReadOnly}
           activeTool={ctx.activeTool}
           shapes={ctx.shapes}
           selectedIds={ctx.selectedIds}
