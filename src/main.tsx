@@ -1,5 +1,5 @@
 import './instrument'; // Sentry must init before any other code
-import { StrictMode, useEffect, useState } from 'react';
+import { StrictMode, useEffect, useMemo, useState } from 'react';
 import { reactErrorHandler } from '@sentry/react';
 import { ClerkProvider, useAuth } from '@clerk/clerk-react';
 import { enUS, zhCN } from '@clerk/localizations';
@@ -7,7 +7,13 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider } from '@tanstack/react-router';
 import { createRoot } from 'react-dom/client';
 import { router } from './routeTree';
-import { ClerkAppAuthProvider } from './lib/appAuth';
+import {
+  ClerkAppAuthProvider,
+  readDevE2EAuthBridge,
+  StaticAppAuthProvider,
+  type AppAuth,
+  type DevE2EAuthBridge,
+} from './lib/appAuth';
 import { applyThemeColor, getInitialThemeColor } from './components/ThemeToggle';
 import { getInitialLanguage } from './i18n';
 import { messages } from './i18n';
@@ -26,7 +32,8 @@ const queryClient = new QueryClient({
   },
 });
 
-function resolveDefaultApiEndpoint() {
+function resolveDefaultApiEndpoint(override?: string) {
+  if (override?.trim()) return override.trim();
   const configuredApiEndpoint = import.meta.env.VITE_API_ENDPOINT as string | undefined;
   return configuredApiEndpoint?.trim() || `${window.location.origin}/api`;
 }
@@ -39,9 +46,12 @@ function AuthenticatedRouter({ language, onLanguageChange }: {
   const apiEndpoint = resolveDefaultApiEndpoint();
   const t = messages[language];
 
+  useEffect(() => {
+    void router.invalidate();
+  }, [language]);
+
   return (
     <RouterProvider
-      key={language}
       router={router}
       context={{
         authEnabled,
@@ -55,6 +65,52 @@ function AuthenticatedRouter({ language, onLanguageChange }: {
   );
 }
 
+function DevBridgeRouter({
+  bridge,
+  language,
+  onLanguageChange,
+}: {
+  bridge: DevE2EAuthBridge;
+  language: Language;
+  onLanguageChange: (lang: Language) => void;
+}) {
+  const apiEndpoint = resolveDefaultApiEndpoint(bridge.apiEndpoint);
+  const t = messages[language];
+  const bridgeAuthEnabled = bridge.authEnabled ?? true;
+
+  const authValue = useMemo<AppAuth>(
+    () => ({
+      getToken: async () => bridge.token ?? null,
+      isSignedIn: bridge.isSignedIn,
+      userId: bridge.userId,
+      orgId: bridge.orgId ?? null,
+      displayName: bridge.displayName ?? null,
+      avatarUrl: bridge.avatarUrl ?? null,
+    }),
+    [bridge],
+  );
+
+  useEffect(() => {
+    void router.invalidate();
+  }, [language]);
+
+  return (
+    <StaticAppAuthProvider value={authValue}>
+      <RouterProvider
+        router={router}
+        context={{
+          authEnabled: bridgeAuthEnabled,
+          apiEndpoint,
+          language,
+          t,
+          isSignedIn: bridge.isSignedIn,
+          onLanguageChange,
+        }}
+      />
+    </StaticAppAuthProvider>
+  );
+}
+
 function UnauthenticatedRouter({ language, onLanguageChange }: {
   language: Language;
   onLanguageChange: (lang: Language) => void;
@@ -62,9 +118,12 @@ function UnauthenticatedRouter({ language, onLanguageChange }: {
   const apiEndpoint = resolveDefaultApiEndpoint();
   const t = messages[language];
 
+  useEffect(() => {
+    void router.invalidate();
+  }, [language]);
+
   return (
     <RouterProvider
-      key={language}
       router={router}
       context={{
         authEnabled: false,
@@ -92,6 +151,10 @@ function Root() {
   }, [language]);
 
   if (!clerkPublishableKey) {
+    const devBridge = readDevE2EAuthBridge();
+    if (devBridge) {
+      return <DevBridgeRouter bridge={devBridge} language={language} onLanguageChange={setLanguage} />;
+    }
     return <UnauthenticatedRouter language={language} onLanguageChange={setLanguage} />;
   }
 

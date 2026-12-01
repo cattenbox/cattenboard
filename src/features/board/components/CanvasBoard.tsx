@@ -178,6 +178,7 @@ export function CanvasBoard({
   onOpenSubBoard,
   onOpenPdfPage,
   onActiveGestureChange,
+  onCursorWorldMove,
 }: CanvasBoardProps) {
   const canvasInstructionsId = useId();
   const activeTool: Tool = readOnly ? 'hand' : activeToolProp;
@@ -968,6 +969,12 @@ export function CanvasBoard({
   };
 
   const handlePointerMove = (event: Konva.KonvaEventObject<PointerEvent>) => {
+    if (onCursorWorldMove && stageRef.current) {
+      const worldPoint = getPointer(stageRef.current);
+      if (Number.isFinite(worldPoint.x) && Number.isFinite(worldPoint.y)) {
+        onCursorWorldMove(worldPoint);
+      }
+    }
     const native = event.evt as Partial<PointerEvent> | undefined;
     if (native?.pointerType === 'touch') {
       touchPointsRef.current.set(native.pointerId ?? 0, { x: native.clientX ?? 0, y: native.clientY ?? 0 });
@@ -2401,6 +2408,7 @@ export function CanvasBoard({
         }
       }}
       onDrop={handleDrop}
+      onPointerLeave={() => onCursorWorldMove?.(null)}
     >
       <Stage
         ref={stageRef}

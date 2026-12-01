@@ -6,13 +6,18 @@ import type { Messages } from '@/i18n';
 import { useAppAuth } from '@/lib/appAuth';
 import { showToast } from '@/lib/notifications';
 import type { BoardCommentItem, BoardShape, Point } from '@/types';
+import type { CommentControlEvent } from '@/types/collaboration';
 import { getShapeBounds, hasBounds } from '../canvasGeometry';
 
 export type CommentPinsLayerProps = {
   apiEndpoint?: string;
   boardId?: string;
+  boardOwnerId?: string;
   shareId?: string;
+  shareToken?: string;
   workspaceId?: string;
+  canComment?: boolean;
+  subscribeCommentEvent?: (listener: (event: CommentControlEvent) => void) => () => void;
   shapes: BoardShape[];
   scale: number;
   position: Point;
@@ -71,8 +76,12 @@ function getInitials(name: string): string {
 export function CommentPinsLayer({
   apiEndpoint,
   boardId,
+  boardOwnerId,
   shareId,
+  shareToken,
   workspaceId,
+  canComment,
+  subscribeCommentEvent,
   shapes,
   scale,
   position,
@@ -83,6 +92,7 @@ export function CommentPinsLayer({
 }: CommentPinsLayerProps) {
   const { getToken, isSignedIn, userId } = useAppAuth();
   const endpoint = apiEndpoint?.replace(/\/$/, '');
+  const effectiveCanComment = canComment ?? Boolean(isSignedIn && boardId && !shareId);
 
   const commentsBaseUrl = useMemo(() => {
     if (!endpoint) return '';
@@ -90,6 +100,16 @@ export function CommentPinsLayer({
     if (boardId) return `${endpoint}/boards/${encodeURIComponent(boardId)}/comments`;
     return '';
   }, [boardId, endpoint, shareId]);
+
+  const buildScopeQuery = useCallback(() => {
+    if (shareId) return '';
+    const params = new URLSearchParams();
+    if (workspaceId) params.set('workspaceId', workspaceId);
+    if (boardOwnerId) params.set('owner', boardOwnerId);
+    if (shareToken) params.set('share', shareToken);
+    const serialized = params.toString();
+    return serialized ? `?${serialized}` : '';
+  }, [boardOwnerId, shareId, shareToken, workspaceId]);
 
   const [comments, setComments] = useState<BoardCommentItem[]>([]);
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
@@ -101,33 +121,83 @@ export function CommentPinsLayer({
 
   // Preserve relative offset between a comment pin and its target shape so live dragging moves the pin smoothly
   const shapeAnchorOffsetsRef = useRef<Map<string, { dx: number; dy: number }>>(new Map());
+  const liveEventEpochRef = useRef(0);
   const shapeById = useMemo(() => new Map(shapes.map((s) => [s.id, s])), [shapes]);
 
   const loadComments = useCallback(async () => {
     if (!commentsBaseUrl) return;
+    const requestEpoch = liveEventEpochRef.current;
     try {
       const token = isSignedIn ? await getToken() : null;
-      const query = workspaceId && !shareId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : '';
+      const query = buildScopeQuery();
       const response = await fetch(`${commentsBaseUrl}${query}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : undefined,
       });
       if (response.status === 404) {
-        setComments([]);
+        if (liveEventEpochRef.current === requestEpoch) {
+          setComments([]);
+        }
         return;
       }
       if (!response.ok) return;
       const data = (await response.json()) as { comments?: BoardCommentItem[] } | BoardCommentItem[];
-      setComments(Array.isArray(data) ? data : (data.comments ?? []));
+      const fetched = Array.isArray(data) ? data : (data.comments ?? []);
+      if (liveEventEpochRef.current !== requestEpoch) {
+        // Live WS comment events arrived while GET was in-flight: merge instead of clobbering.
+        setComments((prev) => {
+          const byId = new Map(fetched.map((item) => [item.commentId, item]));
+          for (const item of prev) {
+            byId.set(item.commentId, item);
+          }
+          return Array.from(byId.values());
+        });
+      } else {
+        setComments(fetched);
+      }
     } catch {
       // Non-blocking overlay load
     }
-  }, [commentsBaseUrl, getToken, isSignedIn, shareId, workspaceId]);
+  }, [buildScopeQuery, commentsBaseUrl, getToken, isSignedIn]);
 
   useEffect(() => {
     if (visible || placingComment) {
       void loadComments();
     }
   }, [visible, placingComment, loadComments]);
+
+  // Real-time comment push via WebSocket control channel (AC-03)
+  useEffect(() => {
+    if (!subscribeCommentEvent) return undefined;
+    return subscribeCommentEvent((event) => {
+      if (boardId && event.boardId && event.boardId !== boardId) return;
+      liveEventEpochRef.current += 1;
+
+      if (event.action === 'deleted') {
+        setComments((prev) =>
+          prev.filter(
+            (item) =>
+              item.commentId !== event.commentId && item.parentCommentId !== event.commentId,
+          ),
+        );
+        setActiveCommentId((curr) => (curr === event.commentId ? null : curr));
+        return;
+      }
+
+      const incoming = event.comment as BoardCommentItem | undefined;
+      if (incoming && typeof incoming.commentId === 'string') {
+        setComments((prev) => {
+          const exists = prev.some((item) => item.commentId === incoming.commentId);
+          if (exists) {
+            return prev.map((item) => (item.commentId === incoming.commentId ? incoming : item));
+          }
+          return [...prev, incoming];
+        });
+        return;
+      }
+
+      void loadComments();
+    });
+  }, [boardId, loadComments, subscribeCommentEvent]);
 
   const resolveCommentWorldPosition = useCallback(
     (comment: BoardCommentItem): Point => {
@@ -210,7 +280,7 @@ export function CommentPinsLayer({
 
   const handleCreateComment = async (parentComment?: BoardCommentItem) => {
     const body = (parentComment ? replyBody : draftBody).trim();
-    if (!body || !commentsBaseUrl || !isSignedIn || submitting) return;
+    if (!body || !commentsBaseUrl || !isSignedIn || !effectiveCanComment || submitting) return;
 
     setSubmitting(true);
     try {
@@ -223,6 +293,8 @@ export function CommentPinsLayer({
             targetShapeId: parentComment.targetShapeId ?? null,
             body,
             workspaceId,
+            ...(boardOwnerId ? { boardOwnerId } : {}),
+            ...(shareToken ? { shareToken } : {}),
           }
         : {
             x: draftPin?.worldX ?? 0,
@@ -230,6 +302,8 @@ export function CommentPinsLayer({
             targetShapeId: draftPin?.targetShapeId ?? null,
             body,
             workspaceId,
+            ...(boardOwnerId ? { boardOwnerId } : {}),
+            ...(shareToken ? { shareToken } : {}),
           };
 
       const response = await fetch(commentsBaseUrl, {
@@ -255,7 +329,11 @@ export function CommentPinsLayer({
             });
           }
         }
-        setComments((prev) => [...prev, created]);
+        setComments((prev) =>
+          prev.some((item) => item.commentId === created.commentId)
+            ? prev.map((item) => (item.commentId === created.commentId ? created : item))
+            : [...prev, created],
+        );
         if (!parentComment) {
           setActiveCommentId(created.commentId);
         }
@@ -281,7 +359,7 @@ export function CommentPinsLayer({
     comment: BoardCommentItem,
     patch: { resolved?: boolean; reaction?: string | null },
   ) => {
-    if (!commentsBaseUrl || !isSignedIn) return;
+    if (!commentsBaseUrl || !isSignedIn || !effectiveCanComment) return;
     try {
       const token = await getToken();
       const response = await fetch(
@@ -292,7 +370,12 @@ export function CommentPinsLayer({
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify({ ...patch, workspaceId }),
+          body: JSON.stringify({
+            ...patch,
+            workspaceId,
+            ...(boardOwnerId ? { boardOwnerId } : {}),
+            ...(shareToken ? { shareToken } : {}),
+          }),
         },
       );
       if (!response.ok) throw new Error('Failed to update comment');
@@ -316,10 +399,10 @@ export function CommentPinsLayer({
   };
 
   const handleDeleteComment = async (commentId: string) => {
-    if (!commentsBaseUrl || !isSignedIn) return;
+    if (!commentsBaseUrl || !isSignedIn || !effectiveCanComment) return;
     try {
       const token = await getToken();
-      const query = workspaceId && !shareId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : '';
+      const query = buildScopeQuery();
       const response = await fetch(
         `${commentsBaseUrl}/${encodeURIComponent(commentId)}${query}`,
         {
@@ -398,10 +481,9 @@ export function CommentPinsLayer({
         const screenX = worldPos.x * scale + position.x;
         const screenY = worldPos.y * scale + position.y;
         const isOpen = activeCommentId === root.commentId;
-        const isOwnerMode = Boolean(boardId && !shareId);
-        const canMutatePin = Boolean(isSignedIn && isOwnerMode);
+        const canMutatePin = Boolean(isSignedIn && effectiveCanComment);
         const canDeleteRoot = Boolean(
-          isSignedIn && isOwnerMode && (boardId || (userId && root.authorUserId === userId)),
+          isSignedIn && effectiveCanComment && (!boardOwnerId || (userId && root.authorUserId === userId)),
         );
 
         return (
@@ -542,6 +624,10 @@ export function CommentPinsLayer({
                   {!isSignedIn ? (
                     <p className="m-0 text-xs font-semibold text-slate-500 dark:text-slate-400">
                       {t.signInToComment}
+                    </p>
+                  ) : !effectiveCanComment ? (
+                    <p className="m-0 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                      {t.collabRoleViewerNotice}
                     </p>
                   ) : (
                     <div className="flex items-end gap-1.5">

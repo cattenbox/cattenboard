@@ -47,3 +47,13 @@ export {
   useBoardCollaborationStore,
   type UseBoardCollaborationStoreOptions,
 } from './useBoardCollaborationStore';
+
+export {
+  BunWebSocketProvider,
+  buildCollabWebSocketUrl,
+  type AccessRevokedNotice,
+  type ArticleCollaborationHandle,
+  type BunWebSocketProviderOptions,
+  type CollabRoomRuntimeState,
+  type PermissionDowngradedNotice,
+} from './BunWebSocketProvider';

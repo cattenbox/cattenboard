@@ -54,6 +54,8 @@ export type CanvasBoardProps = {
   onOpenSubBoard?: (boardRef: Extract<BoardShape, { type: 'boardRef' }>) => void;
   onOpenPdfPage?: (pdfPage: Extract<BoardShape, { type: 'pdfPage' }>) => void;
   onActiveGestureChange?: (busy: boolean) => void;
+  /** Emits pointer world coordinates for multiplayer cursor presence (`null` on pointer leave). */
+  onCursorWorldMove?: (point: Point | null) => void;
 };
 
 

@@ -71,6 +71,8 @@ type TopbarProps = {
   onShare: () => void;
   canUndo: boolean;
   canRedo: boolean;
+  readOnly?: boolean;
+  collabControls?: ReactNode;
   authControls?: ReactNode;
   userControls?: ReactNode;
   saveStatus?: string;
@@ -113,6 +115,8 @@ export function Topbar({
   onShare,
   canUndo,
   canRedo,
+  readOnly = false,
+  collabControls,
   authControls,
   userControls,
   saveStatus,
@@ -166,12 +170,15 @@ export function Topbar({
           <div className={`${brandMarkClassName} transition-transform hover:rotate-6`} />
           <div className="flex flex-col gap-0.5">
             <Input
-              className="m-0 block h-4.5 min-w-[118px] max-w-[200px] resize-none border-0 bg-transparent p-0 text-[14px] font-black leading-none text-slate-900 dark:text-slate-100 shadow-none outline-none focus:ring-0"
+              className="m-0 block h-4.5 min-w-[118px] max-w-[200px] resize-none border-0 bg-transparent p-0 text-[14px] font-black leading-none text-slate-900 dark:text-slate-100 shadow-none outline-none focus:ring-0 disabled:opacity-80"
               aria-label={t.boardNameLabel}
               value={boardName}
-              onChange={(event) => onBoardNameChange(event.target.value)}
+              readOnly={readOnly}
+              onChange={(event) => {
+                if (!readOnly) onBoardNameChange(event.target.value);
+              }}
               onBlur={() => {
-                if (!boardName.trim()) onBoardNameChange(t.appTitle);
+                if (!readOnly && !boardName.trim()) onBoardNameChange(t.appTitle);
               }}
             />
             <span className="m-0 block text-[10px] font-semibold text-slate-400 dark:text-slate-500 leading-none">{t.savedLocally}</span>
@@ -182,10 +189,10 @@ export function Topbar({
       {/* Island 2: History (Undo/Redo) & Zoom Controls */}
       <div className="flex items-center justify-center gap-2.5 px-3 py-2 rounded-xl glass-panel pointer-events-auto shrink-0 min-h-12">
         <div className="flex items-center gap-1">
-          <Button type="button" variant="ghost" size="icon-sm" className="rounded-lg text-slate-600 dark:text-slate-400 transition-all active:scale-95 disabled:opacity-40" title={`${t.undo} (Ctrl/Cmd+Z)`} aria-label={t.undo} onClick={onUndo} disabled={!canUndo}>
+          <Button type="button" variant="ghost" size="icon-sm" className="rounded-lg text-slate-600 dark:text-slate-400 transition-all active:scale-95 disabled:opacity-40" title={`${t.undo} (Ctrl/Cmd+Z)`} aria-label={t.undo} onClick={onUndo} disabled={readOnly || !canUndo}>
             <Undo2 size={16} />
           </Button>
-          <Button type="button" variant="ghost" size="icon-sm" className="rounded-lg text-slate-600 dark:text-slate-400 transition-all active:scale-95 disabled:opacity-40" title={`${t.redo} (Ctrl/Cmd+Shift+Z)`} aria-label={t.redo} onClick={onRedo} disabled={!canRedo}>
+          <Button type="button" variant="ghost" size="icon-sm" className="rounded-lg text-slate-600 dark:text-slate-400 transition-all active:scale-95 disabled:opacity-40" title={`${t.redo} (Ctrl/Cmd+Shift+Z)`} aria-label={t.redo} onClick={onRedo} disabled={readOnly || !canRedo}>
             <Redo2 size={16} />
           </Button>
         </div>
@@ -205,12 +212,18 @@ export function Topbar({
 
       {/* Island 3: Progressive-Disclosure Primary Actions (<= 6 action buttons per DESIGN.md) */}
       <div className="flex min-w-0 items-center justify-end gap-2 px-3 py-2 rounded-xl glass-panel pointer-events-auto shrink-0 max-[1050px]:w-full max-[1050px]:overflow-x-auto min-h-12">
+        {collabControls ? (
+          <>
+            <div className="flex items-center gap-2 shrink-0">{collabControls}</div>
+            <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 shrink-0" />
+          </>
+        ) : null}
         <ThemeToggle t={t} />
         <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
         <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 shrink-0" />
 
         <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto">
-          {authControls}
+          {!readOnly ? authControls : null}
 
           {onOpenCommandPalette ? (
             <Button
@@ -226,17 +239,19 @@ export function Topbar({
             </Button>
           ) : null}
 
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            className="size-8 rounded-lg text-slate-700 dark:text-slate-300 transition-all hover:scale-102"
-            title={t.aiGenerateBoard}
-            aria-label={t.aiGenerateBoard}
-            onClick={onAIGenerateBoard}
-          >
-            <Sparkles size={15} />
-          </Button>
+          {!readOnly ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              className="size-8 rounded-lg text-slate-700 dark:text-slate-300 transition-all hover:scale-102"
+              title={t.aiGenerateBoard}
+              aria-label={t.aiGenerateBoard}
+              onClick={onAIGenerateBoard}
+            >
+              <Sparkles size={15} />
+            </Button>
+          ) : null}
 
           <Button
             type="button"
@@ -302,27 +317,31 @@ export function Topbar({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-48">
-              <DropdownMenuItem onSelect={onNewBoard}>
-                <FilePlus2 size={15} />
-                {t.newBoard}
-              </DropdownMenuItem>
-              {onOpenTemplates ? (
-                <DropdownMenuItem onSelect={onOpenTemplates}>
-                  <LayoutTemplate size={15} />
-                  {t.templates}
-                </DropdownMenuItem>
+              {!readOnly ? (
+                <>
+                  <DropdownMenuItem onSelect={onNewBoard}>
+                    <FilePlus2 size={15} />
+                    {t.newBoard}
+                  </DropdownMenuItem>
+                  {onOpenTemplates ? (
+                    <DropdownMenuItem onSelect={onOpenTemplates}>
+                      <LayoutTemplate size={15} />
+                      {t.templates}
+                    </DropdownMenuItem>
+                  ) : null}
+                  <DropdownMenuItem onSelect={onImport}>
+                    <FileUp size={15} />
+                    {t.import}
+                  </DropdownMenuItem>
+                  {onImportPdf ? (
+                    <DropdownMenuItem onSelect={onImportPdf}>
+                      <FileText size={15} />
+                      {t.importPdf}
+                    </DropdownMenuItem>
+                  ) : null}
+                  <DropdownMenuSeparator />
+                </>
               ) : null}
-              <DropdownMenuItem onSelect={onImport}>
-                <FileUp size={15} />
-                {t.import}
-              </DropdownMenuItem>
-              {onImportPdf ? (
-                <DropdownMenuItem onSelect={onImportPdf}>
-                  <FileText size={15} />
-                  {t.importPdf}
-                </DropdownMenuItem>
-              ) : null}
-              <DropdownMenuSeparator />
               {onToggleComments ? (
                 <DropdownMenuItem onSelect={onToggleComments}>
                   <MessageSquare size={15} className={commentsActive ? 'text-[color:var(--theme)]' : ''} />

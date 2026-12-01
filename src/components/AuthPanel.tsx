@@ -1,17 +1,26 @@
 import { SignIn, SignUp } from '@clerk/clerk-react';
+import { readDevE2EAuthBridge } from '@/lib/appAuth';
 import type { Messages } from '../i18n';
 
 type AuthPanelProps = {
   mode?: 'sign-in' | 'sign-up';
   routed?: boolean;
+  redirectUrl?: string;
   t: Messages;
 };
+
+function sanitizeRedirectUrl(raw?: string): string {
+  if (!raw || !raw.startsWith('/') || raw.startsWith('//')) return '/app';
+  return raw;
+}
 
 export function AuthPanel({
   mode = 'sign-in',
   routed = false,
+  redirectUrl,
   t,
 }: AuthPanelProps) {
+  const safeRedirectUrl = sanitizeRedirectUrl(redirectUrl);
   const isSignUp = mode === 'sign-up';
   const routingProps = routed
     ? { routing: 'path' as const, path: isSignUp ? '/sign-up' : '/sign-in' }
@@ -54,19 +63,30 @@ export function AuthPanel({
         </div>
       </div>
       <div className="grid min-h-[420px] place-items-center">
-        {isSignUp ? (
+        {readDevE2EAuthBridge() ? (
+          <div
+            data-slot="auth-signin-required"
+            data-redirect-url={safeRedirectUrl}
+            className="glass-strong grid w-full gap-3 rounded-xl p-6 text-center"
+          >
+            <h2 className="m-0 text-lg font-extrabold text-slate-900 dark:text-slate-100">
+              {isSignUp ? t.signUp : t.signIn}
+            </h2>
+            <p className="m-0 text-sm text-slate-600 dark:text-slate-300">{t.authSetupRequired}</p>
+          </div>
+        ) : isSignUp ? (
           <SignUp
             {...routingProps}
             appearance={appearance}
             signInUrl="/sign-in"
-            forceRedirectUrl="/app"
+            forceRedirectUrl={safeRedirectUrl}
           />
         ) : (
           <SignIn
             {...routingProps}
             appearance={appearance}
             signUpUrl="/sign-up"
-            forceRedirectUrl="/app"
+            forceRedirectUrl={safeRedirectUrl}
           />
         )}
       </div>

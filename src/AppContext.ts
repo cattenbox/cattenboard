@@ -1,8 +1,18 @@
 import type { JSONContent } from '@tiptap/core';
 import { createContext, useContext } from 'react';
 import type { BoardShape, BoardSnapshot, BoardStyle, Language, Point, Tool } from './types';
-import type { BoardRole, EffectiveMode } from './types/collaboration';
-import type { BoardCollaborationStore } from '@/features/collaboration';
+import type {
+  BoardRole,
+  CollaboratorPresence,
+  CommentControlEvent,
+  EffectiveMode,
+  SeatMode,
+} from './types/collaboration';
+import type { BoardCollaborationStore, BunWebSocketProvider } from '@/features/collaboration';
+import type {
+  CollaborationConnectionStatus,
+  FollowedCollaboratorInfo,
+} from '@/components/collaboration';
 import type { Messages } from './i18n';
 import type { ToastKind } from '@/lib/notifications';
 import type { PngExportResult } from '@/features/board/pngExport';
@@ -14,11 +24,34 @@ export type AppContextValue = {
   language: Language;
   t: Messages;
 
-  // Collaboration store
+  // Collaboration store & real-time room state
   collaborationStore: BoardCollaborationStore;
+  collabProvider: BunWebSocketProvider | null;
+  remoteSyncActive: boolean;
   collabReadOnly: boolean;
+  collabCanComment: boolean;
   collabRole: BoardRole;
+  collabSeatMode: SeatMode;
   collabEffectiveMode: EffectiveMode;
+  collabStatus: CollaborationConnectionStatus;
+  collabShowSyncedFlash: boolean;
+  collabCanClaimSeat: boolean;
+  collabClaimingSeat: boolean;
+  collabSeatLimit: number | null;
+  collabUserId: string | null;
+  collabColor: string | null;
+  collabDisplayName: string;
+  collabRemotePresences: CollaboratorPresence[];
+  collabOnlineCollaborators: CollaboratorPresence[];
+  followingUserId: string | null;
+  followedCollaborator: FollowedCollaboratorInfo | null;
+  activeBoardOwnerId?: string;
+  activeShareToken?: string;
+  onToggleFollowCollaborator: (userId: string) => void;
+  onStopFollowingCollaborator: () => void;
+  onClaimEditSeat: () => void;
+  onCursorWorldMove: (point: Point | null) => void;
+  subscribeCommentEvent: (listener: (event: CommentControlEvent) => void) => () => void;
 
   // Workspace scope
   workspaceId: string;
@@ -90,7 +123,8 @@ export type AppContextValue = {
 
   // Board actions
   /** Load the board named by the URL when it differs from the one in state. */
-  onOpenBoardById: (boardId: string) => void;
+  onOpenBoardById: (boardId: string, scope?: { boardOwnerId?: string; shareToken?: string }) => void;
+  onLeaveBoardRoute: () => void;
   onBoardNameChange: (name: string) => void;
   onBoardSave: () => void | Promise<void>;
   onOpenShare: () => void;

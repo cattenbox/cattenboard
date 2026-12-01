@@ -1,6 +1,10 @@
 import type { JSONContent } from '@tiptap/core';
 import { DEFAULT_BOARD_STYLE } from '@/features/board/defaultStyle';
-import { useBoardCollaborationStore } from '@/features/collaboration';
+import {
+  BunWebSocketProvider,
+  useBoardCollaborationStore,
+  type CollabRoomRuntimeState,
+} from '@/features/collaboration';
 import { applyStylePatch } from '@/features/board/shapeStyle';
 import { isTextBearingShape } from '@/features/board/shapeKinds';
 import { useAppAuth } from '@/lib/appAuth';
@@ -14,7 +18,13 @@ import { Dialog } from 'radix-ui';
 import { X } from 'lucide-react';
 import { AgentSelect } from '@/features/agents/components/AgentSelect';
 import { ArticleInsertModal } from './components/ArticleInsertModal';
-import { ShareBoardModal } from './components/ShareBoardModal';
+import { BoardShareModalHost } from './components/collaboration/BoardShareModalHost';
+import {
+  UnsyncedRecoveryDialog,
+  type CollaborationConnectionStatus,
+  type FollowedCollaboratorInfo,
+  type UnsyncedRecoveryReason,
+} from './components/collaboration';
 import { BillingModal } from './components/BillingModal';
 import { CommandPalette, type PaletteCommandItem } from './components/CommandPalette';
 import { ApiTokensModal } from './components/ApiTokensModal';
@@ -73,6 +83,12 @@ import type {
   Tool,
   WorkspaceSearchResult,
 } from './types';
+import {
+  canCommentBoard,
+  type CollaboratorPresence,
+  type CommentControlEvent,
+  type SeatMode,
+} from './types/collaboration';
 
 const AUTOSAVE_DELAY_MS = 1400;
 const BOARD_CONFLICT_TOAST_ID = 'board-save-conflict';
@@ -102,7 +118,7 @@ export function App() {
   };
   const { authEnabled, apiEndpoint, language, t, onLanguageChange } = ctx;
   const navigate = useNavigate();
-  const { getToken, isSignedIn, orgId, userId } = useAppAuth();
+  const { getToken, isSignedIn, orgId, userId, displayName: authDisplayName, avatarUrl: authAvatarUrl } = useAppAuth();
   const importInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const initialShapes = useMemo(() => createSeedShapes(t), []);
@@ -142,6 +158,27 @@ export function App() {
   const [activeRichMedia, setActiveRichMedia] = useState<ActiveRichMediaShape>(null);
   const [parentBoardStack, setParentBoardStack] = useState<Array<{ boardId: string; name: string }>>([]);
 
+  // Real-time collaboration room & presence state (Phase 1 Wave 4)
+  const [boardRouteActive, setBoardRouteActive] = useState(false);
+  const [activeBoardOwnerId, setActiveBoardOwnerId] = useState<string | undefined>(undefined);
+  const [activeShareToken, setActiveShareToken] = useState<string | undefined>(undefined);
+  const [collabSessionTarget, setCollabSessionTarget] = useState<{
+    boardId: string;
+    boardOwnerId?: string;
+    shareToken?: string;
+  } | null>(null);
+  const [collabProvider, setCollabProvider] = useState<BunWebSocketProvider | null>(null);
+  const [collabRuntimeState, setCollabRuntimeState] = useState<CollabRoomRuntimeState | null>(null);
+  const [followingUserId, setFollowingUserId] = useState<string | null>(null);
+  const [recoveryDialog, setRecoveryDialog] = useState<{
+    open: boolean;
+    reason: UnsyncedRecoveryReason;
+    unsyncedCount: number;
+  }>({ open: false, reason: 'revoked', unsyncedCount: 0 });
+  const commentListenersRef = useRef<Set<(event: CommentControlEvent) => void>>(new Set());
+  const collabProviderRef = useRef<BunWebSocketProvider | null>(null);
+  collabProviderRef.current = collabProvider;
+
   const [scale, setScale] = useState(1);
   const [position, setPosition] = useState<Point>({
     x: window.innerWidth / 2 - 60,
@@ -156,7 +193,7 @@ export function App() {
   }, []);
   const currentBoardIdRef = useRef(boardId);
   const routeBoardLoadRef = useRef<string | undefined>(undefined);
-  const openBoardByIdRef = useRef<(boardId: string) => void>(() => {});
+  const openBoardByIdRef = useRef<(boardId: string, scope?: { boardOwnerId?: string; shareToken?: string }) => void>(() => {});
   const resolveBoardConflictRef = useRef<{ overwrite: () => void; loadLatest: () => void }>({
     overwrite: () => {},
     loadLatest: () => {},
@@ -269,12 +306,14 @@ export function App() {
   const {
     store: collaborationStore,
     shapes,
+    meta: collabMeta,
     canUndo,
     canRedo,
     readOnly: collabReadOnly,
     role: collabRole,
     effectiveMode: collabEffectiveMode,
     remoteSyncActive,
+    remotePresences: collabRemotePresences,
     previewShapes,
     commitShapes,
     undoHistory,
@@ -295,6 +334,229 @@ export function App() {
     },
     markBoardDirty,
   });
+
+  const canUseRealtimeApi = Boolean(apiEndpoint && !apiEndpoint.includes('.invalid'));
+  const collabDisplayName = authDisplayName?.trim() || (userId ? userId : 'Guest');
+
+  // Attach BunWebSocketProvider whenever we are on a cloud-backed or share-link board route.
+  useEffect(() => {
+    if (!boardRouteActive || !collabSessionTarget || !canUseRealtimeApi || !apiEndpoint) {
+      return undefined;
+    }
+    const hasAuthAccess = Boolean(authEnabled && isSignedIn);
+    const hasShareAccess = Boolean(collabSessionTarget.shareToken);
+    if (!hasAuthAccess && !hasShareAccess) {
+      return undefined;
+    }
+
+    const provider = new BunWebSocketProvider({
+      boardId: collabSessionTarget.boardId,
+      store: collaborationStore,
+      apiEndpoint,
+      getToken: hasAuthAccess ? getActiveWorkspaceToken : undefined,
+      boardOwnerId: collabSessionTarget.boardOwnerId,
+      workspaceId: hasAuthAccess ? workspaceId : undefined,
+      shareToken: collabSessionTarget.shareToken,
+      displayName: collabDisplayName,
+      avatarUrl: authAvatarUrl ?? undefined,
+      onRoomStateChange: (nextState) => {
+        setCollabRuntimeState(nextState);
+      },
+      onCommentEvent: (event) => {
+        for (const listener of commentListenersRef.current) {
+          listener(event);
+        }
+      },
+      onAccessRevoked: (notice) => {
+        if (notice.hasUnsyncedChanges) {
+          setRecoveryDialog({
+            open: true,
+            reason: 'revoked',
+            unsyncedCount: notice.unsyncedCount,
+          });
+        } else {
+          notify(t.collabRecoveryDescriptionRevoked, 'warning');
+        }
+      },
+      onPermissionDowngraded: (notice) => {
+        if (notice.hasUnsyncedChanges) {
+          setRecoveryDialog({
+            open: true,
+            reason: 'downgraded',
+            unsyncedCount: notice.unsyncedCount,
+          });
+        } else {
+          notify(t.collabRoleUpdated, 'info');
+        }
+      },
+    });
+
+    setCollabProvider(provider);
+    setCollabRuntimeState(provider.getState());
+    const detach = collaborationStore.attachProvider(provider);
+
+    return () => {
+      detach();
+      provider.destroy();
+      setCollabProvider((curr) => (curr === provider ? null : curr));
+      setCollabRuntimeState(null);
+      setFollowingUserId(null);
+      collaborationStore.setPermissionState({
+        role: 'owner',
+        effectiveMode: 'edit',
+        readOnly: false,
+      });
+    };
+  }, [
+    apiEndpoint,
+    authAvatarUrl,
+    authEnabled,
+    boardRouteActive,
+    canUseRealtimeApi,
+    collabDisplayName,
+    collabSessionTarget,
+    collaborationStore,
+    getActiveWorkspaceToken,
+    isSignedIn,
+    notify,
+    t.collabRecoveryDescriptionRevoked,
+    t.collabRoleUpdated,
+    workspaceId,
+  ]);
+
+  // Keep boardName synced with remote Y.Doc meta updates.
+  useEffect(() => {
+    if (!remoteSyncActive) return;
+    if (collabMeta.name && collabMeta.name !== boardName) {
+      setBoardName(collabMeta.name);
+    }
+  }, [boardName, collabMeta.name, remoteSyncActive]);
+
+  // Broadcast local selection & viewport changes to Awareness when in a live room.
+  useEffect(() => {
+    collabProvider?.updateSelection(selectedIds);
+  }, [collabProvider, selectedIds]);
+
+  useEffect(() => {
+    collabProvider?.updateViewport({
+      x: position.x,
+      y: position.y,
+      scale,
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
+  }, [collabProvider, position.x, position.y, scale]);
+
+  const collabUserId = collabRuntimeState?.userId ?? userId ?? null;
+  const collabColor = collabRuntimeState?.color ?? null;
+  const collabStatus: CollaborationConnectionStatus = collabRuntimeState?.status ?? 'connected';
+  const collabShowSyncedFlash = collabRuntimeState?.showSyncedFlash ?? false;
+  const collabSeatMode: SeatMode = collabRuntimeState?.seatMode ?? (collabReadOnly ? 'readonly_role' : 'editing');
+  const collabCanClaimSeat = collabRuntimeState?.canClaimSeat ?? false;
+  const collabClaimingSeat = collabRuntimeState?.claimingSeat ?? false;
+  const collabSeatLimit = collabRuntimeState?.maxConcurrentEditors ?? null;
+  const collabCanComment = remoteSyncActive ? canCommentBoard(collabRole) : Boolean(isSignedIn);
+
+  const collabOnlineCollaborators = useMemo<CollaboratorPresence[]>(() => {
+    if (!remoteSyncActive) return [];
+    const list: CollaboratorPresence[] = [];
+    if (collabUserId) {
+      list.push({
+        userId: collabUserId,
+        clientId: collaborationStore.doc.clientID,
+        displayName: collabDisplayName,
+        avatarUrl: authAvatarUrl ?? null,
+        color: collabColor ?? '#2563EB',
+        role: collabRole,
+        seatMode: collabSeatMode,
+        actorType: 'human',
+        cursor: null,
+        selectedShapeIds: selectedIds,
+        viewport: { x: position.x, y: position.y, scale },
+        lastActiveAt: Date.now(),
+      });
+    }
+    for (const remote of collabRemotePresences) {
+      list.push(remote);
+    }
+    return list;
+  }, [
+    authAvatarUrl,
+    collabColor,
+    collabDisplayName,
+    collabRemotePresences,
+    collabRole,
+    collabSeatMode,
+    collabUserId,
+    collaborationStore.doc.clientID,
+    position.x,
+    position.y,
+    remoteSyncActive,
+    scale,
+    selectedIds,
+  ]);
+
+  const followedCollaborator = useMemo<FollowedCollaboratorInfo | null>(() => {
+    if (!followingUserId) return null;
+    const match = collabRemotePresences.find((item) => item.userId === followingUserId);
+    if (!match) return null;
+    return {
+      userId: match.userId,
+      displayName: match.displayName,
+      color: match.color,
+      avatarUrl: match.avatarUrl,
+      actorType: match.actorType,
+    };
+  }, [collabRemotePresences, followingUserId]);
+
+  // Clear follow target if followed collaborator leaves the room.
+  useEffect(() => {
+    if (followingUserId && !followedCollaborator) {
+      setFollowingUserId(null);
+    }
+  }, [followedCollaborator, followingUserId]);
+
+  // Follow collaborator viewport smoothly when followingUserId is active (AC-05).
+  useEffect(() => {
+    if (!followingUserId) return;
+    const match = collabRemotePresences.find((item) => item.userId === followingUserId);
+    const targetViewport = match?.viewport;
+    if (!targetViewport) return;
+    if (
+      typeof targetViewport.scale === 'number' &&
+      Number.isFinite(targetViewport.scale) &&
+      typeof targetViewport.x === 'number' &&
+      Number.isFinite(targetViewport.x) &&
+      typeof targetViewport.y === 'number' &&
+      Number.isFinite(targetViewport.y)
+    ) {
+      setScale(targetViewport.scale);
+      setPosition({ x: targetViewport.x, y: targetViewport.y });
+    }
+  }, [collabRemotePresences, followingUserId]);
+
+  const handleToggleFollowCollaborator = useCallback((targetUserId: string) => {
+    setFollowingUserId((prev) => (prev === targetUserId ? null : targetUserId));
+  }, []);
+
+  const handleStopFollowingCollaborator = useCallback(() => {
+    setFollowingUserId(null);
+  }, []);
+
+  const handleClaimEditSeat = useCallback(() => {
+    collabProviderRef.current?.claimEditSeat();
+  }, []);
+
+  const handleCursorWorldMove = useCallback((point: Point | null) => {
+    collabProviderRef.current?.updateCursor(point ? { x: point.x, y: point.y } : null);
+  }, []);
+
+  const subscribeCommentEvent = useCallback((listener: (event: CommentControlEvent) => void) => {
+    commentListenersRef.current.add(listener);
+    return () => {
+      commentListenersRef.current.delete(listener);
+    };
+  }, []);
 
   const getVisibleBoardCenter = useCallback((): Point => {
     const rightInset = splitArticleId ? splitPaneWidth + 24 : 0;
@@ -337,9 +599,18 @@ export function App() {
   }, []);
 
   const openBoardByIdStable = useCallback(
-    (targetBoardId: string) => openBoardByIdRef.current(targetBoardId),
+    (targetBoardId: string, scope?: { boardOwnerId?: string; shareToken?: string }) =>
+      openBoardByIdRef.current(targetBoardId, scope),
     [isSignedIn],
   );
+
+  const handleLeaveBoardRoute = useCallback(() => {
+    setBoardRouteActive(false);
+    setCollabSessionTarget(null);
+    setActiveBoardOwnerId(undefined);
+    setActiveShareToken(undefined);
+    setFollowingUserId(null);
+  }, []);
 
   const clearBoardConflict = useCallback(() => {
     boardConflictRef.current = false;
@@ -438,6 +709,13 @@ export function App() {
               setSaveStatus(mode === 'auto' ? t.autosaved : t.saved);
             }
             if (mode === 'manual') notify(t.saved, 'success');
+            if (boardRouteActive && canUseRealtimeApi && !collabSessionTarget) {
+              setCollabSessionTarget({
+                boardId: snapshot.boardId,
+                boardOwnerId: activeBoardOwnerId,
+                shareToken: activeShareToken,
+              });
+            }
           },
           onError: (error) => {
             if (error instanceof BoardConflictError) {
@@ -533,28 +811,48 @@ export function App() {
     markBoardSaved();
   };
 
-  const fetchSavedBoard = async (targetBoardId: string) => {
+  const fetchSavedBoard = async (
+    targetBoardId: string,
+    scope?: { boardOwnerId?: string; shareToken?: string },
+  ) => {
     if (!apiEndpoint) throw new Error('No API endpoint');
-    const token = await getActiveWorkspaceToken();
+    const token = isSignedIn ? await getActiveWorkspaceToken() : null;
+    const params = new URLSearchParams();
+    if (scope?.boardOwnerId) params.set('owner', scope.boardOwnerId);
+    if (scope?.shareToken) params.set('share', scope.shareToken);
+    const query = params.toString() ? `?${params.toString()}` : '';
     const response = await fetch(
-      `${apiEndpoint.replace(/\/$/, '')}/boards/${encodeURIComponent(targetBoardId)}`,
-      { headers: { Authorization: `Bearer ${token}` } },
+      `${apiEndpoint.replace(/\/$/, '')}/boards/${encodeURIComponent(targetBoardId)}${query}`,
+      { headers: token ? { Authorization: `Bearer ${token}` } : undefined },
     );
     if (response.status === 404) return undefined;
+    if (response.status === 401 || response.status === 403) {
+      const err = new Error('Unauthorized') as Error & { status?: number };
+      err.status = response.status;
+      throw err;
+    }
     if (!response.ok) throw new Error('Failed to load board');
 
-    const data = (await response.json()) as { snapshot?: unknown; revision?: unknown };
+    const data = (await response.json()) as {
+      snapshot?: unknown;
+      revision?: unknown;
+      boardOwnerId?: unknown;
+    };
     if (!isBoardSnapshot(data.snapshot)) throw new Error('Invalid board snapshot');
     return {
       snapshot: data.snapshot,
       revision: typeof data.revision === 'number' ? data.revision : undefined,
+      boardOwnerId: typeof data.boardOwnerId === 'string' ? data.boardOwnerId : scope?.boardOwnerId,
     };
   };
 
   const loadLatestBoard = async () => {
     const targetBoardId = boardId;
     try {
-      const saved = await fetchSavedBoard(targetBoardId);
+      const saved = await fetchSavedBoard(targetBoardId, {
+        boardOwnerId: activeBoardOwnerId,
+        shareToken: activeShareToken,
+      });
       if (!saved) throw new Error('No saved board');
 
       boardSaveClient.setRevision(targetBoardId, saved.revision);
@@ -566,28 +864,78 @@ export function App() {
     }
   };
 
-  const openBoardById = async (targetBoardId: string) => {
-    if (targetBoardId === currentBoardIdRef.current) return;
-    if (routeBoardLoadRef.current === targetBoardId) return;
+  const openBoardById = async (
+    targetBoardId: string,
+    scope?: { boardOwnerId?: string; shareToken?: string },
+  ) => {
+    setBoardRouteActive(true);
+    const nextOwnerId = scope?.boardOwnerId;
+    const nextShareToken = scope?.shareToken;
+    const loadKey = `${targetBoardId}|${nextOwnerId ?? ''}|${nextShareToken ?? ''}`;
 
-    if (authEnabled && apiEndpoint && isSignedIn === undefined) return;
+    setActiveBoardOwnerId(nextOwnerId);
+    setActiveShareToken(nextShareToken);
 
-    if (!authEnabled || !apiEndpoint || !isSignedIn) {
-      applyBoardId(targetBoardId);
+    if (authEnabled && apiEndpoint && isSignedIn === undefined && !nextShareToken) return;
+
+    const canAccessCloud =
+      canUseRealtimeApi &&
+      Boolean(apiEndpoint) &&
+      (Boolean(authEnabled && isSignedIn) || Boolean(nextShareToken));
+
+    if (!canAccessCloud) {
+      setCollabSessionTarget(null);
+      if (targetBoardId !== currentBoardIdRef.current) {
+        applyBoardId(targetBoardId);
+      }
       return;
     }
 
-    routeBoardLoadRef.current = targetBoardId;
+    if (routeBoardLoadRef.current === loadKey) return;
+    if (
+      targetBoardId === currentBoardIdRef.current &&
+      collabSessionTarget?.boardId === targetBoardId &&
+      collabSessionTarget?.boardOwnerId === nextOwnerId &&
+      collabSessionTarget?.shareToken === nextShareToken
+    ) {
+      return;
+    }
+
+    routeBoardLoadRef.current = loadKey;
     setSaveStatus(t.loading);
     try {
-      const saved = await fetchSavedBoard(targetBoardId);
-      if (routeBoardLoadRef.current !== targetBoardId) return;
+      const saved = await fetchSavedBoard(targetBoardId, scope);
+      if (routeBoardLoadRef.current !== loadKey) return;
 
       if (saved) {
         boardSaveClient.setRevision(targetBoardId, saved.revision);
-        restoreSnapshot(saved.snapshot, targetBoardId);
+        // Hydrate board metadata & viewport locally, but leave Y.Doc shapes empty so
+        // BunWebSocketProvider's SyncStep2 from the authoritative RoomManager populates
+        // the CRDT without creating duplicate client-side Y.Map items (AC-01 / AC-07).
+        const nextWorkspaceId = saved.snapshot.workspaceId || 'default';
+        const nextProjectId = saved.snapshot.projectId || 'default';
+        const nextBoardName = saved.snapshot.name || t.appTitle;
+        applyBoardId(targetBoardId);
+        setWorkspaceId(nextWorkspaceId);
+        setProjectId(nextProjectId);
+        setBoardName(nextBoardName);
+        collaborationStore.reinitializeForRemoteSync();
+        setScale(saved.snapshot.viewport.scale);
+        setPosition(saved.snapshot.viewport.position);
+        setSelectedId(undefined);
+        setPresenting(false);
+        setSaveStatus('');
+        clearBoardConflict();
+        markBoardSaved();
+        setActiveBoardOwnerId(saved.boardOwnerId ?? nextOwnerId);
+        setCollabSessionTarget({
+          boardId: targetBoardId,
+          boardOwnerId: saved.boardOwnerId ?? nextOwnerId,
+          shareToken: nextShareToken,
+        });
       } else {
         boardSaveClient.setRevision(targetBoardId, undefined);
+        setCollabSessionTarget(null);
         restoreSnapshot(
           {
             version: 1,
@@ -607,15 +955,24 @@ export function App() {
         );
       }
       routeBoardLoadRef.current = undefined;
-    } catch {
-      if (routeBoardLoadRef.current !== targetBoardId) return;
+    } catch (error) {
+      if (routeBoardLoadRef.current !== loadKey) return;
       routeBoardLoadRef.current = undefined;
+      const status = (error as { status?: number })?.status;
+      if (status === 401 && nextShareToken) {
+        void navigate({
+          to: '/share/$token',
+          params: { token: nextShareToken },
+          replace: true,
+        });
+        return;
+      }
       setSaveStatus(t.loadFailed);
       notify(t.loadFailed, 'error');
       void navigate({ to: '/app', search: { section: 'boards' } });
     }
   };
-  openBoardByIdRef.current = (targetBoardId) => void openBoardById(targetBoardId);
+  openBoardByIdRef.current = (targetBoardId, scope) => void openBoardById(targetBoardId, scope);
 
   resolveBoardConflictRef.current = {
     overwrite: () => saveBoard('manual', true),
@@ -673,12 +1030,14 @@ export function App() {
     scale?: number;
     position?: Point;
   }) => {
+    setFollowingUserId((prev) => (prev !== null ? null : prev));
     if (nextScale !== undefined) setScale(nextScale);
     if (nextPosition) setPosition(nextPosition);
     markBoardDirty();
   };
 
   const resetView = () => {
+    setFollowingUserId((prev) => (prev !== null ? null : prev));
     setScale(1);
     setPosition({
       x: window.innerWidth / 2 - 60,
@@ -776,6 +1135,56 @@ export function App() {
     setSaveStatus(t.exported);
     notify(t.exported, 'success');
   };
+
+  const handleRecoveryExportJson = useCallback(() => {
+    const json = collaborationStore.exportSnapshotJson({
+      boardId,
+      workspaceId,
+      projectId,
+      name: boardName.trim() || t.appTitle,
+      language,
+      viewport: { scale, position },
+    });
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${sanitizeFileName(boardName)}-recovery.whiteboard.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }, [boardId, boardName, collaborationStore, language, position, projectId, scale, t.appTitle, workspaceId]);
+
+  const handleRecoverySavePersonalCopy = useCallback(async () => {
+    if (!authEnabled || !apiEndpoint || !isSignedIn) {
+      throw new Error('Authentication required');
+    }
+    const copyId = createBoardId();
+    const copyName = `${boardName.trim() || t.appTitle} (Copy)`;
+    const copySnapshot = collaborationStore.exportSnapshot({
+      boardId: copyId,
+      workspaceId: 'default',
+      projectId: 'default',
+      name: copyName,
+      language,
+      viewport: { scale, position },
+    });
+    await saveBoardMutation.mutateAsync({ snapshot: copySnapshot, mode: 'manual', force: true });
+    collaborationStore.markSynced();
+    setRecoveryDialog((prev) => ({ ...prev, open: false }));
+    void navigate({ to: '/boards/$boardId', params: { boardId: copyId } });
+  }, [
+    apiEndpoint,
+    authEnabled,
+    boardName,
+    collaborationStore,
+    isSignedIn,
+    language,
+    navigate,
+    position,
+    saveBoardMutation,
+    scale,
+    t.appTitle,
+  ]);
 
   const exportBoardMermaid = () => {
     const sourceShapes = selectedShapes.length > 0 ? selectedShapes : shapes;
@@ -1694,9 +2103,32 @@ export function App() {
       language,
       t,
       collaborationStore,
+      collabProvider,
+      remoteSyncActive,
       collabReadOnly,
+      collabCanComment,
       collabRole,
+      collabSeatMode,
       collabEffectiveMode,
+      collabStatus,
+      collabShowSyncedFlash,
+      collabCanClaimSeat,
+      collabClaimingSeat,
+      collabSeatLimit,
+      collabUserId,
+      collabColor,
+      collabDisplayName,
+      collabRemotePresences,
+      collabOnlineCollaborators,
+      followingUserId,
+      followedCollaborator,
+      activeBoardOwnerId,
+      activeShareToken,
+      onToggleFollowCollaborator: handleToggleFollowCollaborator,
+      onStopFollowingCollaborator: handleStopFollowingCollaborator,
+      onClaimEditSeat: handleClaimEditSeat,
+      onCursorWorldMove: handleCursorWorldMove,
+      subscribeCommentEvent,
       workspaceId,
       projectId,
       activeTool,
@@ -1769,6 +2201,7 @@ export function App() {
       onConvertBookmarkToArticle: (bookmark: Extract<BoardShape, { type: 'bookmark' }>) =>
         void handleConvertBookmarkToArticle(bookmark),
       onOpenBoardById: openBoardByIdStable,
+      onLeaveBoardRoute: handleLeaveBoardRoute,
       onBoardNameChange: handleBoardNameChange,
       onBoardSave: () => saveBoard('manual'),
       onExport: exportBoard,
@@ -1807,22 +2240,47 @@ export function App() {
       clearBoard,
       onOpenBoard: (nextBoardId: string, nextSnapshot: BoardSnapshot, revision?: number) => {
         boardSaveClient.setRevision(nextBoardId, revision);
-        restoreSnapshot(nextSnapshot, nextBoardId);
+        if (canUseRealtimeApi && authEnabled && isSignedIn) {
+          const nextWorkspaceId = nextSnapshot.workspaceId || 'default';
+          const nextProjectId = nextSnapshot.projectId || 'default';
+          const nextBoardName = nextSnapshot.name || t.appTitle;
+          applyBoardId(nextBoardId);
+          setWorkspaceId(nextWorkspaceId);
+          setProjectId(nextProjectId);
+          setBoardName(nextBoardName);
+          collaborationStore.reinitializeForRemoteSync();
+          setScale(nextSnapshot.viewport.scale);
+          setPosition(nextSnapshot.viewport.position);
+          setSelectedId(undefined);
+          setPresenting(false);
+          setSaveStatus('');
+          clearBoardConflict();
+          markBoardSaved();
+          setCollabSessionTarget({ boardId: nextBoardId });
+        } else {
+          restoreSnapshot(nextSnapshot, nextBoardId);
+        }
       },
       onUsageLimitExceeded: handleUsageLimitExceeded,
       notify,
     }),
     [
-      activeTool, apiEndpoint, authEnabled, boardName, boardSaving, canRedo, canUndo, clearBoard,
-      collabEffectiveMode, collaborationStore, collabReadOnly, collabRole,
-      commentsVisible, commitShapes, createNewBoard, exportBoard, handleBoardNameChange,
-      handleLanguageChange, handleRedo, handleStyleChange, handleSyncArticleMetaToBoard, handleTextChange,
-      handleUndo, handleUsageLimitExceeded, insertImageFiles,
+      activeBoardOwnerId, activeShareToken, activeTool, apiEndpoint, authEnabled, boardName, boardSaving,
+      canRedo, canUndo, canUseRealtimeApi, clearBoard,
+      collabCanClaimSeat, collabCanComment, collabClaimingSeat, collabColor, collabDisplayName,
+      collabEffectiveMode, collabOnlineCollaborators, collabProvider, collaborationStore,
+      collabReadOnly, collabRemotePresences, collabRole, collabSeatLimit, collabSeatMode,
+      collabShowSyncedFlash, collabStatus, collabUserId,
+      commentsVisible, commitShapes, createNewBoard, exportBoard, followedCollaborator, followingUserId,
+      handleBoardNameChange, handleClaimEditSeat, handleCursorWorldMove,
+      handleLanguageChange, handleLeaveBoardRoute, handleRedo, handleStopFollowingCollaborator,
+      handleStyleChange, handleSyncArticleMetaToBoard, handleTextChange, handleToggleFollowCollaborator,
+      handleUndo, handleUsageLimitExceeded, insertImageFiles, isSignedIn,
       language, navigate, notify, openBoardByIdStable, parentBoardCrumb, placingComment, position,
-      presentationIndex, presenting, previewShapes, projectId, registerPngExporter, resetView,
+      presentationIndex, presenting, previewShapes, projectId, registerPngExporter, remoteSyncActive, resetView,
       saveBoard, saveStatus, scale, selectedIds, selectedShape, selectedShapes, setSelectedId,
-      shapes, snapshot, splitArticleId, splitInitialDraft, splitPaneWidth, splitPendingAppend, style, t,
-      updateViewport, workspaceId,
+      shapes, snapshot, splitArticleId, splitInitialDraft, splitPaneWidth, splitPendingAppend, style,
+      subscribeCommentEvent, t, updateViewport, workspaceId,
     ],
   );
 
@@ -1916,17 +2374,34 @@ export function App() {
           />
         ) : null}
         {shareOpen ? (
-          <ShareBoardModal
+          <BoardShareModalHost
+            open={shareOpen}
             apiEndpoint={apiEndpoint}
             boardId={boardId}
+            boardOwnerId={activeBoardOwnerId}
             workspaceId={workspaceId}
             articleCount={new Set(shapes.filter((shape) => shape.type === 'article').map((shape) => shape.articleId)).size}
+            currentRole={collabRole}
             t={t}
             getToken={getActiveWorkspaceToken}
             ensureSaved={ensureBoardSaved}
+            onUpgradePremium={() => {
+              setShareOpen(false);
+              setBillingModalOpen(true);
+            }}
             onClose={() => setShareOpen(false)}
           />
         ) : null}
+        <UnsyncedRecoveryDialog
+          open={recoveryDialog.open}
+          reason={recoveryDialog.reason}
+          boardName={boardName}
+          unsyncedChangeCount={recoveryDialog.unsyncedCount}
+          onExportJson={handleRecoveryExportJson}
+          onSavePersonalCopy={handleRecoverySavePersonalCopy}
+          onClose={() => setRecoveryDialog((prev) => ({ ...prev, open: false }))}
+          t={t}
+        />
         <BillingModal
           open={billingModalOpen}
           urgentMode={billingUrgentMode}

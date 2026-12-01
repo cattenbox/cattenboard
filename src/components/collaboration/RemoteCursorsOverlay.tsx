@@ -131,7 +131,15 @@ export function RemoteCursorsOverlay({
   const cursors = useMemo<ProjectedRemoteCursor[]>(() => {
     const items: ProjectedRemoteCursor[] = [];
     for (const presence of remotePresences) {
-      if (!presence.cursor) continue;
+      if (
+        !presence.cursor ||
+        typeof presence.cursor.x !== 'number' ||
+        typeof presence.cursor.y !== 'number' ||
+        !Number.isFinite(presence.cursor.x) ||
+        !Number.isFinite(presence.cursor.y)
+      ) {
+        continue;
+      }
       const color = resolveCollaboratorColor(presence.color, presence.userId);
       const screen = worldToScreen(presence.cursor, viewport);
       const idle = isCursorIdle(presence, effectiveNow, idleFadeMs);

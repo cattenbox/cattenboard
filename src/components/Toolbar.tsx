@@ -31,6 +31,7 @@ type ToolbarProps = {
   onToolLockChange: (locked: boolean) => void;
   onImageInsert: () => void;
   onArticleInsert: () => void;
+  readOnly?: boolean;
 };
 
 const tools: Array<{ id: Tool; icon: ComponentType<{ size?: number }> }> = [
@@ -48,13 +49,15 @@ const tools: Array<{ id: Tool; icon: ComponentType<{ size?: number }> }> = [
   { id: 'eraser', icon: Eraser },
 ];
 
-export function Toolbar({ activeTool, t, onToolChange, toolLocked, onToolLockChange, onImageInsert, onArticleInsert }: ToolbarProps) {
+export function Toolbar({ activeTool, t, onToolChange, toolLocked, onToolLockChange, onImageInsert, onArticleInsert, readOnly = false }: ToolbarProps) {
+  const visibleTools = readOnly ? tools.filter((tool) => tool.id === 'hand') : tools;
+
   return (
-    <aside className="fixed left-4 top-[104px] z-50 flex max-h-[calc(100vh-170px)] w-[52px] flex-col gap-1.5 overflow-y-auto overflow-x-hidden rounded-xl p-1.5 [scrollbar-width:none] max-[1050px]:top-[88px] glass-panel" aria-label={t.drawingTools}>
-      {tools.map((tool) => {
+    <aside className="fixed left-4 top-[104px] z-50 flex max-h-[calc(100vh-170px)] w-[52px] flex-col gap-1.5 overflow-y-auto overflow-x-hidden rounded-xl p-1.5 [scrollbar-width:none] max-[1050px]:top-[88px] glass-panel" aria-label={t.drawingTools} data-readonly={readOnly ? 'true' : 'false'}>
+      {visibleTools.map((tool) => {
         const Icon = tool.icon;
         const label = t.tools[tool.id];
-        const isActive = activeTool === tool.id;
+        const isActive = readOnly ? tool.id === 'hand' : activeTool === tool.id;
 
         return (
           <div key={tool.id} className="relative size-9">
@@ -92,34 +95,38 @@ export function Toolbar({ activeTool, t, onToolChange, toolLocked, onToolLockCha
         );
       })}
 
-      <motion.div whileHover={{ scale: 1.08 }} whileTap={{ scale: 0.94 }} className="size-9">
-        <Button
-          className={`size-full rounded-lg hover:bg-transparent hover:text-[color:var(--theme)] ${toolLocked ? 'text-[color:var(--theme)]' : 'text-slate-400 dark:text-slate-500'}`}
-          variant="ghost"
-          size="icon"
-          type="button"
-          title={`${t.toolLock} (${TOOL_LOCK_SHORTCUT})`}
-          aria-label={t.toolLock}
-          aria-pressed={toolLocked}
-          aria-keyshortcuts={TOOL_LOCK_SHORTCUT}
-          onClick={() => onToolLockChange(!toolLocked)}
-        >
-          {toolLocked ? <Lock size={16} /> : <LockOpen size={16} />}
-        </Button>
-      </motion.div>
+      {!readOnly ? (
+        <>
+          <motion.div whileHover={{ scale: 1.08 }} whileTap={{ scale: 0.94 }} className="size-9">
+            <Button
+              className={`size-full rounded-lg hover:bg-transparent hover:text-[color:var(--theme)] ${toolLocked ? 'text-[color:var(--theme)]' : 'text-slate-400 dark:text-slate-500'}`}
+              variant="ghost"
+              size="icon"
+              type="button"
+              title={`${t.toolLock} (${TOOL_LOCK_SHORTCUT})`}
+              aria-label={t.toolLock}
+              aria-pressed={toolLocked}
+              aria-keyshortcuts={TOOL_LOCK_SHORTCUT}
+              onClick={() => onToolLockChange(!toolLocked)}
+            >
+              {toolLocked ? <Lock size={16} /> : <LockOpen size={16} />}
+            </Button>
+          </motion.div>
 
-      <div className="my-1 h-px bg-slate-200 dark:bg-slate-800" />
+          <div className="my-1 h-px bg-slate-200 dark:bg-slate-800" />
 
-      <motion.div whileHover={{ scale: 1.08 }} whileTap={{ scale: 0.94 }} className="size-9">
-        <Button className="size-full rounded-lg text-slate-700 dark:text-slate-350 hover:bg-transparent hover:text-[color:var(--theme)]" variant="ghost" size="icon" type="button" title={t.insertImage} aria-label={t.insertImage} onClick={onImageInsert}>
-          <ImagePlus size={18} />
-        </Button>
-      </motion.div>
-      <motion.div whileHover={{ scale: 1.08 }} whileTap={{ scale: 0.94 }} className="size-9">
-        <Button className="size-full rounded-lg text-slate-700 dark:text-slate-355 hover:bg-transparent hover:text-[color:var(--theme)]" variant="ghost" size="icon" type="button" title={t.insertArticle} aria-label={t.insertArticle} onClick={onArticleInsert}>
-          <FileText size={18} />
-        </Button>
-      </motion.div>
+          <motion.div whileHover={{ scale: 1.08 }} whileTap={{ scale: 0.94 }} className="size-9">
+            <Button className="size-full rounded-lg text-slate-700 dark:text-slate-350 hover:bg-transparent hover:text-[color:var(--theme)]" variant="ghost" size="icon" type="button" title={t.insertImage} aria-label={t.insertImage} onClick={onImageInsert}>
+              <ImagePlus size={18} />
+            </Button>
+          </motion.div>
+          <motion.div whileHover={{ scale: 1.08 }} whileTap={{ scale: 0.94 }} className="size-9">
+            <Button className="size-full rounded-lg text-slate-700 dark:text-slate-355 hover:bg-transparent hover:text-[color:var(--theme)]" variant="ghost" size="icon" type="button" title={t.insertArticle} aria-label={t.insertArticle} onClick={onArticleInsert}>
+              <FileText size={18} />
+            </Button>
+          </motion.div>
+        </>
+      ) : null}
     </aside>
   );
 }

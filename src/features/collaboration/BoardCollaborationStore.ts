@@ -193,16 +193,37 @@ function isCollaboratorPresence(value: unknown): value is CollaboratorPresence {
 }
 
 export class BoardCollaborationStore {
-  readonly doc: Y.Doc;
-  readonly yShapes: Y.Map<Y.Map<unknown>>;
-  readonly yMeta: Y.Map<unknown>;
-  readonly awareness: awarenessProtocol.Awareness;
-  readonly undoManager: Y.UndoManager;
+  private _doc: Y.Doc;
+  private _yShapes: Y.Map<Y.Map<unknown>>;
+  private _yMeta: Y.Map<unknown>;
+  private _awareness: awarenessProtocol.Awareness;
+  private _undoManager: Y.UndoManager;
+
+  get doc(): Y.Doc {
+    return this._doc;
+  }
+
+  get yShapes(): Y.Map<Y.Map<unknown>> {
+    return this._yShapes;
+  }
+
+  get yMeta(): Y.Map<unknown> {
+    return this._yMeta;
+  }
+
+  get awareness(): awarenessProtocol.Awareness {
+    return this._awareness;
+  }
+
+  get undoManager(): Y.UndoManager {
+    return this._undoManager;
+  }
 
   private readonly codecOptions: ShapeCodecOptions;
+  private readonly captureTimeout: number;
   private readonly awarenessThrottleMs: number;
-  private readonly ownsDoc: boolean;
-  private readonly ownsAwareness: boolean;
+  private ownsDoc: boolean;
+  private ownsAwareness: boolean;
 
   private readonly stateListeners = new Set<() => void>();
   private readonly localUpdateListeners = new Set<(update: Uint8Array, origin: unknown) => void>();
@@ -234,23 +255,24 @@ export class BoardCollaborationStore {
 
   constructor(options: BoardCollaborationStoreOptions = {}) {
     this.ownsDoc = !options.doc;
-    this.doc = options.doc ?? new Y.Doc();
-    this.yShapes = getShapesYMap(this.doc);
-    this.yMeta = getMetaYMap(this.doc);
+    this._doc = options.doc ?? new Y.Doc();
+    this._yShapes = getShapesYMap(this._doc);
+    this._yMeta = getMetaYMap(this._doc);
 
     this.ownsAwareness = !options.awareness;
-    this.awareness = options.awareness ?? new awarenessProtocol.Awareness(this.doc);
+    this._awareness = options.awareness ?? new awarenessProtocol.Awareness(this._doc);
 
     this.codecOptions = options.codecOptions ?? {};
+    this.captureTimeout = options.captureTimeout ?? DEFAULT_CAPTURE_TIMEOUT_MS;
     this.awarenessThrottleMs = Math.max(0, options.awarenessThrottleMs ?? DEFAULT_AWARENESS_THROTTLE_MS);
 
     this.role = options.role ?? 'owner';
     this.effectiveMode = options.effectiveMode ?? (options.readOnly ? 'view' : 'edit');
     this.readOnly = options.readOnly ?? this.effectiveMode !== 'edit';
 
-    this.undoManager = new Y.UndoManager([this.yShapes, this.yMeta], {
+    this._undoManager = new Y.UndoManager([this._yShapes, this._yMeta], {
       trackedOrigins: new Set<unknown>([LOCAL_ORIGIN]),
-      captureTimeout: options.captureTimeout ?? DEFAULT_CAPTURE_TIMEOUT_MS,
+      captureTimeout: this.captureTimeout,
     });
 
     // Hydrate initial state before attaching listeners so initial setup is never treated as a local edit.
@@ -919,6 +941,62 @@ export class BoardCollaborationStore {
 
     this.undoManager.clear();
     this.markSynced();
+    this.refreshStateAndNotify();
+  }
+
+  /**
+   * Replaces the underlying `Y.Doc`, `UndoManager`, and `Awareness` with brand-new
+   * empty clock-0 instances before attaching a remote `BunWebSocketProvider`.
+   * Prevents pre-connect local seed/hydration clocks from creating causal gaps
+   * when incremental updates are later sent to the server room.
+   */
+  reinitializeForRemoteSync(): void {
+    if (this.destroyed) return;
+    this.localPreviewShapes = null;
+    this.cancelEphemeralTimer();
+    this.detachProvider();
+
+    this._doc.off('update', this.handleDocUpdate);
+    this._doc.off('afterTransaction', this.handleAfterTransaction);
+    this._undoManager.off('stack-item-added', this.handleUndoStackChange);
+    this._undoManager.off('stack-item-popped', this.handleUndoStackChange);
+    this._undoManager.off('stack-cleared', this.handleUndoStackChange);
+    this._awareness.off('change', this.handleAwarenessChange);
+
+    this._undoManager.destroy();
+    if (this.ownsAwareness) {
+      this._awareness.destroy();
+    }
+    if (this.ownsDoc) {
+      this._doc.destroy();
+    }
+
+    this.ownsDoc = true;
+    this.ownsAwareness = true;
+    this._doc = new Y.Doc();
+    this._yShapes = getShapesYMap(this._doc);
+    this._yMeta = getMetaYMap(this._doc);
+    this._awareness = new awarenessProtocol.Awareness(this._doc);
+    this._undoManager = new Y.UndoManager([this._yShapes, this._yMeta], {
+      trackedOrigins: new Set<unknown>([LOCAL_ORIGIN]),
+      captureTimeout: this.captureTimeout,
+    });
+
+    this.committedShapes = [];
+    this.meta = readMetaFromYDoc(this._doc);
+    this.remotePresences = [];
+    this.remoteDrags = {};
+    this.lastPublishedEphemeral = { dragging: null, drawingStroke: null };
+    this.unsyncedLocalChanges = false;
+    this.lastSyncedStateVector = Y.encodeStateVector(this._doc);
+
+    this._doc.on('update', this.handleDocUpdate);
+    this._doc.on('afterTransaction', this.handleAfterTransaction);
+    this._undoManager.on('stack-item-added', this.handleUndoStackChange);
+    this._undoManager.on('stack-item-popped', this.handleUndoStackChange);
+    this._undoManager.on('stack-cleared', this.handleUndoStackChange);
+    this._awareness.on('change', this.handleAwarenessChange);
+
     this.refreshStateAndNotify();
   }
 

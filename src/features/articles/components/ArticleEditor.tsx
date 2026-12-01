@@ -1,6 +1,9 @@
 import { dismissLoadingToast } from '@/lib/notifications';
 import { useAppAuth } from '@/lib/appAuth';
+import Collaboration from '@tiptap/extension-collaboration';
+import CollaborationCaret from '@tiptap/extension-collaboration-caret';
 import Color from '@tiptap/extension-color';
+import type { ArticleCollaborationHandle } from '@/features/collaboration';
 import FontFamily from '@tiptap/extension-font-family';
 import Highlight from '@tiptap/extension-highlight';
 import Image from '@tiptap/extension-image';
@@ -113,6 +116,9 @@ export type ArticleEditorExtraProps = {
   onSendSelectionToCanvas?: (blocks: JSONContent[], plainText: string) => void;
   onConvertSelectionToDiagram?: (plainText: string) => void;
   onArticleMetaChange?: (meta: { articleId: string; title: string; excerpt: string }) => void;
+  collabHandle?: ArticleCollaborationHandle | null;
+  collabReadOnly?: boolean;
+  collabUser?: { name: string; color: string };
 };
 
 export function ArticleEditor({
@@ -131,23 +137,29 @@ export function ArticleEditor({
   onSendSelectionToCanvas,
   onConvertSelectionToDiagram,
   onArticleMetaChange,
+  collabHandle = null,
+  collabReadOnly = false,
+  collabUser,
 }: Pick<ArticleLibraryProps, 'articleId' | 'authEnabled' | 'apiEndpoint' | 'language' | 'onNotify' | 't' | 'onOpenBoard' | 'onUsageLimitExceeded'> & ArticleEditorExtraProps) {
   const { getToken, isSignedIn } = useAppAuth();
   const { workspaceId: globalWorkspaceId } = useAppContext();
+  const isCollabMode = Boolean(collabHandle);
   const titleInputRef = useRef<HTMLTextAreaElement>(null);
   const endpoint = apiEndpoint?.replace(/\/$/, '');
   const canSyncRemote = Boolean(endpoint && authEnabled && isSignedIn);
   const [currentArticleId, setCurrentArticleId] = useState(articleId || createArticleId());
   const [articleWorkspaceId, setArticleWorkspaceId] = useState(globalWorkspaceId);
   const [articleProjectId, setArticleProjectId] = useState('default');
-  const [title, setTitle] = useState('');
+  const [title, setTitle] = useState(() => (collabHandle ? collabHandle.doc.getText('title').toString() : ''));
   const [boards, setBoards] = useState<BoardSummary[]>([]);
 
   // Sync workspace when global org changes (e.g. user switches or creates organization)
   useEffect(() => {
     setArticleWorkspaceId(globalWorkspaceId);
   }, [globalWorkspaceId]);
-  const [articleLoading, setArticleLoading] = useState(Boolean(articleId && canSyncRemote));
+  const [articleLoading, setArticleLoading] = useState(
+    isCollabMode ? Boolean(collabHandle && !collabHandle.isSynced()) : Boolean(articleId && canSyncRemote),
+  );
   const [saving, setSaving] = useState(false);
   const [articleSaveStatus, setArticleSaveStatus] = useState('');
   const [articleChangeVersion, setArticleChangeVersion] = useState(0);
@@ -179,7 +191,9 @@ export function ArticleEditor({
   useDismiss(aiPromptOpen && !generatingContent, () => setAiPromptOpen(false), aiPromptRef);
   const articleChangeVersionRef = useRef(0);
   const lastSavedArticleVersionRef = useRef(0);
-  const articleLoadingRef = useRef(Boolean(articleId && canSyncRemote));
+  const articleLoadingRef = useRef(
+    isCollabMode ? Boolean(collabHandle && !collabHandle.isSynced()) : Boolean(articleId && canSyncRemote),
+  );
 
   const markArticleDirty = useCallback(() => {
     if (articleLoadingRef.current) return;
@@ -193,9 +207,11 @@ export function ArticleEditor({
   }, []);
 
   const editor = useEditor({
+    editable: !collabReadOnly,
     extensions: [
       StarterKit.configure({
         codeBlock: false,
+        ...(isCollabMode ? { undoRedo: false } : {}),
       }),
       EnhancedCodeBlockNode,
       Link.configure({
@@ -228,8 +244,20 @@ export function ArticleEditor({
       ToggleBlockNode,
       ColumnNode,
       ColumnsNode,
+      ...(collabHandle
+        ? [
+            Collaboration.configure({
+              document: collabHandle.doc,
+              field: 'default',
+            }),
+            CollaborationCaret.configure({
+              provider: { awareness: collabHandle.awareness },
+              user: collabUser ?? { name: 'Collaborator', color: '#2563EB' },
+            }),
+          ]
+        : []),
     ],
-    content: emptyContent,
+    ...(isCollabMode ? {} : { content: emptyContent }),
     editorProps: {
       attributes: {
         class: articleEditorSurfaceClassName,
@@ -959,10 +987,57 @@ export function ArticleEditor({
   }, [editor]);
 
   useEffect(() => {
+    if (!editor) return;
+    editor.setEditable(!collabReadOnly);
+  }, [collabReadOnly, editor]);
+
+  useEffect(() => {
+    if (!editor || !isCollabMode || !collabUser) return;
+    editor.commands.updateUser(collabUser);
+  }, [collabUser?.color, collabUser?.name, editor, isCollabMode]);
+
+  useEffect(() => {
+    if (!collabHandle) return undefined;
+    let cancelled = false;
+    const yTitle = collabHandle.doc.getText('title');
+
+    const syncTitleFromYjs = () => {
+      setTitle(yTitle.toString());
+    };
+    syncTitleFromYjs();
+    yTitle.observe(syncTitleFromYjs);
+
+    if (collabHandle.isSynced()) {
+      articleLoadingRef.current = false;
+      setArticleLoading(false);
+      markArticleClean();
+    } else {
+      articleLoadingRef.current = true;
+      setArticleLoading(true);
+      void collabHandle.synced.then(() => {
+        if (cancelled) return;
+        syncTitleFromYjs();
+        articleLoadingRef.current = false;
+        setArticleLoading(false);
+        markArticleClean();
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      yTitle.unobserve(syncTitleFromYjs);
+    };
+  }, [collabHandle, markArticleClean]);
+
+  useEffect(() => {
     // A pending rewrite belongs to the previous document.
     rewriteRequestRef.current += 1;
     rewriteRangeRef.current = null;
     setRewritePreview(null);
+    if (isCollabMode) {
+      setCurrentArticleId(articleId || createArticleId());
+      return;
+    }
     if (articleId && canSyncRemote && editor) {
       void loadArticle(articleId);
     } else if (editor) {
@@ -983,9 +1058,9 @@ export function ArticleEditor({
       markArticleClean();
       articleLoadingRef.current = false;
     }
-  }, [articleId, canSyncRemote, editor]);
+  }, [articleId, canSyncRemote, editor, isCollabMode]);
 
-  const toolbarDisabled = !editor || articleLoading || saving || sharing || optimizing || generatingContent || rewritePreview !== null;
+  const toolbarDisabled = !editor || collabReadOnly || articleLoading || saving || sharing || optimizing || generatingContent || rewritePreview !== null;
 
   const dirty = hasUnsavedChanges(articleChangeVersion, lastSavedArticleVersionRef.current);
   const saveStatusLabel = resolveSaveStatusLabel({
@@ -1038,6 +1113,7 @@ export function ArticleEditor({
   }, [articleLoading, title]);
 
   useEffect(() => {
+    if (isCollabMode) return undefined;
     if (!editor || articleLoading || optimizing || generatingContent) return undefined;
     if (articleChangeVersion <= lastSavedArticleVersionRef.current) return undefined;
 
@@ -1046,7 +1122,7 @@ export function ArticleEditor({
     }, AUTOSAVE_DELAY_MS);
 
     return () => window.clearTimeout(timer);
-  }, [articleChangeVersion, articleLoading, editor, generatingContent, optimizing, saveArticle]);
+  }, [articleChangeVersion, articleLoading, editor, generatingContent, isCollabMode, optimizing, saveArticle]);
 
   useEffect(() => {
     if (!editor || articleLoading || !initialDraft) return;
@@ -1218,10 +1294,22 @@ export function ArticleEditor({
             className="mb-6 w-full resize-none border-0 bg-transparent p-0 text-3xl font-black leading-[1.08] text-slate-950 shadow-none outline-none focus-visible:ring-0 md:text-5xl max-[680px]:text-3xl dark:text-slate-50"
             value={title}
             rows={1}
+            readOnly={collabReadOnly}
             aria-label={t.articleTitle}
             placeholder={t.untitledArticle}
             onChange={(event) => {
-              setTitle(event.target.value);
+              if (collabReadOnly) return;
+              const nextTitle = event.target.value;
+              setTitle(nextTitle);
+              if (collabHandle) {
+                const yTitle = collabHandle.doc.getText('title');
+                if (yTitle.toString() !== nextTitle) {
+                  collabHandle.doc.transact(() => {
+                    yTitle.delete(0, yTitle.length);
+                    yTitle.insert(0, nextTitle);
+                  });
+                }
+              }
               markArticleDirty();
             }}
             onKeyDown={(event) => {
@@ -1405,14 +1493,18 @@ export function ArticleEditor({
             </span>
           ) : null}
         </div>
-        <Button type="button" className="w-full justify-start" disabled={articleLoading || saving || sharing} title={`${t.save} (⌘S / Ctrl+S)`} onClick={() => void saveArticle('manual')}>
-          <Save size={16} />
-          {articleLoading || saving ? t.loading : t.save}
-        </Button>
-        <Button type="button" className="w-full justify-start" variant="outline" disabled={articleLoading || saving || sharing} onClick={() => setShareConfirmOpen(true)}>
-          <Share2 size={16} />
-          {sharing ? t.sharingArticle : t.shareArticle}
-        </Button>
+        {!isCollabMode ? (
+          <Button type="button" className="w-full justify-start" disabled={collabReadOnly || articleLoading || saving || sharing} title={`${t.save} (⌘S / Ctrl+S)`} onClick={() => void saveArticle('manual')}>
+            <Save size={16} />
+            {articleLoading || saving ? t.loading : t.save}
+          </Button>
+        ) : null}
+        {!collabReadOnly ? (
+          <Button type="button" className="w-full justify-start" variant="outline" disabled={articleLoading || saving || sharing} onClick={() => setShareConfirmOpen(true)}>
+            <Share2 size={16} />
+            {sharing ? t.sharingArticle : t.shareArticle}
+          </Button>
+        ) : null}
         <Button type="button" className="w-full justify-start" variant="outline" disabled={articleLoading} title={t.copyMarkdown} aria-label={t.copyMarkdown} onClick={() => void copyArticleMarkdown()}>
           <ClipboardCopy size={16} />
           {t.copyMarkdown}

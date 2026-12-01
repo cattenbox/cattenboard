@@ -4,6 +4,10 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { ArticleEditor } from '@/features/articles/components/ArticleEditor';
 import { createArticleId } from '@/features/articles/articleContent';
+import type {
+  ArticleCollaborationHandle,
+  BunWebSocketProvider,
+} from '@/features/collaboration';
 import type { Messages } from '@/i18n';
 import type { ToastKind } from '@/lib/notifications';
 import type { Language } from '@/types';
@@ -34,6 +38,9 @@ export type BoardArticleSplitPaneProps = {
   onSendSelectionToCanvas: (blocks: JSONContent[], plainText: string) => void;
   onConvertSelectionToDiagram: (plainText: string) => void;
   onArticleMetaChange: (meta: { articleId: string; title: string; excerpt: string }) => void;
+  collabProvider?: BunWebSocketProvider | null;
+  collabReadOnly?: boolean;
+  collabUser?: { name: string; color: string };
 };
 
 const MIN_WIDTH = 380;
@@ -60,9 +67,26 @@ export function BoardArticleSplitPane({
   onSendSelectionToCanvas,
   onConvertSelectionToDiagram,
   onArticleMetaChange,
+  collabProvider = null,
+  collabReadOnly = false,
+  collabUser,
 }: BoardArticleSplitPaneProps) {
   const [dragging, setDragging] = useState(false);
   const dragStartRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  const [collabHandle, setCollabHandle] = useState<ArticleCollaborationHandle | null>(null);
+
+  useEffect(() => {
+    if (!collabProvider || !articleId) {
+      setCollabHandle(null);
+      return undefined;
+    }
+    const handle = collabProvider.subscribeArticle(articleId);
+    setCollabHandle(handle);
+    return () => {
+      handle.unsubscribe();
+      setCollabHandle((current) => (current === handle ? null : current));
+    };
+  }, [articleId, collabProvider]);
 
   useEffect(() => {
     if (!dragging) return undefined;
@@ -87,6 +111,8 @@ export function BoardArticleSplitPane({
   const options = referencedArticles.some((item) => item.articleId === articleId)
     ? referencedArticles
     : [{ articleId, title: initialDraft?.title || t.untitledArticle }, ...referencedArticles];
+
+  const awaitingCollabHandle = Boolean(collabProvider && articleId && collabHandle?.articleId !== articleId);
 
   return (
     <aside
@@ -122,16 +148,18 @@ export function BoardArticleSplitPane({
         </select>
 
         <div className="flex shrink-0 items-center gap-1">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            title={t.newArticle}
-            aria-label={t.newArticle}
-            onClick={() => onSelectArticle(createArticleId())}
-          >
-            <FilePlus2 size={15} />
-          </Button>
+          {!collabReadOnly ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              title={t.newArticle}
+              aria-label={t.newArticle}
+              onClick={() => onSelectArticle(createArticleId())}
+            >
+              <FilePlus2 size={15} />
+            </Button>
+          ) : null}
           <Button
             type="button"
             variant="ghost"
@@ -149,24 +177,29 @@ export function BoardArticleSplitPane({
       </header>
 
       <div className="flex-1 overflow-y-auto p-3">
-        <ArticleEditor
-          key={articleId}
-          compactMode
-          articleId={articleId}
-          authEnabled={authEnabled}
-          apiEndpoint={apiEndpoint}
-          language={language}
-          onNotify={onNotify}
-          t={t}
-          onOpenBoard={onOpenBoard}
-          onUsageLimitExceeded={onUsageLimitExceeded}
-          initialDraft={initialDraft}
-          pendingAppendBlocks={pendingAppendBlocks}
-          onConsumedAppendBlocks={onConsumedAppendBlocks}
-          onSendSelectionToCanvas={onSendSelectionToCanvas}
-          onConvertSelectionToDiagram={onConvertSelectionToDiagram}
-          onArticleMetaChange={onArticleMetaChange}
-        />
+        {awaitingCollabHandle ? null : (
+          <ArticleEditor
+            key={`${articleId}:${collabHandle ? 'collab' : 'local'}`}
+            compactMode
+            articleId={articleId}
+            authEnabled={authEnabled}
+            apiEndpoint={apiEndpoint}
+            language={language}
+            onNotify={onNotify}
+            t={t}
+            onOpenBoard={onOpenBoard}
+            onUsageLimitExceeded={onUsageLimitExceeded}
+            initialDraft={collabHandle ? null : initialDraft}
+            pendingAppendBlocks={pendingAppendBlocks}
+            onConsumedAppendBlocks={onConsumedAppendBlocks}
+            onSendSelectionToCanvas={onSendSelectionToCanvas}
+            onConvertSelectionToDiagram={onConvertSelectionToDiagram}
+            onArticleMetaChange={onArticleMetaChange}
+            collabHandle={collabHandle}
+            collabReadOnly={collabReadOnly}
+            collabUser={collabUser}
+          />
+        )}
       </div>
     </aside>
   );
