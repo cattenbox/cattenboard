@@ -3,8 +3,10 @@ export {
   type BoardCollaborationStoreOptions,
   type BoardStoreState,
   type BoardSyncProvider,
+  type CommitShapePatchesOptions,
   type LocalEphemeralState,
   type MutationOptions,
+  type ShapePatchEntry,
 } from './BoardCollaborationStore';
 
 export {
@@ -22,6 +24,7 @@ export {
   getShapesYMap,
   HYDRATE_ORIGIN,
   hydrateYDocFromSnapshot,
+  isValidSortKey,
   LOCAL_ORIGIN,
   META_MAP_KEY,
   patchShapeYMap,
@@ -47,6 +50,13 @@ export {
   useBoardCollaborationStore,
   type UseBoardCollaborationStoreOptions,
 } from './useBoardCollaborationStore';
+
+export {
+  flushBoard,
+  listSharedWithMeBoards,
+  type FlushBoardResponse,
+  type SharedWithMeBoard,
+} from './collaborationApi';
 
 export {
   BunWebSocketProvider,

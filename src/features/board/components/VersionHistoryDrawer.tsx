@@ -17,7 +17,11 @@ export type VersionHistoryDrawerProps = {
   open: boolean;
   apiEndpoint?: string;
   boardId: string;
+  boardOwnerId?: string;
+  shareToken?: string;
   workspaceId?: string;
+  readOnly?: boolean;
+  getToken?: () => Promise<string | null>;
   t: Messages;
   onOpenChange: (open: boolean) => void;
   onRestoreSnapshot: (snapshot: BoardSnapshot, revision?: number) => void;
@@ -36,12 +40,25 @@ export function VersionHistoryDrawer({
   open,
   apiEndpoint,
   boardId,
+  boardOwnerId,
+  shareToken,
   workspaceId,
+  readOnly = false,
+  getToken: getTokenProp,
   t,
   onOpenChange,
   onRestoreSnapshot,
 }: VersionHistoryDrawerProps) {
-  const { getToken, isSignedIn } = useAppAuth();
+  const { getToken: authGetToken, isSignedIn, orgId } = useAppAuth();
+  const resolveToken = useCallback(
+    () =>
+      getTokenProp
+        ? getTokenProp()
+        : orgId && orgId !== 'default'
+          ? authGetToken({ organizationId: orgId, skipCache: true })
+          : authGetToken(),
+    [authGetToken, getTokenProp, orgId],
+  );
   const endpoint = apiEndpoint?.replace(/\/$/, '');
 
   const [versions, setVersions] = useState<BoardVersionSummary[]>([]);
@@ -54,16 +71,37 @@ export function VersionHistoryDrawer({
   const [previewRevision, setPreviewRevision] = useState<number | undefined>(undefined);
   const [previewCreatedAt, setPreviewCreatedAt] = useState<string | undefined>(undefined);
 
-  const wsQuery = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : '';
+  const buildScopeQuery = useCallback(() => {
+    const params = new URLSearchParams();
+    if (workspaceId && (!boardOwnerId || workspaceId === orgId || workspaceId === 'default')) {
+      params.set('workspaceId', workspaceId);
+    }
+    if (boardOwnerId) params.set('owner', boardOwnerId);
+    if (shareToken) params.set('share', shareToken);
+    const serialized = params.toString();
+    return serialized ? `?${serialized}` : '';
+  }, [boardOwnerId, orgId, shareToken, workspaceId]);
+
+  const buildHeaders = useCallback(
+    async (withJson = false): Promise<Record<string, string>> => {
+      const token = isSignedIn ? await resolveToken() : null;
+      const headers: Record<string, string> = {};
+      if (withJson) headers['Content-Type'] = 'application/json';
+      if (token) headers.Authorization = `Bearer ${token}`;
+      if (shareToken) headers['X-Share-Token'] = shareToken;
+      return headers;
+    },
+    [isSignedIn, resolveToken, shareToken],
+  );
 
   const loadVersions = useCallback(async () => {
-    if (!endpoint || !boardId || !isSignedIn) return;
+    if (!endpoint || !boardId || (!isSignedIn && !shareToken)) return;
     setLoading(true);
     try {
-      const token = await getToken();
+      const headers = await buildHeaders(false);
       const response = await fetch(
-        `${endpoint}/boards/${encodeURIComponent(boardId)}/versions${wsQuery}`,
-        { headers: { Authorization: `Bearer ${token}` } },
+        `${endpoint}/boards/${encodeURIComponent(boardId)}/versions${buildScopeQuery()}`,
+        { headers },
       );
       if (response.status === 404) {
         setVersions([]);
@@ -78,7 +116,7 @@ export function VersionHistoryDrawer({
     } finally {
       setLoading(false);
     }
-  }, [boardId, endpoint, getToken, isSignedIn, t.loadFailed, wsQuery]);
+  }, [boardId, buildHeaders, buildScopeQuery, endpoint, isSignedIn, shareToken, t.loadFailed]);
 
   useEffect(() => {
     if (open) {
@@ -89,19 +127,20 @@ export function VersionHistoryDrawer({
   }, [open, loadVersions]);
 
   const handleSaveCheckpoint = async () => {
-    if (!endpoint || !boardId || !isSignedIn || savingCheckpoint) return;
+    if (readOnly || !endpoint || !boardId || !isSignedIn || savingCheckpoint) return;
     setSavingCheckpoint(true);
     try {
-      const token = await getToken();
+      const headers = await buildHeaders(true);
       const response = await fetch(
         `${endpoint}/boards/${encodeURIComponent(boardId)}/versions`,
         {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ workspaceId }),
+          headers,
+          body: JSON.stringify({
+            workspaceId,
+            ...(boardOwnerId ? { boardOwnerId } : {}),
+            ...(shareToken ? { shareToken } : {}),
+          }),
         },
       );
       if (!response.ok) throw new Error('Failed to save checkpoint');
@@ -118,14 +157,14 @@ export function VersionHistoryDrawer({
     setSelectedVersionId(item.versionId);
     setPreviewRevision(item.revision);
     setPreviewCreatedAt(item.createdAt);
-    if (!endpoint || !boardId || !isSignedIn) return;
+    if (!endpoint || !boardId || (!isSignedIn && !shareToken)) return;
 
     setPreviewLoading(true);
     try {
-      const token = await getToken();
+      const headers = await buildHeaders(false);
       const response = await fetch(
-        `${endpoint}/boards/${encodeURIComponent(boardId)}/versions/${encodeURIComponent(item.versionId)}${wsQuery}`,
-        { headers: { Authorization: `Bearer ${token}` } },
+        `${endpoint}/boards/${encodeURIComponent(boardId)}/versions/${encodeURIComponent(item.versionId)}${buildScopeQuery()}`,
+        { headers },
       );
       if (!response.ok) throw new Error('Failed to load version detail');
       const data = (await response.json()) as VersionDetailResponse;
@@ -144,19 +183,20 @@ export function VersionHistoryDrawer({
   };
 
   const handleRestoreVersion = async (versionId: string) => {
-    if (!endpoint || !boardId || !isSignedIn || restoringId) return;
+    if (readOnly || !endpoint || !boardId || !isSignedIn || restoringId) return;
     setRestoringId(versionId);
     try {
-      const token = await getToken();
+      const headers = await buildHeaders(true);
       const response = await fetch(
         `${endpoint}/boards/${encodeURIComponent(boardId)}/versions/${encodeURIComponent(versionId)}/restore`,
         {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ workspaceId }),
+          headers,
+          body: JSON.stringify({
+            workspaceId,
+            ...(boardOwnerId ? { boardOwnerId } : {}),
+            ...(shareToken ? { shareToken } : {}),
+          }),
         },
       );
       if (!response.ok) throw new Error('Failed to restore version');
@@ -196,21 +236,23 @@ export function VersionHistoryDrawer({
 
         <div className="flex flex-1 flex-col gap-3 overflow-hidden px-4 pb-4">
           <div className="flex items-center justify-between gap-2">
-            <Button
-              type="button"
-              size="sm"
-              disabled={!isSignedIn || savingCheckpoint}
-              onClick={() => void handleSaveCheckpoint()}
-            >
-              <BookmarkPlus size={14} />
-              {t.saveCheckpoint}
-            </Button>
+            {!readOnly ? (
+              <Button
+                type="button"
+                size="sm"
+                disabled={!isSignedIn || savingCheckpoint}
+                onClick={() => void handleSaveCheckpoint()}
+              >
+                <BookmarkPlus size={14} />
+                {t.saveCheckpoint}
+              </Button>
+            ) : <span />}
             <Button
               type="button"
               variant="outline"
               size="icon-sm"
               aria-label={t.refresh}
-              disabled={loading || !isSignedIn}
+              disabled={loading || (!isSignedIn && !shareToken)}
               onClick={() => void loadVersions()}
             >
               <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
@@ -238,22 +280,24 @@ export function VersionHistoryDrawer({
                   <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                     {previewSnapshot.shapes.length} {t.objects} · {previewSnapshot.name}
                   </span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={restoringId === selectedVersionId}
-                    onClick={() => void handleRestoreVersion(selectedVersionId)}
-                  >
-                    <RotateCcw size={13} />
-                    {t.restoreVersion}
-                  </Button>
+                  {!readOnly ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={restoringId === selectedVersionId}
+                      onClick={() => void handleRestoreVersion(selectedVersionId)}
+                    >
+                      <RotateCcw size={13} />
+                      {t.restoreVersion}
+                    </Button>
+                  ) : null}
                 </div>
               ) : null}
             </div>
           ) : null}
 
           <div className="flex-1 space-y-2 overflow-y-auto pr-1">
-            {!isSignedIn ? (
+            {!isSignedIn && !shareToken ? (
               <div className="rounded-xl border border-[color:var(--line)] bg-white/80 p-4 text-xs text-slate-500 dark:bg-slate-900/70">
                 {t.authSetupRequired}
               </div>
@@ -289,19 +333,21 @@ export function VersionHistoryDrawer({
                           {new Date(item.createdAt).toLocaleString()}
                         </span>
                       </button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        disabled={restoringId === item.versionId}
-                        onClick={async () => {
-                          await handleSelectVersion(item);
-                          await handleRestoreVersion(item.versionId);
-                        }}
-                      >
-                        <RotateCcw size={12} />
-                        {t.restoreVersion}
-                      </Button>
+                      {!readOnly ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          disabled={restoringId === item.versionId}
+                          onClick={async () => {
+                            await handleSelectVersion(item);
+                            await handleRestoreVersion(item.versionId);
+                          }}
+                        >
+                          <RotateCcw size={12} />
+                          {t.restoreVersion}
+                        </Button>
+                      ) : null}
                     </div>
                   </div>
                 );

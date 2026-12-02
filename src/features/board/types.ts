@@ -7,6 +7,8 @@ import type { TextBearingShape } from './shapeKinds';
 export type CanvasBoardProps = {
   activeTool: Tool;
   shapes: BoardShape[];
+  /** Canonical Y.Doc shapes without remoteDrags/ephemeral preview, used as mutation base. Defaults to `shapes`. */
+  canonicalShapes?: BoardShape[];
   /** Ids of the selected shapes, in the order they were picked. */
   selectedIds: string[];
   style: BoardStyle;
@@ -14,6 +16,16 @@ export type CanvasBoardProps = {
   onShapesChange: (shapes: BoardShape[]) => void;
   /** Live gesture updates (drag/draw/typing) that should not create undo history. Falls back to onShapesChange when omitted. */
   onShapesPreview?: (shapes: BoardShape[]) => void;
+  /** Per-shape ephemeral drag/transform preview patches (preserves concurrent remote additions/edits). */
+  onShapesPreviewPatches?: (
+    patches: ReadonlyArray<{ id: string; patch: Partial<BoardShape> }>,
+    additions?: readonly BoardShape[],
+  ) => void;
+  /** Per-shape atomic drag/transform commit patches (preserves concurrent remote additions/edits/deletions). */
+  onShapesCommitPatches?: (
+    patches: ReadonlyArray<{ id: string; patch: Partial<BoardShape> }>,
+    options?: { additions?: readonly BoardShape[]; deleteIds?: readonly string[] },
+  ) => void;
   onSelectionChange: (ids: string[]) => void;
   scale: number;
   position: Point;

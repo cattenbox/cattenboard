@@ -70,7 +70,10 @@ export type AppContextValue = {
   /** The first selected shape. */
   selectedShape?: BoardShape;
   selectedShapes: BoardShape[];
+  /** Canonical Y.Doc shapes (never polluted by remoteDrags). */
   shapes: BoardShape[];
+  /** Canvas display shapes (canonical shapes + local drag preview + remoteDrags). */
+  renderedShapes: BoardShape[];
   snapshot: BoardSnapshot;
   style: BoardStyle;
 
@@ -148,6 +151,14 @@ export type AppContextValue = {
   onSelectionChange: (ids: string[]) => void;
   onShapesChange: (shapes: BoardShape[]) => void;
   onShapesPreview: (shapes: BoardShape[]) => void;
+  onShapesPreviewPatches: (
+    patches: ReadonlyArray<{ id: string; patch: Partial<BoardShape> }>,
+    additions?: readonly BoardShape[],
+  ) => void;
+  onShapesCommitPatches: (
+    patches: ReadonlyArray<{ id: string; patch: Partial<BoardShape> }>,
+    options?: { additions?: readonly BoardShape[]; deleteIds?: readonly string[] },
+  ) => void;
   /** Applies the changed settings to the selection and makes them the default for new shapes. */
   onStyleChange: (patch: Partial<BoardStyle>) => void;
   onTextChange: (text: string) => void;

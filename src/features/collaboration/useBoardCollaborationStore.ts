@@ -3,6 +3,8 @@ import type { BoardShape } from '@/types';
 import {
   BoardCollaborationStore,
   type BoardCollaborationStoreOptions,
+  type CommitShapePatchesOptions,
+  type ShapePatchEntry,
 } from './BoardCollaborationStore';
 import type { BoardMeta } from './boardYjsCodec';
 
@@ -60,10 +62,26 @@ export function useBoardCollaborationStore({
     [store],
   );
 
+  const previewShapePatches = useCallback(
+    (patches: ReadonlyArray<ShapePatchEntry>, additions?: readonly BoardShape[]) => {
+      store.previewShapePatches(patches, additions);
+    },
+    [store],
+  );
+
   const commitShapes = useCallback(
     (nextShapes: BoardShape[]) => {
       if (store.isReadOnly()) return;
       store.commitShapes(nextShapes);
+      markBoardDirty();
+    },
+    [store, markBoardDirty],
+  );
+
+  const commitShapePatches = useCallback(
+    (patches: ReadonlyArray<ShapePatchEntry>, options?: CommitShapePatchesOptions) => {
+      if (store.isReadOnly()) return;
+      store.commitShapePatches(patches, options);
       markBoardDirty();
     },
     [store, markBoardDirty],
@@ -109,6 +127,7 @@ export function useBoardCollaborationStore({
   return {
     store,
     shapes: state.shapes,
+    renderedShapes: state.renderedShapes,
     committedShapes: state.committedShapes,
     meta: state.meta,
     getShapes,
@@ -121,7 +140,9 @@ export function useBoardCollaborationStore({
     remoteSyncActive: state.remoteSyncActive,
     remotePresences: state.remotePresences,
     previewShapes,
+    previewShapePatches,
     commitShapes,
+    commitShapePatches,
     undoHistory,
     redoHistory,
     resetHistory,

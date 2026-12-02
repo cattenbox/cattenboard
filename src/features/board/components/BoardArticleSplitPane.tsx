@@ -19,6 +19,9 @@ export type ReferencedArticleOption = {
 
 export type BoardArticleSplitPaneProps = {
   articleId: string;
+  boardId?: string;
+  boardOwnerId?: string;
+  shareToken?: string;
   referencedArticles: readonly ReferencedArticleOption[];
   authEnabled: boolean;
   apiEndpoint?: string;
@@ -46,8 +49,23 @@ export type BoardArticleSplitPaneProps = {
 const MIN_WIDTH = 380;
 const MAX_WIDTH = 680;
 
+const docKeyMap = new WeakMap<object, number>();
+let nextDocKeyId = 1;
+function getDocInstanceKey(doc: object | undefined): string {
+  if (!doc) return 'local';
+  let id = docKeyMap.get(doc);
+  if (!id) {
+    id = nextDocKeyId++;
+    docKeyMap.set(doc, id);
+  }
+  return `doc-${id}`;
+}
+
 export function BoardArticleSplitPane({
   articleId,
+  boardId,
+  boardOwnerId,
+  shareToken,
   referencedArticles,
   authEnabled,
   apiEndpoint,
@@ -179,9 +197,12 @@ export function BoardArticleSplitPane({
       <div className="flex-1 overflow-y-auto p-3">
         {awaitingCollabHandle ? null : (
           <ArticleEditor
-            key={`${articleId}:${collabHandle ? 'collab' : 'local'}`}
+            key={`${articleId}:${getDocInstanceKey(collabHandle?.doc)}`}
             compactMode
             articleId={articleId}
+            boardId={boardId}
+            boardOwnerId={boardOwnerId}
+            shareToken={shareToken}
             authEnabled={authEnabled}
             apiEndpoint={apiEndpoint}
             language={language}
@@ -189,7 +210,7 @@ export function BoardArticleSplitPane({
             t={t}
             onOpenBoard={onOpenBoard}
             onUsageLimitExceeded={onUsageLimitExceeded}
-            initialDraft={collabHandle ? null : initialDraft}
+            initialDraft={initialDraft}
             pendingAppendBlocks={pendingAppendBlocks}
             onConsumedAppendBlocks={onConsumedAppendBlocks}
             onSendSelectionToCanvas={onSendSelectionToCanvas}

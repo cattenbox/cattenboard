@@ -68,6 +68,7 @@ export type CollaborationShareModalProps = {
   open?: boolean;
   boardId: string;
   boardOwnerId?: string;
+  shareToken?: string;
   workspaceId: string;
   apiEndpoint?: string;
   articleCount?: number;
@@ -155,10 +156,34 @@ function formatExpiryDate(iso: string | null): string | null {
   return date.toISOString().slice(0, 10);
 }
 
+/**
+ * Computes whether a collaborator row is the board's sole remaining owner.
+ * Accounts for the implicit board/workspace owner (who owns the board row even when
+ * not listed in `board_members`) so promoting a collaborator to `owner` never
+ * falsely locks their role-change or remove controls.
+ */
+export function isCollaboratorSoleOwner(
+  member: Pick<CollaboratorMember, 'role' | 'memberUserId' | 'boardOwnerId'>,
+  activeCollaborators: ReadonlyArray<Pick<CollaboratorMember, 'role' | 'memberUserId' | 'boardOwnerId'>>,
+  boardOwnerId?: string,
+): boolean {
+  if (member.role !== 'owner') return false;
+  const resolvedBoardOwnerId = boardOwnerId || member.boardOwnerId;
+  const explicitOwners = activeCollaborators.filter((m) => m.role === 'owner');
+  const rootOwnerIncludedExplicitly = Boolean(
+    resolvedBoardOwnerId &&
+      explicitOwners.some((m) => m.memberUserId === resolvedBoardOwnerId),
+  );
+  const implicitWorkspaceOwnerCount = resolvedBoardOwnerId && !rootOwnerIncludedExplicitly ? 1 : 0;
+  const totalOwners = explicitOwners.length + implicitWorkspaceOwnerCount;
+  return totalOwners <= 1;
+}
+
 export function CollaborationShareModal({
   open = true,
   boardId,
   boardOwnerId,
+  shareToken,
   workspaceId,
   apiEndpoint,
   articleCount = 0,
@@ -214,14 +239,26 @@ export function CollaborationShareModal({
   const resolvedOrigin =
     shareOrigin ?? (typeof window !== 'undefined' ? window.location.origin : '');
 
+  const [resolvedBoardOwnerId, setResolvedBoardOwnerId] = useState<string | undefined>(
+    initialData?.boardOwnerId ?? boardOwnerId,
+  );
+  const effectiveBoardOwnerId = resolvedBoardOwnerId ?? boardOwnerId;
+
   const loadCollaborationState = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await client.fetchCollaborators(boardId, { workspaceId, boardOwnerId });
+      const data = await client.fetchCollaborators(boardId, {
+        workspaceId,
+        boardOwnerId,
+        shareToken,
+      });
       setRole(data.role);
       setEntitlements(data.entitlements);
       setCollaborators(data.collaborators);
       setShareLinks(data.shareLinks);
+      if (data.boardOwnerId) {
+        setResolvedBoardOwnerId(data.boardOwnerId);
+      }
     } catch (error) {
       if (
         error &&
@@ -236,7 +273,7 @@ export function CollaborationShareModal({
     } finally {
       setLoading(false);
     }
-  }, [boardId, boardOwnerId, client, currentRole, t.shareBoardUpdateFailed, workspaceId]);
+  }, [boardId, boardOwnerId, client, currentRole, shareToken, t.shareBoardUpdateFailed, workspaceId]);
 
   useEffect(() => {
     if (!open || initialData) return;
@@ -264,7 +301,6 @@ export function CollaborationShareModal({
   }
 
   const activeCollaborators = collaborators.filter((member) => member.status !== 'revoked');
-  const explicitOwnerCount = activeCollaborators.filter((m) => m.role === 'owner').length;
   const shouldShowUpgradeGuide =
     isOwner && (showUpgradeCard || !entitlements.canInviteExternalCollaborators);
 
@@ -312,6 +348,7 @@ export function CollaborationShareModal({
         role: inviteRole,
         workspaceId,
         boardOwnerId,
+        shareToken,
       });
       setCollaborators((prev) => {
         const exists = prev.some((m) => m.memberId === result.collaborator.memberId);
@@ -346,6 +383,7 @@ export function CollaborationShareModal({
         role: nextRole,
         workspaceId,
         boardOwnerId,
+        shareToken,
       });
       setCollaborators((prev) =>
         prev.map((m) => (m.memberId === memberId ? result.collaborator : m)),
@@ -362,7 +400,7 @@ export function CollaborationShareModal({
     if (!isOwner) return;
     setBusyMemberId(memberId);
     try {
-      await client.removeCollaborator(boardId, memberId, { workspaceId, boardOwnerId });
+      await client.removeCollaborator(boardId, memberId, { workspaceId, boardOwnerId, shareToken });
       setCollaborators((prev) => prev.filter((m) => m.memberId !== memberId));
       showToast(t.collabMemberRemoved, 'success');
     } catch {
@@ -388,6 +426,7 @@ export function CollaborationShareModal({
         enabled: nextEnabled,
         workspaceId,
         boardOwnerId,
+        shareToken,
       });
       setShareLinks((prev) => ({
         ...prev,
@@ -432,6 +471,7 @@ export function CollaborationShareModal({
         requireAuth: existing.requireAuth,
         workspaceId,
         boardOwnerId,
+        shareToken,
       });
       setShareLinks((prev) => ({
         ...prev,
@@ -469,6 +509,7 @@ export function CollaborationShareModal({
         requireAuth: existing.requireAuth,
         workspaceId,
         boardOwnerId,
+        shareToken,
       });
       setShareLinks((prev) => ({
         ...prev,
@@ -488,6 +529,7 @@ export function CollaborationShareModal({
       const result = await client.resetShareLink(boardId, level, {
         workspaceId,
         boardOwnerId,
+        shareToken,
       });
       setShareLinks((prev) => ({
         ...prev,
@@ -763,7 +805,11 @@ export function CollaborationShareModal({
                   {activeCollaborators.map((member) => {
                     const label = member.invitedEmail || member.memberUserId || member.memberId;
                     const busy = busyMemberId === member.memberId;
-                    const isSoleOwner = member.role === 'owner' && explicitOwnerCount <= 1;
+                    const isSoleOwner = isCollaboratorSoleOwner(
+                      member,
+                      activeCollaborators,
+                      effectiveBoardOwnerId,
+                    );
 
                     return (
                       <li

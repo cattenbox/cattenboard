@@ -11,12 +11,14 @@ export type BoardShareInfo = {
 type BoardShareOptions = {
   apiEndpoint?: string;
   boardId: string;
+  boardOwnerId?: string;
+  shareToken?: string;
   workspaceId: string;
   getToken: () => Promise<string | null>;
 };
 
-export function boardShareQueryKey(boardId: string, workspaceId: string) {
-  return ['board-share', boardId, workspaceId] as const;
+export function boardShareQueryKey(boardId: string, workspaceId: string, boardOwnerId?: string) {
+  return ['board-share', boardId, workspaceId, boardOwnerId ?? ''] as const;
 }
 
 async function requestShare(options: BoardShareOptions, path: string, init: RequestInit = {}) {
@@ -24,18 +26,28 @@ async function requestShare(options: BoardShareOptions, path: string, init: Requ
   if (!endpoint) throw new Error('No API endpoint');
 
   const token = await options.getToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+  };
+  if (options.shareToken) {
+    headers['X-Share-Token'] = options.shareToken;
+  }
   return fetch(`${endpoint}/boards/${encodeURIComponent(options.boardId)}${path}`, {
     ...init,
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    headers,
   });
 }
 
 export function useBoardShareQuery(options: BoardShareOptions & { enabled: boolean }) {
   return useQuery({
-    queryKey: boardShareQueryKey(options.boardId, options.workspaceId),
+    queryKey: boardShareQueryKey(options.boardId, options.workspaceId, options.boardOwnerId),
     enabled: options.enabled,
     queryFn: async (): Promise<BoardShareInfo | null> => {
-      const response = await requestShare(options, `/share?workspaceId=${encodeURIComponent(options.workspaceId)}`);
+      const params = new URLSearchParams();
+      if (options.workspaceId) params.set('workspaceId', options.workspaceId);
+      if (options.boardOwnerId) params.set('owner', options.boardOwnerId);
+      const response = await requestShare(options, `/share?${params.toString()}`);
       // A board that has never been saved has no row yet: treat as "not shared".
       if (response.status === 404) return null;
       if (!response.ok) throw new Error('Failed to load share');
@@ -50,12 +62,17 @@ export function useBoardShareMutation(options: BoardShareOptions) {
     mutationFn: async (input: { enabled: boolean; includeArticles?: boolean; allowPublicComments?: boolean }) => {
       const response = await requestShare(options, '/share', {
         method: 'PUT',
-        body: JSON.stringify({ ...input, workspaceId: options.workspaceId }),
+        body: JSON.stringify({
+          ...input,
+          workspaceId: options.workspaceId,
+          ...(options.boardOwnerId ? { boardOwnerId: options.boardOwnerId } : {}),
+        }),
       });
       if (!response.ok) throw new Error('Failed to update share');
       return (await response.json()) as BoardShareInfo;
     },
-    onSuccess: (data) => queryClient.setQueryData(boardShareQueryKey(options.boardId, options.workspaceId), data),
+    onSuccess: (data) =>
+      queryClient.setQueryData(boardShareQueryKey(options.boardId, options.workspaceId, options.boardOwnerId), data),
   });
 }
 
@@ -65,11 +82,15 @@ export function useResetBoardShareMutation(options: BoardShareOptions) {
     mutationFn: async () => {
       const response = await requestShare(options, '/share/reset', {
         method: 'POST',
-        body: JSON.stringify({ workspaceId: options.workspaceId }),
+        body: JSON.stringify({
+          workspaceId: options.workspaceId,
+          ...(options.boardOwnerId ? { boardOwnerId: options.boardOwnerId } : {}),
+        }),
       });
       if (!response.ok) throw new Error('Failed to reset share');
       return (await response.json()) as BoardShareInfo;
     },
-    onSuccess: (data) => queryClient.setQueryData(boardShareQueryKey(options.boardId, options.workspaceId), data),
+    onSuccess: (data) =>
+      queryClient.setQueryData(boardShareQueryKey(options.boardId, options.workspaceId, options.boardOwnerId), data),
   });
 }

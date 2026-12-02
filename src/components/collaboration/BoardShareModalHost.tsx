@@ -17,6 +17,7 @@ export type BoardShareModalHostProps = {
   apiEndpoint?: string;
   boardId: string;
   boardOwnerId?: string;
+  shareToken?: string;
   workspaceId: string;
   articleCount: number;
   currentRole?: BoardRole;
@@ -32,6 +33,7 @@ export function BoardShareModalHost({
   apiEndpoint,
   boardId,
   boardOwnerId,
+  shareToken,
   workspaceId,
   articleCount,
   currentRole,
@@ -41,7 +43,7 @@ export function BoardShareModalHost({
   onClose,
   t,
 }: BoardShareModalHostProps) {
-  const options = { apiEndpoint, boardId, workspaceId, getToken };
+  const options = { apiEndpoint, boardId, boardOwnerId, shareToken, workspaceId, getToken };
   const canManageLegacy = currentRole === undefined || currentRole === 'owner';
   const shareQuery = useBoardShareQuery({ ...options, enabled: open && canManageLegacy && Boolean(apiEndpoint) });
   const shareMutation = useBoardShareMutation(options);
@@ -120,6 +122,7 @@ export function BoardShareModalHost({
       open={open}
       boardId={boardId}
       boardOwnerId={boardOwnerId}
+      shareToken={shareToken}
       workspaceId={workspaceId}
       apiEndpoint={apiEndpoint}
       articleCount={articleCount}

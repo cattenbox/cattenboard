@@ -12,6 +12,7 @@ import { expandIdsWithFrameChildren } from '@/features/board/frames';
 import { reorderShapes as reorderShapeList, type ZOrderMove } from '@/features/board/zOrder';
 import {
   applyEphemeralTransformsToShapes,
+  areShapeFieldValuesEqual,
   computeMinimalSortKeyAssignments,
   exportSnapshotFromYDoc,
   generateSortKeysBetween,
@@ -35,6 +36,16 @@ import {
   type ShapeCodecOptions,
 } from './boardYjsCodec';
 
+export type ShapePatchEntry = {
+  id: string;
+  patch: Partial<BoardShape>;
+};
+
+export type CommitShapePatchesOptions = MutationOptions & {
+  additions?: readonly BoardShape[];
+  deleteIds?: readonly string[];
+};
+
 export type LocalEphemeralState = {
   dragging: Record<string, EphemeralShapeTransform> | null;
   drawingStroke: CollaboratorPresence['drawingStroke'];
@@ -47,7 +58,10 @@ export interface BoardSyncProvider {
 }
 
 export type BoardStoreState = {
+  /** Canonical Y.Doc shapes (NEVER mutated by remoteDrags or ephemeral local drag preview). */
   shapes: BoardShape[];
+  /** Display shapes for canvas rendering: canonical shapes + local drag preview + non-conflicting remote drags. */
+  renderedShapes: BoardShape[];
   committedShapes: BoardShape[];
   meta: BoardMeta;
   canUndo: boolean;
@@ -89,9 +103,10 @@ export type MutationOptions = {
 const DEFAULT_CAPTURE_TIMEOUT_MS = 400;
 const DEFAULT_AWARENESS_THROTTLE_MS = 40;
 
-function extractLocalEphemeralState(
+function extractLocalEphemeralStateFromPatches(
   committedShapes: readonly BoardShape[],
-  previewShapes: readonly BoardShape[],
+  previewPatches: ReadonlyMap<string, Partial<BoardShape>>,
+  previewAdditions: readonly BoardShape[],
 ): LocalEphemeralState {
   const committedById = new Map<string, BoardShape>();
   for (const shape of committedShapes) {
@@ -101,49 +116,98 @@ function extractLocalEphemeralState(
   let dragging: Record<string, EphemeralShapeTransform> | null = null;
   let drawingStroke: CollaboratorPresence['drawingStroke'] = null;
 
-  for (const shape of previewShapes) {
-    const base = committedById.get(shape.id);
-    if (!base) {
-      if (shape.type === 'pen' && shape.points.length >= 2) {
-        drawingStroke = {
-          points: shape.points.slice(),
-          stroke: shape.stroke,
-          strokeWidth: shape.strokeWidth,
-          ...(shape.opacity !== undefined ? { opacity: shape.opacity } : {}),
-        };
-      }
-      continue;
+  for (const shape of previewAdditions) {
+    if (shape.type === 'pen' && shape.points.length >= 2) {
+      drawingStroke = {
+        points: shape.points.slice(),
+        stroke: shape.stroke,
+        strokeWidth: shape.strokeWidth,
+        ...(shape.opacity !== undefined ? { opacity: shape.opacity } : {}),
+      };
     }
+  }
 
-    if ('x' in shape && 'y' in shape && 'x' in base && 'y' in base) {
-      const moved = shape.x !== base.x || shape.y !== base.y;
+  for (const [id, patch] of previewPatches) {
+    const base = committedById.get(id);
+    if (!base) continue;
+    const merged = { ...base, ...patch } as BoardShape;
+
+    if ('x' in merged && 'y' in merged && 'x' in base && 'y' in base) {
+      const moved = merged.x !== base.x || merged.y !== base.y;
       const resized =
-        'width' in shape &&
-        'height' in shape &&
+        'width' in merged &&
+        'height' in merged &&
         'width' in base &&
         'height' in base &&
-        (shape.width !== base.width || shape.height !== base.height);
-      const rotated = (shape.rotation ?? 0) !== (base.rotation ?? 0);
+        (merged.width !== base.width || merged.height !== base.height);
+      const rotated = (merged.rotation ?? 0) !== (base.rotation ?? 0);
 
       if (moved || resized || rotated) {
         if (!dragging) dragging = {};
         const transform: EphemeralShapeTransform = {
-          x: shape.x,
-          y: shape.y,
+          x: merged.x,
+          y: merged.y,
         };
-        if ('width' in shape && 'height' in shape) {
-          transform.width = shape.width;
-          transform.height = shape.height;
+        if ('width' in merged && 'height' in merged) {
+          transform.width = merged.width;
+          transform.height = merged.height;
         }
-        if (shape.rotation !== undefined) {
-          transform.rotation = shape.rotation;
+        if (merged.rotation !== undefined) {
+          transform.rotation = merged.rotation;
         }
-        dragging[shape.id] = transform;
+        dragging[id] = transform;
       }
     }
   }
 
   return { dragging, drawingStroke };
+}
+
+function diffShapesToPreviewPatches(
+  committedShapes: readonly BoardShape[],
+  nextShapes: readonly BoardShape[],
+): { patches: Map<string, Partial<BoardShape>>; additions: BoardShape[] } {
+  const committedById = new Map<string, BoardShape>();
+  for (const shape of committedShapes) {
+    committedById.set(shape.id, shape);
+  }
+
+  const patches = new Map<string, Partial<BoardShape>>();
+  const additions: BoardShape[] = [];
+
+  for (const shape of nextShapes) {
+    const base = committedById.get(shape.id);
+    if (!base) {
+      additions.push(shape);
+      continue;
+    }
+
+    const baseRecord = base as Record<string, unknown>;
+    const nextRecord = shape as Record<string, unknown>;
+    const patch: Record<string, unknown> = {};
+    let changed = false;
+
+    for (const [key, value] of Object.entries(nextRecord)) {
+      if (key === 'id') continue;
+      if (!areShapeFieldValuesEqual(baseRecord[key], value)) {
+        patch[key] = value;
+        changed = true;
+      }
+    }
+    for (const key of Object.keys(baseRecord)) {
+      if (key === 'id' || key in nextRecord) continue;
+      if (baseRecord[key] !== undefined) {
+        patch[key] = undefined;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      patches.set(shape.id, patch as Partial<BoardShape>);
+    }
+  }
+
+  return { patches, additions };
 }
 
 function areEphemeralStatesEqual(a: LocalEphemeralState, b: LocalEphemeralState): boolean {
@@ -234,7 +298,8 @@ export class BoardCollaborationStore {
   private readOnly: boolean;
 
   private committedShapes: BoardShape[] = [];
-  private localPreviewShapes: BoardShape[] | null = null;
+  private localPreviewPatches = new Map<string, Partial<BoardShape>>();
+  private localPreviewAdditions: BoardShape[] = [];
   private meta: BoardMeta;
   private remotePresences: CollaboratorPresence[] = [];
   private remoteDrags: Record<string, EphemeralShapeTransform> = {};
@@ -326,7 +391,15 @@ export class BoardCollaborationStore {
   };
 
   getShapes = (): BoardShape[] => {
-    return this.stateSnapshot.shapes;
+    return this.committedShapes;
+  };
+
+  getCanonicalShapes = (): BoardShape[] => {
+    return this.committedShapes;
+  };
+
+  getRenderedShapes = (): BoardShape[] => {
+    return this.stateSnapshot.renderedShapes;
   };
 
   getCommittedShapes = (): BoardShape[] => {
@@ -334,7 +407,11 @@ export class BoardCollaborationStore {
   };
 
   getShapeById(id: string): BoardShape | undefined {
-    return this.stateSnapshot.shapes.find((shape) => shape.id === id);
+    return this.committedShapes.find((shape) => shape.id === id);
+  }
+
+  getRenderedShapeById(id: string): BoardShape | undefined {
+    return this.stateSnapshot.renderedShapes.find((shape) => shape.id === id);
   }
 
   getMeta(): BoardMeta {
@@ -405,7 +482,7 @@ export class BoardCollaborationStore {
     this.effectiveMode = nextMode;
     this.readOnly = nextReadOnly;
 
-    if (this.readOnly && this.localPreviewShapes !== null) {
+    if (this.readOnly && this.hasLocalPreview()) {
       this.clearLocalPreview(false);
     }
 
@@ -414,18 +491,51 @@ export class BoardCollaborationStore {
 
   // ── High-Frequency Ephemeral Preview (60fps local + 30-50ms throttled Awareness) ──
 
+  private hasLocalPreview(): boolean {
+    return this.localPreviewPatches.size > 0 || this.localPreviewAdditions.length > 0;
+  }
+
+  previewShapePatches(
+    patches: ReadonlyArray<ShapePatchEntry>,
+    additions: readonly BoardShape[] = [],
+  ): boolean {
+    if (this.destroyed || this.readOnly) return false;
+    const nextPatches = new Map<string, Partial<BoardShape>>();
+    for (const { id, patch } of patches) {
+      const existing = nextPatches.get(id);
+      nextPatches.set(id, existing ? ({ ...existing, ...patch } as Partial<BoardShape>) : { ...patch });
+    }
+    this.localPreviewPatches = nextPatches;
+    this.localPreviewAdditions = additions.slice();
+    const ephemeral = extractLocalEphemeralStateFromPatches(
+      this.committedShapes,
+      this.localPreviewPatches,
+      this.localPreviewAdditions,
+    );
+    this.scheduleEphemeralBroadcast(ephemeral);
+    this.refreshStateAndNotify();
+    return true;
+  }
+
   previewShapes(nextShapes: BoardShape[]): boolean {
     if (this.destroyed || this.readOnly) return false;
-    this.localPreviewShapes = nextShapes;
-    const ephemeral = extractLocalEphemeralState(this.committedShapes, nextShapes);
+    const { patches, additions } = diffShapesToPreviewPatches(this.committedShapes, nextShapes);
+    this.localPreviewPatches = patches;
+    this.localPreviewAdditions = additions;
+    const ephemeral = extractLocalEphemeralStateFromPatches(
+      this.committedShapes,
+      this.localPreviewPatches,
+      this.localPreviewAdditions,
+    );
     this.scheduleEphemeralBroadcast(ephemeral);
     this.refreshStateAndNotify();
     return true;
   }
 
   clearLocalPreview(notify = true): void {
-    const hadPreview = this.localPreviewShapes !== null;
-    this.localPreviewShapes = null;
+    const hadPreview = this.hasLocalPreview();
+    this.localPreviewPatches.clear();
+    this.localPreviewAdditions = [];
     this.cancelEphemeralTimer();
     this.flushEphemeralImmediate({ dragging: null, drawingStroke: null });
     if (hadPreview && notify) {
@@ -489,6 +599,79 @@ export class BoardCollaborationStore {
   }
 
   /**
+   * Atomically commits targeted per-shape patches (and optional additions/deletions)
+   * against the CURRENT live canonical `Y.Doc` state in ONE transaction (1 undo step).
+   * Shapes added, modified, or deleted concurrently by remote peers are 100% preserved.
+   */
+  commitShapePatches(
+    patches: ReadonlyArray<ShapePatchEntry>,
+    options: CommitShapePatchesOptions = {},
+  ): boolean {
+    if (this.destroyed || this.readOnly) return false;
+    const hadPreview = this.hasLocalPreview();
+    this.localPreviewPatches.clear();
+    this.localPreviewAdditions = [];
+    this.cancelEphemeralTimer();
+    this.flushEphemeralImmediate({ dragging: null, drawingStroke: null });
+
+    const origin = options.origin ?? LOCAL_ORIGIN;
+    const additions = options.additions ?? [];
+    const deleteIds = options.deleteIds ?? [];
+    let changed = false;
+
+    if (patches.length > 0 || additions.length > 0 || deleteIds.length > 0) {
+      this.runWriteTx(origin, options.coalesce, () => {
+        for (const id of deleteIds) {
+          if (this.yShapes.has(id)) {
+            this.yShapes.delete(id);
+            changed = true;
+          }
+        }
+
+        if (additions.length > 0) {
+          const currentIndexed = readIndexedShapesFromYDoc(this.doc);
+          let lastFrameKey = this.findLastSortKey(currentIndexed, true);
+          let lastOtherKey = this.findLastSortKey(currentIndexed, false);
+
+          for (const shape of additions) {
+            const existing = this.yShapes.get(shape.id);
+            if (existing) {
+              if (writeShapeToYMap(existing, shape, undefined, this.codecOptions)) {
+                changed = true;
+              }
+            } else {
+              const isFrame = shape.type === 'frame';
+              const [sortKey] = generateSortKeysBetween(
+                isFrame ? lastFrameKey : lastOtherKey,
+                null,
+                1,
+              );
+              if (isFrame) lastFrameKey = sortKey;
+              else lastOtherKey = sortKey;
+              this.yShapes.set(shape.id, shapeToYMap(shape, sortKey, this.codecOptions));
+              changed = true;
+            }
+          }
+        }
+
+        for (const { id, patch } of patches) {
+          const yMap = this.yShapes.get(id);
+          if (!yMap) continue;
+          if (patchShapeYMap(yMap, patch, this.codecOptions)) {
+            changed = true;
+          }
+        }
+      });
+    }
+
+    if (!changed && hadPreview) {
+      this.refreshStateAndNotify();
+    }
+
+    return changed;
+  }
+
+  /**
    * Commits a full `BoardShape[]` array by computing the minimal CRDT diff against
    * the committed `Y.Doc` state in ONE atomic transaction:
    *  - Untouched properties of modified shapes are never overwritten;
@@ -497,8 +680,9 @@ export class BoardCollaborationStore {
    */
   commitShapes(nextShapes: BoardShape[], options: MutationOptions = {}): boolean {
     if (this.destroyed || this.readOnly) return false;
-    const hadPreview = this.localPreviewShapes !== null;
-    this.localPreviewShapes = null;
+    const hadPreview = this.hasLocalPreview();
+    this.localPreviewPatches.clear();
+    this.localPreviewAdditions = [];
     this.cancelEphemeralTimer();
     this.flushEphemeralImmediate({ dragging: null, drawingStroke: null });
 
@@ -905,7 +1089,8 @@ export class BoardCollaborationStore {
     options: { clearHistory?: boolean } = {},
   ): void {
     if (this.destroyed) return;
-    this.localPreviewShapes = null;
+    this.localPreviewPatches.clear();
+    this.localPreviewAdditions = [];
     this.cancelEphemeralTimer();
     this.flushEphemeralImmediate({ dragging: null, drawingStroke: null });
 
@@ -923,7 +1108,8 @@ export class BoardCollaborationStore {
 
   resetShapes(shapes: BoardShape[], metaPatch?: Partial<BoardMeta>): void {
     if (this.destroyed) return;
-    this.localPreviewShapes = null;
+    this.localPreviewPatches.clear();
+    this.localPreviewAdditions = [];
     this.cancelEphemeralTimer();
     this.flushEphemeralImmediate({ dragging: null, drawingStroke: null });
 
@@ -952,7 +1138,8 @@ export class BoardCollaborationStore {
    */
   reinitializeForRemoteSync(): void {
     if (this.destroyed) return;
-    this.localPreviewShapes = null;
+    this.localPreviewPatches.clear();
+    this.localPreviewAdditions = [];
     this.cancelEphemeralTimer();
     this.detachProvider();
 
@@ -1386,29 +1573,48 @@ export class BoardCollaborationStore {
   }
 
   private computeRenderedShapes(): BoardShape[] {
-    if (this.localPreviewShapes !== null) {
-      // If remote peers are dragging OTHER shapes concurrently, merge non-conflicting remote drags too.
-      const remoteDragKeys = Object.keys(this.remoteDrags);
-      if (remoteDragKeys.length === 0) {
-        return this.localPreviewShapes;
-      }
-      const localEphemeral = extractLocalEphemeralState(this.committedShapes, this.localPreviewShapes);
-      const localDraggedIds = new Set(Object.keys(localEphemeral.dragging ?? {}));
-      const nonConflictingRemote: Record<string, EphemeralShapeTransform> = {};
-      for (const id of remoteDragKeys) {
-        if (!localDraggedIds.has(id)) {
-          nonConflictingRemote[id] = this.remoteDrags[id];
+    let base: BoardShape[] = this.committedShapes;
+
+    if (this.hasLocalPreview()) {
+      const existingIds = new Set<string>();
+      const patched = this.committedShapes.map((shape) => {
+        existingIds.add(shape.id);
+        const patch = this.localPreviewPatches.get(shape.id);
+        if (!patch) return shape;
+        return { ...shape, ...patch } as BoardShape;
+      });
+      if (this.localPreviewAdditions.length > 0) {
+        for (const added of this.localPreviewAdditions) {
+          if (!existingIds.has(added.id)) {
+            patched.push(added);
+          }
         }
       }
-      return applyEphemeralTransformsToShapes(this.localPreviewShapes, nonConflictingRemote);
+      base = patched;
     }
 
-    return applyEphemeralTransformsToShapes(this.committedShapes, this.remoteDrags);
+    const remoteDragKeys = Object.keys(this.remoteDrags);
+    if (remoteDragKeys.length === 0) {
+      return base;
+    }
+
+    if (this.localPreviewPatches.size === 0) {
+      return applyEphemeralTransformsToShapes(base, this.remoteDrags);
+    }
+
+    const nonConflictingRemote: Record<string, EphemeralShapeTransform> = {};
+    for (const id of remoteDragKeys) {
+      if (!this.localPreviewPatches.has(id)) {
+        nonConflictingRemote[id] = this.remoteDrags[id];
+      }
+    }
+    return applyEphemeralTransformsToShapes(base, nonConflictingRemote);
   }
 
   private buildStateSnapshot(): BoardStoreState {
     return {
-      shapes: this.computeRenderedShapes(),
+      shapes: this.committedShapes,
+      renderedShapes: this.computeRenderedShapes(),
       committedShapes: this.committedShapes,
       meta: this.meta,
       canUndo: this.canUndo(),

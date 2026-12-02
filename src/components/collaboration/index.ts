@@ -21,17 +21,21 @@ export {
   type ReadonlySeatBannerProps,
 } from './ReadonlySeatBanner';
 export {
+  resolveNextTrappedFocus,
   UnsyncedRecoveryDialog,
   type UnsyncedRecoveryDialogProps,
   type UnsyncedRecoveryReason,
 } from './UnsyncedRecoveryDialog';
 export {
   CollaborationShareModal,
+  isCollaboratorSoleOwner,
   type CollaborationShareModalProps,
   type CollaborationShareTab,
   type LegacyPublicShareControls,
 } from './CollaborationShareModal';
 export {
+  buildLocalViewportPresence,
+  computeFollowedViewportPosition,
   getBoardRoleLabel,
   getInitials,
   getRoleBadgeClassName,

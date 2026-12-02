@@ -88,6 +88,7 @@ export type InviteCollaboratorInput = {
   workspaceMember?: boolean;
   workspaceId?: string;
   boardOwnerId?: string;
+  shareToken?: string;
 };
 
 export type InviteCollaboratorResponse = {
@@ -98,6 +99,7 @@ export type UpdateCollaboratorRoleInput = {
   role: BoardRole;
   workspaceId?: string;
   boardOwnerId?: string;
+  shareToken?: string;
 };
 
 export type UpdateCollaboratorRoleResponse = {
@@ -117,6 +119,13 @@ export type UpdateShareLinkInput = {
   requireAuth?: boolean;
   workspaceId?: string;
   boardOwnerId?: string;
+  shareToken?: string;
+};
+
+export type FlushBoardResponse = {
+  ok: boolean;
+  flushed?: boolean;
+  revision?: number;
 };
 
 export type UpdateShareLinkResponse = {
@@ -247,7 +256,16 @@ export type CollaborationApiClientOptions = {
 export type BoardScopeParams = {
   workspaceId?: string;
   boardOwnerId?: string;
+  shareToken?: string;
 };
+
+function buildScopeHeaders(scope: { shareToken?: string }): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (scope.shareToken && scope.shareToken.trim()) {
+    headers['X-Share-Token'] = scope.shareToken.trim();
+  }
+  return headers;
+}
 
 function resolveApiBase(apiEndpoint?: string): string {
   const trimmed = apiEndpoint?.trim().replace(/\/+$/, '');
@@ -376,6 +394,7 @@ export async function fetchBoardCollaborators(
   return requestJson<BoardCollaboratorsResponse>(options, path, {
     method: 'GET',
     authMode: 'required',
+    headers: buildScopeHeaders(scope),
   });
 }
 
@@ -390,6 +409,7 @@ export async function inviteBoardCollaborator(
     {
       method: 'POST',
       authMode: 'required',
+      headers: buildScopeHeaders(input),
       body: {
         ...(input.email !== undefined ? { email: input.email } : {}),
         role: input.role,
@@ -414,6 +434,7 @@ export async function updateBoardCollaboratorRole(
     {
       method: 'PATCH',
       authMode: 'required',
+      headers: buildScopeHeaders(input),
       body: {
         role: input.role,
         ...(input.workspaceId !== undefined ? { workspaceId: input.workspaceId } : {}),
@@ -439,6 +460,7 @@ export async function removeBoardCollaborator(
   return requestJson<RemoveCollaboratorResponse>(options, path, {
     method: 'DELETE',
     authMode: 'required',
+    headers: buildScopeHeaders(scope),
   });
 }
 
@@ -453,6 +475,7 @@ export async function updateBoardShareLink(
     {
       method: 'PUT',
       authMode: 'required',
+      headers: buildScopeHeaders(input),
       body: {
         role: input.role,
         enabled: input.enabled,
@@ -478,9 +501,31 @@ export async function resetBoardShareLink(
     {
       method: 'POST',
       authMode: 'required',
+      headers: buildScopeHeaders(scope),
       body: {
         ...(scope.workspaceId !== undefined ? { workspaceId: scope.workspaceId } : {}),
         ...(scope.boardOwnerId !== undefined ? { boardOwnerId: scope.boardOwnerId } : {}),
+      },
+    },
+  );
+}
+
+export async function flushBoard(
+  options: CollaborationApiClientOptions,
+  boardId: string,
+  scope: BoardScopeParams = {},
+): Promise<FlushBoardResponse> {
+  return requestJson<FlushBoardResponse>(
+    options,
+    `/boards/${encodeURIComponent(boardId)}/flush`,
+    {
+      method: 'POST',
+      authMode: 'optional',
+      headers: buildScopeHeaders(scope),
+      body: {
+        ...(scope.workspaceId !== undefined ? { workspaceId: scope.workspaceId } : {}),
+        ...(scope.boardOwnerId !== undefined ? { boardOwnerId: scope.boardOwnerId } : {}),
+        ...(scope.shareToken !== undefined ? { shareToken: scope.shareToken } : {}),
       },
     },
   );
@@ -525,6 +570,7 @@ export async function requestBoardWsTicket(
     {
       method: 'POST',
       authMode: 'optional',
+      headers: buildScopeHeaders(input),
       body: {
         ...(input.boardOwnerId !== undefined ? { boardOwnerId: input.boardOwnerId } : {}),
         ...(input.shareToken !== undefined ? { shareToken: input.shareToken } : {}),
@@ -566,6 +612,10 @@ export type CollaborationApiClient = {
     level: ShareLinkRole,
     scope?: BoardScopeParams,
   ) => Promise<ResetShareLinkResponse>;
+  flushBoard: (
+    boardId: string,
+    scope?: BoardScopeParams,
+  ) => Promise<FlushBoardResponse>;
   resolveShareLink: (token: string) => Promise<ResolveShareLinkResponse>;
   redeemShareLink: (token: string) => Promise<ResolveShareLinkResponse>;
   requestWsTicket: (
@@ -587,6 +637,7 @@ export function createCollaborationApiClient(
       removeBoardCollaborator(options, boardId, memberId, scope),
     updateShareLink: (boardId, input) => updateBoardShareLink(options, boardId, input),
     resetShareLink: (boardId, level, scope) => resetBoardShareLink(options, boardId, level, scope),
+    flushBoard: (boardId, scope) => flushBoard(options, boardId, scope),
     resolveShareLink: (token) => resolveShareLink(options, token),
     redeemShareLink: (token) => redeemShareLink(options, token),
     requestWsTicket: (boardId, input) => requestBoardWsTicket(options, boardId, input),

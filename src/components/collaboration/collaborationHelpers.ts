@@ -3,6 +3,7 @@ import {
   assignCollaboratorColor,
   type BoardRole,
   type CollaboratorPresence,
+  type FrontendCollaboratorViewport,
 } from '@/types/collaboration';
 import { getShapeBounds, hasBounds } from '@/features/board/canvasGeometry';
 import type { Messages } from '@/i18n';
@@ -167,4 +168,61 @@ export function isCursorIdle(
     return false;
   }
   return now - timestamp > idleFadeMs;
+}
+
+/**
+ * Computes the local canvas stage position so the follower frames the exact same
+ * world-space center as the followed collaborator regardless of screen resolution.
+ */
+export function computeFollowedViewportPosition(
+  targetViewport: FrontendCollaboratorViewport,
+  followerSize: { width: number; height: number },
+): { scale: number; x: number; y: number } {
+  const scale = targetViewport.scale;
+  const peerCenterX =
+    typeof targetViewport.centerX === 'number' && Number.isFinite(targetViewport.centerX)
+      ? targetViewport.centerX
+      : typeof targetViewport.width === 'number' &&
+          Number.isFinite(targetViewport.width) &&
+          targetViewport.width > 0
+        ? (targetViewport.width / 2 - targetViewport.x) / scale
+        : null;
+  const peerCenterY =
+    typeof targetViewport.centerY === 'number' && Number.isFinite(targetViewport.centerY)
+      ? targetViewport.centerY
+      : typeof targetViewport.height === 'number' &&
+          Number.isFinite(targetViewport.height) &&
+          targetViewport.height > 0
+        ? (targetViewport.height / 2 - targetViewport.y) / scale
+        : null;
+
+  if (peerCenterX !== null && peerCenterY !== null) {
+    return {
+      scale,
+      x: followerSize.width / 2 - peerCenterX * scale,
+      y: followerSize.height / 2 - peerCenterY * scale,
+    };
+  }
+
+  return { scale, x: targetViewport.x, y: targetViewport.y };
+}
+
+/**
+ * Builds local viewport presence payload including world center coordinates
+ * for resolution-independent viewport following.
+ */
+export function buildLocalViewportPresence(
+  position: { x: number; y: number },
+  scale: number,
+  size: { width: number; height: number },
+): FrontendCollaboratorViewport {
+  return {
+    x: position.x,
+    y: position.y,
+    scale,
+    width: size.width,
+    height: size.height,
+    centerX: (size.width / 2 - position.x) / scale,
+    centerY: (size.height / 2 - position.y) / scale,
+  };
 }
