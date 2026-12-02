@@ -74,6 +74,9 @@
     "y-protocols": "^1.0.7",
     "yjs": "^13.6.33"
   },
+  "overrides": {
+    "@esbuild-kit/esm-loader": "npm:tsx@^4.22.3"
+  },
   "devDependencies": {
     "@playwright/test": "^1.65.1",
     "@tailwindcss/vite": "^4.3.5",
