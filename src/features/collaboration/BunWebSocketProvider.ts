@@ -22,6 +22,7 @@ import {
   type CollaboratorCursor,
   type CollaboratorPresence,
   type CommentControlEvent,
+  type DraftEventControlEvent,
   type DraftNotificationControlEvent,
   type EffectiveMode,
   type ErrorControlEvent,
@@ -61,6 +62,7 @@ export type CollabRoomRuntimeState = {
   initialBoardSynced: boolean;
   unsyncedLocalEditCount: number;
   accessRevokedReason: string | null;
+  activeDraftCount: number;
 };
 
 export type AccessRevokedNotice = {
@@ -121,6 +123,7 @@ export type BunWebSocketProviderOptions = {
   onAccessRevoked?: (notice: AccessRevokedNotice) => void;
   onPermissionDowngraded?: (notice: PermissionDowngradedNotice) => void;
   onDraftNotification?: (event: DraftNotificationControlEvent) => void;
+  onDraftEvent?: (event: DraftEventControlEvent) => void;
   onError?: (event: ErrorControlEvent) => void;
 };
 
@@ -220,6 +223,7 @@ export class BunWebSocketProvider implements BoardSyncProvider {
   private state: CollabRoomRuntimeState;
   private readonly stateListeners = new Set<() => void>();
   private readonly commentListeners = new Set<(event: CommentControlEvent) => void>();
+  private readonly draftListeners = new Set<(event: DraftEventControlEvent) => void>();
   private readonly articleMetaListeners = new Set<(event: ArticleMetaUpdatedControlEvent) => void>();
 
   private ws: WebSocket | null = null;
@@ -279,6 +283,7 @@ export class BunWebSocketProvider implements BoardSyncProvider {
       initialBoardSynced: false,
       unsyncedLocalEditCount: 0,
       accessRevokedReason: null,
+      activeDraftCount: 0,
     };
 
     this.unsubStoreLocalUpdate = this.store.onLocalUpdate((update) => {
@@ -334,6 +339,13 @@ export class BunWebSocketProvider implements BoardSyncProvider {
     };
   }
 
+  onDraftEvent(listener: (event: DraftEventControlEvent) => void): () => void {
+    this.draftListeners.add(listener);
+    return () => {
+      this.draftListeners.delete(listener);
+    };
+  }
+
   onArticleMetaUpdated(listener: (event: ArticleMetaUpdatedControlEvent) => void): () => void {
     this.articleMetaListeners.add(listener);
     return () => {
@@ -386,6 +398,7 @@ export class BunWebSocketProvider implements BoardSyncProvider {
     this.articleChannels.clear();
     this.stateListeners.clear();
     this.commentListeners.clear();
+    this.draftListeners.clear();
     this.articleMetaListeners.clear();
   }
 
@@ -1088,6 +1101,23 @@ export class BunWebSocketProvider implements BoardSyncProvider {
       case 'draft_notification':
         this.options.onDraftNotification?.(event);
         break;
+      case 'draft_event': {
+        if (typeof event.activeDraftCount === 'number' && Number.isFinite(event.activeDraftCount)) {
+          this.updateState({ activeDraftCount: Math.max(0, event.activeDraftCount) });
+        }
+        if (
+          typeof event.revision === 'number' &&
+          Number.isInteger(event.revision) &&
+          event.revision > 0
+        ) {
+          this.options.onBoardRevision?.(event.revision, event.boardId ?? this.boardId);
+        }
+        this.options.onDraftEvent?.(event);
+        for (const listener of this.draftListeners) {
+          listener(event);
+        }
+        break;
+      }
       case 'error':
         this.options.onError?.(event);
         if (event.code === 'forbidden_claim_seat' || event.code === 'seat_readonly_overflow') {
@@ -1152,6 +1182,9 @@ export class BunWebSocketProvider implements BoardSyncProvider {
       claimingSeat: false,
       isPremium: Boolean(event.isPremium),
       accessRevokedReason: null,
+      ...(typeof event.activeDraftCount === 'number' && Number.isFinite(event.activeDraftCount)
+        ? { activeDraftCount: Math.max(0, event.activeDraftCount) }
+        : {}),
     });
 
     // Broadcast authoritative initial presence immediately so peers see us online in the avatar stack.

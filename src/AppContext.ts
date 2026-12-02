@@ -2,11 +2,17 @@ import type { JSONContent } from '@tiptap/core';
 import { createContext, useContext } from 'react';
 import type { BoardShape, BoardSnapshot, BoardStyle, Language, Point, Tool } from './types';
 import type {
+  ArticleDraftDiffEntry,
+  BoardDraftDetail,
+  BoardDraftSummary,
   BoardRole,
   CollaboratorPresence,
   CommentControlEvent,
+  DraftConflictResolution,
+  DraftThreeWayDiffResult,
   EffectiveMode,
   SeatMode,
+  ShapeDiffItem,
 } from './types/collaboration';
 import type { BoardCollaborationStore, BunWebSocketProvider } from '@/features/collaboration';
 import type {
@@ -52,6 +58,42 @@ export type AppContextValue = {
   onClaimEditSeat: () => void;
   onCursorWorldMove: (point: Point | null) => void;
   subscribeCommentEvent: (listener: (event: CommentControlEvent) => void) => () => void;
+
+  // Phase 2: Human-AI Draft Review, Visual Diff & AI Preference
+  activeDrafts: BoardDraftSummary[];
+  activeDraftCount: number;
+  draftReviewOpen: boolean;
+  draftReviewMode: 'draft' | 'version';
+  activeDraftDetail: BoardDraftDetail | null;
+  versionDiffMeta: {
+    versionId: string;
+    label: string;
+    revision: number;
+    createdAt?: string;
+  } | null;
+  activeDiffResult: DraftThreeWayDiffResult | null;
+  selectedDiffShapeIds: ReadonlySet<string>;
+  selectedDiffArticleIds: ReadonlySet<string>;
+  diffConflictResolutions: Readonly<Record<string, DraftConflictResolution>>;
+  focusedDiffShapeId: string | null;
+  draftActionBusy: boolean;
+  canReviewDraft: boolean;
+  activeArticleDiff: ArticleDraftDiffEntry | null;
+  alwaysPreviewAiDraft: boolean;
+  onToggleAlwaysPreviewAiDraft: () => void;
+  onOpenDraftReview: (draftId?: string) => void;
+  onExitDraftReview: () => void;
+  onToggleDiffShapeIncluded: (shapeId: string) => void;
+  onToggleAllDiffShapes: (selectAll: boolean) => void;
+  onToggleDiffArticleIncluded: (articleId: string) => void;
+  onResolveDiffConflict: (shapeId: string, resolution: DraftConflictResolution) => void;
+  onFocusDiffShape: (item: ShapeDiffItem) => void;
+  onOpenArticleDiff: (entry: ArticleDraftDiffEntry) => void;
+  onCloseArticleDiff: () => void;
+  onMergeActiveDraft: () => void | Promise<void>;
+  onRequestChangesActiveDraft: (reviewNote: string) => void | Promise<void>;
+  onDiscardActiveDraft: () => void | Promise<void>;
+  onRestorePreviewedVersion: () => void | Promise<void>;
 
   // Workspace scope
   workspaceId: string;

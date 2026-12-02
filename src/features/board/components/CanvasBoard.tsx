@@ -172,6 +172,8 @@ export function CanvasBoard({
   onOpenPdfPage,
   onActiveGestureChange,
   onCursorWorldMove,
+  diffDimActive = false,
+  diffHighlightedShapeIds,
 }: CanvasBoardProps) {
   const canvasInstructionsId = useId();
   const activeTool: Tool = readOnly ? 'hand' : activeToolProp;
@@ -2615,6 +2617,7 @@ export function CanvasBoard({
               image={shape.type === 'image' ? loadedImages[shape.id] : undefined}
               connectorPoints={shape.type === 'connector' ? connectorPointsById.get(shape.id) : undefined}
               erasing={erasingIds.has(shape.id)}
+              dimmed={diffDimActive && !diffHighlightedShapeIds?.has(shape.id)}
               emptyArticleText={t.emptyArticle}
               openArticleText={t.doubleClickOpenArticle}
               callbacks={shapeCallbacks}

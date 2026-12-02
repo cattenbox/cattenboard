@@ -1,9 +1,26 @@
 import type { JSONContent } from '@tiptap/core';
 import { DEFAULT_BOARD_STYLE } from '@/features/board/defaultStyle';
 import {
+  applyDraftEventToList,
+  applyDraftMergeLocally,
   BunWebSocketProvider,
+  computeThreeWayShapeDiff,
+  computeTwoWayShapeDiff,
+  countActiveHumanCollaborators,
+  createBoardDraft,
   flushBoard,
+  getBoardDraft,
+  getShapeRecordWorldBounds,
+  isDraftLimitReachedError,
+  isUnresolvedConflictsError,
+  listBoardDrafts,
+  mergeBoardDraft,
+  readAlwaysPreviewAiDraftPref,
+  rejectBoardDraft,
+  shouldApplyDraftMergeLocally,
+  shouldPreferAiDraft,
   useBoardCollaborationStore,
+  writeAlwaysPreviewAiDraftPref,
   type CollabRoomRuntimeState,
 } from '@/features/collaboration';
 import {
@@ -88,6 +105,7 @@ import type {
   BoardShape,
   BoardSnapshot,
   BoardStyle,
+  BoardVersionSummary,
   Language,
   Point,
   Tool,
@@ -95,9 +113,17 @@ import type {
 } from './types';
 import {
   canCommentBoard,
+  canReviewDraft as canRoleReviewDraft,
+  type ArticleDraftDiffEntry,
+  type BoardDraftDetail,
+  type BoardDraftSummary,
   type CollaboratorPresence,
   type CommentControlEvent,
+  type DraftConflictResolution,
+  type DraftEventControlEvent,
+  type DraftThreeWayDiffResult,
   type SeatMode,
+  type ShapeDiffItem,
 } from './types/collaboration';
 
 const AUTOSAVE_DELAY_MS = 1400;
@@ -188,6 +214,35 @@ export function App() {
   const commentListenersRef = useRef<Set<(event: CommentControlEvent) => void>>(new Set());
   const collabProviderRef = useRef<BunWebSocketProvider | null>(null);
   collabProviderRef.current = collabProvider;
+
+  // Phase 2: Draft Review, Visual Diff & AI Preference state
+  const [alwaysPreviewAiDraft, setAlwaysPreviewAiDraft] = useState<boolean>(() =>
+    readAlwaysPreviewAiDraftPref(),
+  );
+  const [activeDrafts, setActiveDrafts] = useState<BoardDraftSummary[]>([]);
+  const [draftReviewOpen, setDraftReviewOpen] = useState(false);
+  const [draftReviewMode, setDraftReviewMode] = useState<'draft' | 'version'>('draft');
+  const [activeDraftDetail, setActiveDraftDetail] = useState<BoardDraftDetail | null>(null);
+  const [serverConflictDiffPlan, setServerConflictDiffPlan] =
+    useState<DraftThreeWayDiffResult | null>(null);
+  const [versionDiffMeta, setVersionDiffMeta] = useState<{
+    versionId: string;
+    label: string;
+    revision: number;
+    createdAt?: string;
+  } | null>(null);
+  const [versionDiffSnapshot, setVersionDiffSnapshot] = useState<BoardSnapshot | null>(null);
+  const [selectedDiffShapeIds, setSelectedDiffShapeIds] = useState<Set<string>>(new Set());
+  const [selectedDiffArticleIds, setSelectedDiffArticleIds] = useState<Set<string>>(new Set());
+  const [diffConflictResolutions, setDiffConflictResolutions] = useState<
+    Record<string, DraftConflictResolution>
+  >({});
+  const [focusedDiffShapeId, setFocusedDiffShapeId] = useState<string | null>(null);
+  const [draftActionBusy, setDraftActionBusy] = useState(false);
+  const [activeArticleDiff, setActiveArticleDiff] = useState<ArticleDraftDiffEntry | null>(null);
+  const activeDraftIdRef = useRef<string | null>(null);
+  activeDraftIdRef.current = activeDraftDetail?.draftId ?? null;
+  const openDraftReviewRef = useRef<(draftId?: string) => Promise<void>>(async () => {});
 
   const [scale, setScale] = useState(1);
   const [position, setPosition] = useState<Point>({
@@ -392,6 +447,25 @@ export function App() {
           listener(event);
         }
       },
+      onDraftEvent: (event: DraftEventControlEvent) => {
+        setActiveDrafts((prev) => applyDraftEventToList(prev, event));
+        if (activeDraftIdRef.current && event.draft.draftId === activeDraftIdRef.current) {
+          if (event.action === 'merged' || event.action === 'discarded') {
+            setDraftReviewOpen(false);
+            setActiveDraftDetail(null);
+            setActiveArticleDiff(null);
+            setServerConflictDiffPlan(null);
+            notify(
+              event.action === 'merged'
+                ? tRef.current.draftMergedSuccess
+                : tRef.current.draftDiscardedSuccess,
+              'info',
+            );
+          } else {
+            void openDraftReviewRef.current(event.draft.draftId);
+          }
+        }
+      },
       onAccessRevoked: (notice) => {
         if (notice.hasUnsyncedChanges) {
           setRecoveryDialog({
@@ -584,6 +658,546 @@ export function App() {
     };
   }, []);
 
+  // ── Phase 2: Human-AI Draft Review, Visual Diff & AI Preference ──
+
+  const handleToggleAlwaysPreviewAiDraft = useCallback(() => {
+    setAlwaysPreviewAiDraft((prev) => {
+      const next = !prev;
+      writeAlwaysPreviewAiDraftPref(next);
+      return next;
+    });
+  }, []);
+
+  const activeHumanCollaboratorCount = useMemo(
+    () => countActiveHumanCollaborators(collabOnlineCollaborators),
+    [collabOnlineCollaborators],
+  );
+
+  const preferAiDraft = useMemo(
+    () =>
+      shouldPreferAiDraft({
+        alwaysPreviewAiDraft,
+        activeHumanCollaboratorCount,
+      }),
+    [activeHumanCollaboratorCount, alwaysPreviewAiDraft],
+  );
+
+  const canReviewDraft = useMemo(() => {
+    if (!remoteSyncActive) return !collabReadOnly;
+    return canRoleReviewDraft(collabRole) && collabEffectiveMode === 'edit';
+  }, [collabEffectiveMode, collabReadOnly, collabRole, remoteSyncActive]);
+
+  const activeDraftCount = Math.max(
+    activeDrafts.length,
+    collabRuntimeState?.activeDraftCount ?? 0,
+  );
+
+  const buildDraftApiScope = useCallback(
+    () => ({
+      apiEndpoint,
+      getToken: authEnabled && isSignedIn ? getActiveWorkspaceToken : undefined,
+      boardOwnerId: activeBoardOwnerId,
+      shareToken: activeShareToken,
+      callerOrgId: orgId,
+    }),
+    [activeBoardOwnerId, activeShareToken, apiEndpoint, authEnabled, getActiveWorkspaceToken, isSignedIn, orgId],
+  );
+
+  const refreshActiveDrafts = useCallback(
+    async (targetBoardId = currentBoardIdRef.current) => {
+      if (!canUseRealtimeApi || !apiEndpoint || !targetBoardId) return [];
+      if (!isSignedIn && !activeShareToken) return [];
+      try {
+        const res = await listBoardDrafts(targetBoardId, {
+          ...buildDraftApiScope(),
+          status: 'active',
+        });
+        const list = Array.isArray(res.drafts) ? res.drafts : [];
+        if (currentBoardIdRef.current === targetBoardId) {
+          setActiveDrafts(list);
+        }
+        return list;
+      } catch {
+        return [];
+      }
+    },
+    [activeShareToken, apiEndpoint, buildDraftApiScope, canUseRealtimeApi, isSignedIn],
+  );
+
+  // Automatically load pending drafts whenever a cloud-backed board is active
+  useEffect(() => {
+    if (!boardRouteActive || !canUseRealtimeApi || !apiEndpoint) {
+      setActiveDrafts([]);
+      return;
+    }
+    if (!isSignedIn && !activeShareToken) return;
+    void refreshActiveDrafts(boardId);
+  }, [activeShareToken, apiEndpoint, boardId, boardRouteActive, canUseRealtimeApi, isSignedIn, refreshActiveDrafts]);
+
+  const activeDiffResult = useMemo<DraftThreeWayDiffResult | null>(() => {
+    if (!draftReviewOpen) return null;
+    if (draftReviewMode === 'version' && versionDiffSnapshot) {
+      return computeTwoWayShapeDiff(
+        versionDiffSnapshot.shapes,
+        shapes,
+        versionDiffMeta?.revision ?? 0,
+      );
+    }
+    if (draftReviewMode === 'draft' && activeDraftDetail) {
+      if (serverConflictDiffPlan) {
+        return serverConflictDiffPlan;
+      }
+      const baseShapes = Array.isArray(activeDraftDetail.baseSnapshot?.shapes)
+        ? activeDraftDetail.baseSnapshot.shapes
+        : [];
+      const draftShapes = Array.isArray(activeDraftDetail.draftSnapshot?.shapes)
+        ? activeDraftDetail.draftSnapshot.shapes
+        : [];
+      const liveDiff = computeThreeWayShapeDiff(
+        baseShapes,
+        draftShapes,
+        shapes,
+        activeDraftDetail.diffPlan?.currentMainRevision ?? activeDraftDetail.baseRevision,
+      );
+      return liveDiff;
+    }
+    return null;
+  }, [
+    activeDraftDetail,
+    draftReviewMode,
+    draftReviewOpen,
+    serverConflictDiffPlan,
+    shapes,
+    versionDiffMeta?.revision,
+    versionDiffSnapshot,
+  ]);
+
+  const handleExitDraftReview = useCallback(() => {
+    setDraftReviewOpen(false);
+    setActiveDraftDetail(null);
+    setServerConflictDiffPlan(null);
+    setVersionDiffMeta(null);
+    setVersionDiffSnapshot(null);
+    setFocusedDiffShapeId(null);
+    setActiveArticleDiff(null);
+  }, []);
+
+  const initializeDraftSelection = useCallback(
+    (detail: BoardDraftDetail, currentLiveShapes: readonly BoardShape[]) => {
+      const baseShapes = Array.isArray(detail.baseSnapshot?.shapes)
+        ? detail.baseSnapshot.shapes
+        : [];
+      const draftShapes = Array.isArray(detail.draftSnapshot?.shapes)
+        ? detail.draftSnapshot.shapes
+        : [];
+      const computed =
+        detail.diffPlan && detail.diffPlan.items.length > 0
+          ? detail.diffPlan
+          : computeThreeWayShapeDiff(baseShapes, draftShapes, currentLiveShapes, detail.baseRevision);
+      setSelectedDiffShapeIds(new Set(computed.items.map((item) => item.shapeId)));
+      setSelectedDiffArticleIds(
+        new Set((detail.articleDiffs ?? []).map((entry) => entry.articleId)),
+      );
+      setDiffConflictResolutions({});
+      setFocusedDiffShapeId(computed.items[0]?.shapeId ?? null);
+    },
+    [],
+  );
+
+  const handleOpenDraftReview = useCallback(
+    async (targetDraftId?: string) => {
+      if (!apiEndpoint || !boardId) return;
+      setDraftActionBusy(true);
+      try {
+        let resolvedId = targetDraftId;
+        if (!resolvedId) {
+          const list = activeDrafts.length > 0 ? activeDrafts : await refreshActiveDrafts(boardId);
+          resolvedId = list[0]?.draftId;
+        }
+        if (!resolvedId) {
+          notify(tRef.current.draftListEmpty, 'info');
+          return;
+        }
+        const res = await getBoardDraft(boardId, resolvedId, buildDraftApiScope());
+        const detail = res.draft;
+        setDraftReviewMode('draft');
+        setVersionDiffMeta(null);
+        setVersionDiffSnapshot(null);
+        setServerConflictDiffPlan(null);
+        setActiveDraftDetail(detail);
+        initializeDraftSelection(detail, getShapes());
+        setDraftReviewOpen(true);
+        setSelectedIds([]);
+        setActiveArticleDiff(null);
+      } catch {
+        notify(tRef.current.loadFailed, 'error');
+      } finally {
+        setDraftActionBusy(false);
+      }
+    },
+    [
+      activeDrafts,
+      apiEndpoint,
+      boardId,
+      buildDraftApiScope,
+      getShapes,
+      initializeDraftSelection,
+      notify,
+      refreshActiveDrafts,
+    ],
+  );
+  openDraftReviewRef.current = handleOpenDraftReview;
+
+  const handlePreviewVersionDiff = useCallback(
+    (version: BoardVersionSummary, targetSnapshot: BoardSnapshot) => {
+      const diff = computeTwoWayShapeDiff(targetSnapshot.shapes, getShapes(), version.revision);
+      setDraftReviewMode('version');
+      setActiveDraftDetail(null);
+      setServerConflictDiffPlan(null);
+      setActiveArticleDiff(null);
+      setVersionDiffMeta({
+        versionId: version.versionId,
+        label: version.label,
+        revision: version.revision,
+        createdAt: version.createdAt,
+      });
+      setVersionDiffSnapshot(targetSnapshot);
+      setSelectedDiffShapeIds(new Set(diff.items.map((item) => item.shapeId)));
+      setSelectedDiffArticleIds(new Set());
+      setDiffConflictResolutions({});
+      setFocusedDiffShapeId(diff.items[0]?.shapeId ?? null);
+      setDraftReviewOpen(true);
+      setSelectedIds([]);
+    },
+    [getShapes],
+  );
+
+  const handleToggleDiffShapeIncluded = useCallback((shapeId: string) => {
+    setSelectedDiffShapeIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(shapeId)) next.delete(shapeId);
+      else next.add(shapeId);
+      return next;
+    });
+  }, []);
+
+  const handleToggleAllDiffShapes = useCallback(
+    (selectAll: boolean) => {
+      if (!activeDiffResult) return;
+      setSelectedDiffShapeIds(
+        selectAll ? new Set(activeDiffResult.items.map((item) => item.shapeId)) : new Set(),
+      );
+    },
+    [activeDiffResult],
+  );
+
+  const handleToggleDiffArticleIncluded = useCallback((articleId: string) => {
+    setSelectedDiffArticleIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(articleId)) next.delete(articleId);
+      else next.add(articleId);
+      return next;
+    });
+  }, []);
+
+  const handleResolveDiffConflict = useCallback(
+    (shapeId: string, resolution: DraftConflictResolution) => {
+      setDiffConflictResolutions((prev) => ({ ...prev, [shapeId]: resolution }));
+    },
+    [],
+  );
+
+  const handleFocusDiffShape = useCallback(
+    (item: ShapeDiffItem) => {
+      setFocusedDiffShapeId(item.shapeId);
+      const bounds = getShapeRecordWorldBounds(
+        item.draftShape ?? item.mainShape ?? item.baseShape,
+      );
+      if (!bounds) return;
+      const centerX = bounds.x + bounds.width / 2;
+      const centerY = bounds.y + bounds.height / 2;
+      const nextScale = Math.min(1.5, Math.max(scale, 0.85));
+      const leftInset = 368;
+      const rightInset = splitArticleId || activeArticleDiff ? splitPaneWidth + 24 : 24;
+      const usableW = Math.max(320, window.innerWidth - leftInset - rightInset);
+      const viewportCenterX = leftInset + usableW / 2;
+      const viewportCenterY = window.innerHeight / 2;
+      setFollowingUserId((prev) => (prev !== null ? null : prev));
+      setScale(nextScale);
+      setPosition({
+        x: viewportCenterX - centerX * nextScale,
+        y: viewportCenterY - centerY * nextScale,
+      });
+    },
+    [activeArticleDiff, scale, splitArticleId, splitPaneWidth],
+  );
+
+  const handleOpenArticleDiff = useCallback((entry: ArticleDraftDiffEntry) => {
+    setActiveArticleDiff(entry);
+  }, []);
+
+  const handleCloseArticleDiff = useCallback(() => {
+    setActiveArticleDiff(null);
+  }, []);
+
+  const handleDraftLimitReached = useCallback(() => {
+    toast.warning(tRef.current.draftLimitReachedTitle, {
+      description: tRef.current.draftLimitReachedBody,
+      action: {
+        label: tRef.current.collabUpgradeCta,
+        onClick: () => setBillingModalOpen(true),
+      },
+    });
+  }, []);
+
+  const handleRoutedToDraft = useCallback(
+    (draftSummary: BoardDraftSummary) => {
+      setActiveDrafts((prev) =>
+        applyDraftEventToList(prev, { action: 'ready_for_review', draft: draftSummary }),
+      );
+      toast.info(tRef.current.draftSavedToIsolatedToast, {
+        action: {
+          label: tRef.current.draftReviewDiffAction,
+          onClick: () => {
+            void openDraftReviewRef.current(draftSummary.draftId);
+          },
+        },
+      });
+    },
+    [],
+  );
+
+  const showAiDirectWriteUndoToast = useCallback(
+    (message: string) => {
+      toast.success(message, {
+        action: {
+          label: tRef.current.draftUndoAction,
+          onClick: () => {
+            if (undoHistory()) setSelectedId(undefined);
+          },
+        },
+      });
+    },
+    [setSelectedId, undoHistory],
+  );
+
+  const handleMergeActiveDraft = useCallback(async () => {
+    if (!activeDraftDetail || !activeDiffResult || !canReviewDraft || draftActionBusy) return;
+    setDraftActionBusy(true);
+    try {
+      const acceptedShapeIds = activeDiffResult.items
+        .filter((item) => selectedDiffShapeIds.has(item.shapeId))
+        .map((item) => item.shapeId);
+      const excludedShapeIds = activeDiffResult.items
+        .filter((item) => !selectedDiffShapeIds.has(item.shapeId))
+        .map((item) => item.shapeId);
+      const acceptedArticleIds = (activeDraftDetail.articleDiffs ?? [])
+        .filter((entry) => selectedDiffArticleIds.has(entry.articleId))
+        .map((entry) => entry.articleId);
+
+      const res = await mergeBoardDraft(
+        boardId,
+        activeDraftDetail.draftId,
+        {
+          acceptedShapeIds,
+          excludedShapeIds,
+          conflictResolutions: diffConflictResolutions,
+          acceptedArticleIds,
+        },
+        buildDraftApiScope(),
+      );
+
+      if (typeof res.revision === 'number') {
+        boardSaveClient.setRevision(boardId, res.revision);
+      }
+
+      // CRITICAL YJS CLOCK RULE:
+      // When WS is connected, NEVER call collabStore.resetShapes(..., HYDRATE_ORIGIN);
+      // let the server's authoritative WS 0x00 transaction update collabStore!
+      const applyLocally = shouldApplyDraftMergeLocally({
+        remoteSyncActive,
+        wsStatus: collabProviderRef.current?.getState().status,
+      });
+
+      if (applyLocally) {
+        const nextShapes =
+          res.snapshot && Array.isArray(res.snapshot.shapes)
+            ? res.snapshot.shapes
+            : applyDraftMergeLocally(getShapes(), activeDiffResult.items, {
+                acceptedShapeIds: selectedDiffShapeIds,
+                conflictResolutions: diffConflictResolutions,
+              });
+        commitShapes(enforceFrameStackingOrder(nextShapes));
+      }
+
+      setActiveDrafts((prev) =>
+        prev.filter((item) => item.draftId !== activeDraftDetail.draftId),
+      );
+      handleExitDraftReview();
+      notify(tRef.current.draftMergedSuccess, 'success');
+      void refreshActiveDrafts(boardId);
+    } catch (error) {
+      if (isUnresolvedConflictsError(error) && error.diffPlan) {
+        setServerConflictDiffPlan(error.diffPlan);
+        setSelectedDiffShapeIds((prev) => {
+          const next = new Set(prev);
+          for (const item of error.diffPlan!.items) {
+            if (item.kind === 'conflict') next.add(item.shapeId);
+          }
+          return next;
+        });
+        notify(tRef.current.draftMergeConflictRefresh, 'warning');
+      } else {
+        notify(tRef.current.saveFailed, 'error');
+      }
+    } finally {
+      setDraftActionBusy(false);
+    }
+  }, [
+    activeDiffResult,
+    activeDraftDetail,
+    boardId,
+    buildDraftApiScope,
+    canReviewDraft,
+    commitShapes,
+    diffConflictResolutions,
+    draftActionBusy,
+    getShapes,
+    handleExitDraftReview,
+    notify,
+    refreshActiveDrafts,
+    remoteSyncActive,
+    selectedDiffArticleIds,
+    selectedDiffShapeIds,
+  ]);
+
+  const handleRequestChangesActiveDraft = useCallback(
+    async (reviewNote: string) => {
+      if (!activeDraftDetail || !canReviewDraft || draftActionBusy) return;
+      setDraftActionBusy(true);
+      try {
+        const res = await rejectBoardDraft(
+          boardId,
+          activeDraftDetail.draftId,
+          { reviewNote, discard: false },
+          buildDraftApiScope(),
+        );
+        if (res.draft) {
+          setActiveDrafts((prev) =>
+            applyDraftEventToList(prev, { action: 'changes_requested', draft: res.draft }),
+          );
+          setActiveDraftDetail((prev) =>
+            prev ? { ...prev, status: res.draft.status, reviewNote: res.draft.reviewNote } : prev,
+          );
+        }
+        notify(tRef.current.draftRequestChangesSuccess, 'info');
+      } catch {
+        notify(tRef.current.saveFailed, 'error');
+      } finally {
+        setDraftActionBusy(false);
+      }
+    },
+    [activeDraftDetail, boardId, buildDraftApiScope, canReviewDraft, draftActionBusy, notify],
+  );
+
+  const handleDiscardActiveDraft = useCallback(async () => {
+    if (!activeDraftDetail || !canReviewDraft || draftActionBusy) return;
+    setDraftActionBusy(true);
+    try {
+      await rejectBoardDraft(
+        boardId,
+        activeDraftDetail.draftId,
+        { discard: true },
+        buildDraftApiScope(),
+      );
+      setActiveDrafts((prev) =>
+        prev.filter((item) => item.draftId !== activeDraftDetail.draftId),
+      );
+      handleExitDraftReview();
+      notify(tRef.current.draftDiscardedSuccess, 'success');
+    } catch {
+      notify(tRef.current.saveFailed, 'error');
+    } finally {
+      setDraftActionBusy(false);
+    }
+  }, [
+    activeDraftDetail,
+    boardId,
+    buildDraftApiScope,
+    canReviewDraft,
+    draftActionBusy,
+    handleExitDraftReview,
+    notify,
+  ]);
+
+  const handleRestorePreviewedVersion = useCallback(async () => {
+    if (!versionDiffMeta || !versionDiffSnapshot || !canReviewDraft || draftActionBusy) return;
+    if (!apiEndpoint || !isSignedIn) {
+      commitShapes(versionDiffSnapshot.shapes);
+      handleExitDraftReview();
+      notify(tRef.current.versionRestored, 'success');
+      return;
+    }
+    setDraftActionBusy(true);
+    try {
+      const token = await getActiveWorkspaceToken();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      if (activeShareToken) headers['X-Share-Token'] = activeShareToken;
+      const response = await fetch(
+        `${apiEndpoint.replace(/\/$/, '')}/boards/${encodeURIComponent(boardId)}/versions/${encodeURIComponent(versionDiffMeta.versionId)}/restore`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            workspaceId: callerWorkspaceId,
+            ...(activeBoardOwnerId ? { boardOwnerId: activeBoardOwnerId } : {}),
+            ...(activeShareToken ? { shareToken: activeShareToken } : {}),
+          }),
+        },
+      );
+      if (!response.ok) throw new Error('Restore failed');
+      const data = (await response.json()) as {
+        snapshot?: BoardSnapshot;
+        revision?: number;
+        board?: { snapshot?: BoardSnapshot; revision?: number };
+      };
+      const restoredSnapshot = data.snapshot ?? data.board?.snapshot ?? versionDiffSnapshot;
+      const restoredRevision = data.revision ?? data.board?.revision ?? versionDiffMeta.revision;
+      boardSaveClient.setRevision(boardId, restoredRevision);
+      if (
+        shouldApplyDraftMergeLocally({
+          remoteSyncActive,
+          wsStatus: collabProviderRef.current?.getState().status,
+        })
+      ) {
+        commitShapes(restoredSnapshot.shapes);
+      }
+      handleExitDraftReview();
+      notify(tRef.current.versionRestored, 'success');
+    } catch {
+      notify(tRef.current.saveFailed, 'error');
+    } finally {
+      setDraftActionBusy(false);
+    }
+  }, [
+    activeBoardOwnerId,
+    activeShareToken,
+    apiEndpoint,
+    boardId,
+    callerWorkspaceId,
+    canReviewDraft,
+    commitShapes,
+    draftActionBusy,
+    getActiveWorkspaceToken,
+    handleExitDraftReview,
+    isSignedIn,
+    notify,
+    remoteSyncActive,
+    versionDiffMeta,
+    versionDiffSnapshot,
+  ]);
+
   const getVisibleBoardCenter = useCallback((): Point => {
     const rightInset = splitArticleId ? splitPaneWidth + 24 : 0;
     const usableW = Math.max(320, window.innerWidth - rightInset);
@@ -648,8 +1262,10 @@ export function App() {
     setActiveBoardOwnerId(undefined);
     setActiveShareToken(undefined);
     setFollowingUserId(null);
+    setActiveDrafts([]);
+    handleExitDraftReview();
     pendingLocalBoardIdRef.current = null;
-  }, []);
+  }, [handleExitDraftReview]);
 
   const clearBoardConflict = useCallback(() => {
     boardConflictRef.current = false;
@@ -1541,33 +2157,90 @@ export function App() {
     notify(t.aiClustering, 'loading');
     try {
       const token = await getActiveWorkspaceToken();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(activeShareToken ? { 'X-Share-Token': activeShareToken } : {}),
+      };
       const response = await fetch(`${apiEndpoint.replace(/\/$/, '')}/boards/ai-cluster`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({ items, language, workspaceId, projectId }),
+        headers,
+        body: JSON.stringify({
+          items,
+          language,
+          workspaceId,
+          projectId,
+          boardId,
+          ...(activeBoardOwnerId ? { boardOwnerId: activeBoardOwnerId } : {}),
+          preferDraft: preferAiDraft,
+        }),
       });
       if (!response.ok) {
+        if (response.status === 402) {
+          let errPayload: { code?: string; error?: string } | undefined;
+          try {
+            errPayload = (await response.clone().json()) as { code?: string; error?: string };
+          } catch {
+            errPayload = undefined;
+          }
+          if (errPayload?.code === 'draft_limit_reached' || errPayload?.error === 'draft_limit_reached') {
+            handleDraftLimitReached();
+            return;
+          }
+        }
         const msg = await readAiErrorMessage(response, t.boardGenerateFailed, t, handleUsageLimitExceeded);
         throw new Error(msg);
       }
       const data = (await response.json()) as {
+        routedToDraft?: boolean;
+        draft?: BoardDraftSummary;
         clusters?: AiClusterGroupInput[];
         summary?: string;
         actionItems?: string[];
       };
+      if (data.routedToDraft && data.draft) {
+        handleRoutedToDraft(data.draft);
+        return;
+      }
+
+      const currentShapes = getShapes();
       const result = applyAiClustersToShapes(
-        getShapes(),
+        currentShapes,
         data.clusters ?? [],
         data.summary,
         data.actionItems,
         createShapeId,
       );
+
+      if (preferAiDraft && authEnabled && isSignedIn && apiEndpoint) {
+        try {
+          const created = await createBoardDraft(
+            boardId,
+            {
+              title: t.aiClustered,
+              summary: data.summary || '',
+              status: 'ready_for_review',
+              actorType: 'ai_builtin',
+              actorName: 'Cattenbox AI',
+              baseSnapshot: { shapes: currentShapes, title: boardName },
+              draftSnapshot: { shapes: result.shapes, title: boardName },
+            },
+            buildDraftApiScope(),
+          );
+          handleRoutedToDraft(created.draft);
+          return;
+        } catch (draftErr) {
+          if (isDraftLimitReachedError(draftErr)) {
+            handleDraftLimitReached();
+            return;
+          }
+          throw draftErr;
+        }
+      }
+
       commitShapes(result.shapes);
       if (result.createdFrameIds.length > 0) setSelectedIds(result.createdFrameIds);
-      notify(t.aiClustered, 'success');
+      showAiDirectWriteUndoToast(t.aiClustered);
     } catch (err) {
       notify(err instanceof Error ? err.message : t.boardGenerateFailed, 'error');
     }
@@ -1606,33 +2279,113 @@ export function App() {
     notify(t.aiSynthesizingArticle, 'loading');
     try {
       const token = await getActiveWorkspaceToken();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(activeShareToken ? { 'X-Share-Token': activeShareToken } : {}),
+      };
       const response = await fetch(`${apiEndpoint.replace(/\/$/, '')}/boards/ai-synthesize-article`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({ boardName, nodes, edges, language, workspaceId, projectId }),
+        headers,
+        body: JSON.stringify({
+          boardName,
+          nodes,
+          edges,
+          language,
+          workspaceId,
+          projectId,
+          boardId,
+          ...(activeBoardOwnerId ? { boardOwnerId: activeBoardOwnerId } : {}),
+          preferDraft: preferAiDraft,
+        }),
       });
       if (!response.ok) {
+        if (response.status === 402) {
+          let errPayload: { code?: string; error?: string } | undefined;
+          try {
+            errPayload = (await response.clone().json()) as { code?: string; error?: string };
+          } catch {
+            errPayload = undefined;
+          }
+          if (errPayload?.code === 'draft_limit_reached' || errPayload?.error === 'draft_limit_reached') {
+            handleDraftLimitReached();
+            return;
+          }
+        }
         const msg = await readAiErrorMessage(response, t.contentGenerateFailed, t, handleUsageLimitExceeded);
         throw new Error(msg);
       }
       const data = (await response.json()) as {
+        routedToDraft?: boolean;
+        draft?: BoardDraftSummary;
         title?: string;
         excerpt?: string;
         markdown?: string;
         content?: JSONContent;
       };
+      if (data.routedToDraft && data.draft) {
+        handleRoutedToDraft(data.draft);
+        return;
+      }
+
       const newArticleId = createArticleId();
       const draftTitle = data.title?.trim() || `${boardName} - Notes`;
       const draftContent: JSONContent =
         data.content ?? { type: 'doc', content: textToArticleBlocks(data.markdown || '') };
       const draftExcerpt = data.excerpt || makeExcerpt(data.markdown || '');
+      const currentShapes = getShapes();
+      const spot = findFreeCanvasSpot(currentShapes, getVisibleBoardCenter(), { width: 320, height: 180 });
+
+      if (preferAiDraft && authEnabled && isSignedIn && apiEndpoint) {
+        const cardWidth = ARTICLE_REFERENCE_WIDTH;
+        const cardHeight = getArticleReferenceLayout({ title: draftTitle, width: cardWidth }).height;
+        const proposedArticleShape: BoardShape = {
+          id: `article-${newArticleId}`,
+          type: 'article',
+          x: spot.x - cardWidth / 2,
+          y: spot.y - cardHeight / 2,
+          width: cardWidth,
+          height: cardHeight,
+          articleId: newArticleId,
+          title: draftTitle,
+          excerpt: draftExcerpt,
+        };
+        try {
+          const created = await createBoardDraft(
+            boardId,
+            {
+              title: draftTitle,
+              summary: draftExcerpt,
+              status: 'ready_for_review',
+              actorType: 'ai_builtin',
+              actorName: 'Cattenbox AI',
+              baseSnapshot: { shapes: currentShapes, title: boardName },
+              draftSnapshot: { shapes: [...currentShapes, proposedArticleShape], title: boardName },
+              articleDiffs: [
+                {
+                  articleId: newArticleId,
+                  title: draftTitle,
+                  baseMarkdown: '',
+                  draftMarkdown: data.markdown || '',
+                  draftContentJson: draftContent,
+                },
+              ],
+            },
+            buildDraftApiScope(),
+          );
+          handleRoutedToDraft(created.draft);
+          return;
+        } catch (draftErr) {
+          if (isDraftLimitReachedError(draftErr)) {
+            handleDraftLimitReached();
+            return;
+          }
+          throw draftErr;
+        }
+      }
 
       setSplitInitialDraft({ title: draftTitle, content: draftContent });
       setSplitArticleId(newArticleId);
-      const spot = findFreeCanvasSpot(getShapes(), getVisibleBoardCenter(), { width: 320, height: 180 });
       insertArticleReference(
         {
           articleId: newArticleId,
@@ -1643,7 +2396,7 @@ export function App() {
         },
         spot,
       );
-      notify(t.aiSynthesizedArticle, 'success');
+      showAiDirectWriteUndoToast(t.aiSynthesizedArticle);
     } catch (err) {
       notify(err instanceof Error ? err.message : t.contentGenerateFailed, 'error');
     }
@@ -2094,11 +2847,34 @@ export function App() {
       return;
     }
 
+    const onBoardEditor = window.location.pathname.startsWith('/boards/');
+    const insertIntoCurrent = onBoardEditor && aiBoardInsertCurrent;
     notify(t.generatingBoard, 'loading');
     generateBoardMutation.mutate(
-      { prompt, language, agentId: aiBoardAgentId, workspaceId, projectId },
       {
-        onSuccess: (data) => {
+        prompt,
+        language,
+        agentId: aiBoardAgentId,
+        workspaceId,
+        projectId,
+        ...(insertIntoCurrent
+          ? {
+              boardId,
+              ...(activeBoardOwnerId ? { boardOwnerId: activeBoardOwnerId } : {}),
+              ...(activeShareToken ? { shareToken: activeShareToken } : {}),
+              preferDraft: preferAiDraft,
+            }
+          : {}),
+      },
+      {
+        onSuccess: async (data) => {
+          if (data.routedToDraft && data.draft) {
+            setAiBoardPrompt('');
+            setAiBoardOpen(false);
+            handleRoutedToDraft(data.draft);
+            return;
+          }
+
           const generatedDiagram = data.board?.diagram;
           const generatedArticles = data.board?.articles ?? [];
           if (
@@ -2127,15 +2903,50 @@ export function App() {
                 generatedLayout,
               );
 
-          const onBoardEditor = window.location.pathname.startsWith('/boards/');
-          if (onBoardEditor && aiBoardInsertCurrent) {
-            const spot = findFreeCanvasSpot(getShapes(), getVisibleBoardCenter(), { width: 900, height: 560 });
+          if (insertIntoCurrent) {
+            const currentShapes = getShapes();
+            const spot = findFreeCanvasSpot(currentShapes, getVisibleBoardCenter(), { width: 900, height: 560 });
             const shifted = offsetGeneratedShapesToPoint(rawShapes, spot);
-            commitShapes(enforceFrameStackingOrder([...getShapes(), ...shifted]));
+            const proposedShapes = enforceFrameStackingOrder([...currentShapes, ...shifted]);
+
+            if (preferAiDraft && authEnabled && isSignedIn && apiEndpoint) {
+              try {
+                const created = await createBoardDraft(
+                  boardId,
+                  {
+                    title: generatedName,
+                    summary: prompt.slice(0, 160),
+                    status: 'ready_for_review',
+                    actorType: 'ai_builtin',
+                    actorName: 'Cattenbox AI',
+                    baseSnapshot: { shapes: currentShapes, title: boardName },
+                    draftSnapshot: { shapes: proposedShapes, title: boardName },
+                  },
+                  buildDraftApiScope(),
+                );
+                setAiBoardPrompt('');
+                setAiBoardOpen(false);
+                handleRoutedToDraft(created.draft);
+                return;
+              } catch (draftErr) {
+                if (isDraftLimitReachedError(draftErr)) {
+                  setAiBoardOpen(false);
+                  handleDraftLimitReached();
+                  return;
+                }
+                notify(
+                  draftErr instanceof Error ? draftErr.message : t.boardGenerateFailed,
+                  'error',
+                );
+                return;
+              }
+            }
+
+            commitShapes(proposedShapes);
             setSelectedIds(shifted.filter((s) => s.type !== 'connector').map((s) => s.id));
             setAiBoardPrompt('');
             setAiBoardOpen(false);
-            notify(t.boardGenerated, 'success');
+            showAiDirectWriteUndoToast(t.aiChangesAppliedToast);
             return;
           }
 
@@ -2167,6 +2978,11 @@ export function App() {
           void navigate({ to: '/boards/$boardId', params: { boardId: nextBoardId } });
         },
         onError: (err) => {
+          if (isDraftLimitReachedError(err)) {
+            setAiBoardOpen(false);
+            handleDraftLimitReached();
+            return;
+          }
           notify(err instanceof Error ? err.message : t.boardGenerateFailed, 'error');
         },
       },
@@ -2327,6 +3143,35 @@ export function App() {
       onClaimEditSeat: handleClaimEditSeat,
       onCursorWorldMove: handleCursorWorldMove,
       subscribeCommentEvent,
+      activeDrafts,
+      activeDraftCount,
+      draftReviewOpen,
+      draftReviewMode,
+      activeDraftDetail,
+      versionDiffMeta,
+      activeDiffResult,
+      selectedDiffShapeIds,
+      selectedDiffArticleIds,
+      diffConflictResolutions,
+      focusedDiffShapeId,
+      draftActionBusy,
+      canReviewDraft,
+      activeArticleDiff,
+      alwaysPreviewAiDraft,
+      onToggleAlwaysPreviewAiDraft: handleToggleAlwaysPreviewAiDraft,
+      onOpenDraftReview: (draftId?: string) => void handleOpenDraftReview(draftId),
+      onExitDraftReview: handleExitDraftReview,
+      onToggleDiffShapeIncluded: handleToggleDiffShapeIncluded,
+      onToggleAllDiffShapes: handleToggleAllDiffShapes,
+      onToggleDiffArticleIncluded: handleToggleDiffArticleIncluded,
+      onResolveDiffConflict: handleResolveDiffConflict,
+      onFocusDiffShape: handleFocusDiffShape,
+      onOpenArticleDiff: handleOpenArticleDiff,
+      onCloseArticleDiff: handleCloseArticleDiff,
+      onMergeActiveDraft: handleMergeActiveDraft,
+      onRequestChangesActiveDraft: handleRequestChangesActiveDraft,
+      onDiscardActiveDraft: handleDiscardActiveDraft,
+      onRestorePreviewedVersion: handleRestorePreviewedVersion,
       workspaceId,
       projectId,
       activeTool,
@@ -2477,22 +3322,30 @@ export function App() {
       notify,
     }),
     [
-      activeBoardOwnerId, activeShareToken, activeTool, apiEndpoint, authEnabled, boardName, boardSaving,
-      canRedo, canUndo, canUseRealtimeApi, clearBoard,
+      activeArticleDiff, activeBoardOwnerId, activeDiffResult, activeDraftCount, activeDraftDetail, activeDrafts,
+      activeShareToken, activeTool, alwaysPreviewAiDraft, apiEndpoint, authEnabled, boardName, boardSaving,
+      canRedo, canReviewDraft, canUndo, canUseRealtimeApi, clearBoard,
       collabCanClaimSeat, collabCanComment, collabClaimingSeat, collabColor, collabDisplayName,
       collabEffectiveMode, collabOnlineCollaborators, collabProvider, collaborationStore,
       collabReadOnly, collabRemotePresences, collabRole, collabSeatLimit, collabSeatMode,
       collabShowSyncedFlash, collabStatus, collabUserId,
-      commentsVisible, commitShapePatches, commitShapes, createNewBoard, exportBoard, followedCollaborator, followingUserId,
-      handleBoardNameChange, handleClaimEditSeat, handleCursorWorldMove,
-      handleLanguageChange, handleLeaveBoardRoute, handleRedo, handleStopFollowingCollaborator,
-      handleStyleChange, handleSyncArticleMetaToBoard, handleTextChange, handleToggleFollowCollaborator,
+      commentsVisible, commitShapePatches, commitShapes, createNewBoard, diffConflictResolutions,
+      draftActionBusy, draftReviewMode, draftReviewOpen, exportBoard, focusedDiffShapeId,
+      followedCollaborator, followingUserId,
+      handleBoardNameChange, handleClaimEditSeat, handleCloseArticleDiff, handleCursorWorldMove,
+      handleDiscardActiveDraft, handleExitDraftReview, handleFocusDiffShape,
+      handleLanguageChange, handleLeaveBoardRoute, handleMergeActiveDraft, handleOpenArticleDiff,
+      handleOpenDraftReview, handleRedo, handleRequestChangesActiveDraft, handleResolveDiffConflict,
+      handleRestorePreviewedVersion, handleStopFollowingCollaborator,
+      handleStyleChange, handleSyncArticleMetaToBoard, handleTextChange, handleToggleAllDiffShapes,
+      handleToggleAlwaysPreviewAiDraft, handleToggleDiffArticleIncluded, handleToggleDiffShapeIncluded,
+      handleToggleFollowCollaborator,
       handleUndo, handleUsageLimitExceeded, insertImageFiles, isSignedIn,
       language, navigate, notify, openBoardByIdStable, parentBoardCrumb, placingComment, position,
       presentationIndex, presenting, previewShapePatches, previewShapes, projectId, registerPngExporter, remoteSyncActive, renderedShapes, resetView,
-      saveBoard, saveStatus, scale, selectedIds, selectedShape, selectedShapes, setSelectedId,
+      saveBoard, saveStatus, scale, selectedDiffArticleIds, selectedDiffShapeIds, selectedIds, selectedShape, selectedShapes, setSelectedId,
       shapes, snapshot, splitArticleId, splitInitialDraft, splitPaneWidth, splitPendingAppend, style,
-      subscribeCommentEvent, t, updateViewport, workspaceId,
+      subscribeCommentEvent, t, updateViewport, versionDiffMeta, workspaceId,
     ],
   );
 
@@ -2555,6 +3408,11 @@ export function App() {
           getToken={getActiveWorkspaceToken}
           t={t}
           onOpenChange={setVersionHistoryOpen}
+          onPreviewVersionDiff={handlePreviewVersionDiff}
+          onUpgradePremium={() => {
+            setVersionHistoryOpen(false);
+            setBillingModalOpen(true);
+          }}
           onRestoreSnapshot={(restoredSnapshot, revision) => {
             boardSaveClient.setRevision(boardId, revision);
             if (remoteSyncActive && collabProviderRef.current?.getState().status === 'connected') {
@@ -2681,26 +3539,43 @@ export function App() {
                 }}
               />
               {typeof window !== 'undefined' && window.location.pathname.startsWith('/boards/') ? (
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="font-bold text-slate-500">{t.aiInsertModeLabel}:</span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={aiBoardInsertCurrent ? 'secondary' : 'outline'}
-                    className="h-7 text-xs"
-                    onClick={() => setAiBoardInsertCurrent(true)}
-                  >
-                    {t.aiInsertIntoCurrentBoard}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={!aiBoardInsertCurrent ? 'secondary' : 'outline'}
-                    className="h-7 text-xs"
-                    onClick={() => setAiBoardInsertCurrent(false)}
-                  >
-                    {t.aiCreateSeparateBoard}
-                  </Button>
+                <div className="grid gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-slate-500">{t.aiInsertModeLabel}:</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={aiBoardInsertCurrent ? 'secondary' : 'outline'}
+                      className="h-7 text-xs"
+                      onClick={() => setAiBoardInsertCurrent(true)}
+                    >
+                      {t.aiInsertIntoCurrentBoard}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={!aiBoardInsertCurrent ? 'secondary' : 'outline'}
+                      className="h-7 text-xs"
+                      onClick={() => setAiBoardInsertCurrent(false)}
+                    >
+                      {t.aiCreateSeparateBoard}
+                    </Button>
+                  </div>
+                  {aiBoardInsertCurrent ? (
+                    <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-[color:var(--line)] bg-white/75 px-2.5 py-1.5 dark:bg-slate-900/60">
+                      <input
+                        type="checkbox"
+                        data-slot="ai-always-preview-draft-checkbox"
+                        checked={alwaysPreviewAiDraft}
+                        disabled={aiBoardGenerating}
+                        onChange={handleToggleAlwaysPreviewAiDraft}
+                        className="size-3.5 cursor-pointer accent-[color:var(--theme)]"
+                      />
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        {t.aiAlwaysPreviewDraftToggle}
+                      </span>
+                    </label>
+                  ) : null}
                 </div>
               ) : null}
               <AgentSelect

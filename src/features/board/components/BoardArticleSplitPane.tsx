@@ -1,7 +1,8 @@
 import type { JSONContent } from '@tiptap/core';
-import { ExternalLink, FilePlus2, GripVertical, X } from 'lucide-react';
+import { ExternalLink, FileDiff, FilePlus2, GripVertical, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { ArticleDiffView } from '@/features/articles/components/ArticleDiffView';
 import { ArticleEditor } from '@/features/articles/components/ArticleEditor';
 import { createArticleId } from '@/features/articles/articleContent';
 import type {
@@ -11,6 +12,7 @@ import type {
 import type { Messages } from '@/i18n';
 import type { ToastKind } from '@/lib/notifications';
 import type { Language } from '@/types';
+import type { ArticleDraftDiffEntry } from '@/types/drafts';
 
 export type ReferencedArticleOption = {
   articleId: string;
@@ -44,6 +46,13 @@ export type BoardArticleSplitPaneProps = {
   collabProvider?: BunWebSocketProvider | null;
   collabReadOnly?: boolean;
   collabUser?: { name: string; color: string };
+  activeArticleDiff?: {
+    entry: ArticleDraftDiffEntry;
+    accepted: boolean;
+    canToggle?: boolean;
+    onToggleAccepted?: () => void;
+    onCloseDiff: () => void;
+  } | null;
 };
 
 const MIN_WIDTH = 380;
@@ -88,6 +97,7 @@ export function BoardArticleSplitPane({
   collabProvider = null,
   collabReadOnly = false,
   collabUser,
+  activeArticleDiff = null,
 }: BoardArticleSplitPaneProps) {
   const [dragging, setDragging] = useState(false);
   const dragStartRef = useRef<{ startX: number; startWidth: number } | null>(null);
@@ -152,21 +162,30 @@ export function BoardArticleSplitPane({
       </div>
 
       <header className="flex items-center justify-between gap-2 border-b border-slate-200/70 px-3.5 py-2.5 dark:border-slate-800">
-        <select
-          aria-label={t.articles}
-          value={articleId}
-          onChange={(e) => onSelectArticle(e.target.value)}
-          className="h-8 min-w-0 flex-1 truncate rounded-lg border border-slate-200/80 bg-white/80 px-2 text-xs font-bold text-slate-800 outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
-        >
-          {options.map((opt) => (
-            <option key={opt.articleId} value={opt.articleId}>
-              {opt.title || t.untitledArticle}
-            </option>
-          ))}
-        </select>
+        {activeArticleDiff ? (
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <FileDiff size={15} className="shrink-0 text-[color:var(--theme)]" />
+            <span className="truncate text-xs font-extrabold text-slate-900 dark:text-slate-100">
+              {t.articleDiffTitle}
+            </span>
+          </div>
+        ) : (
+          <select
+            aria-label={t.articles}
+            value={articleId}
+            onChange={(e) => onSelectArticle(e.target.value)}
+            className="h-8 min-w-0 flex-1 truncate rounded-lg border border-slate-200/80 bg-white/80 px-2 text-xs font-bold text-slate-800 outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
+          >
+            {options.map((opt) => (
+              <option key={opt.articleId} value={opt.articleId}>
+                {opt.title || t.untitledArticle}
+              </option>
+            ))}
+          </select>
+        )}
 
         <div className="flex shrink-0 items-center gap-1">
-          {!collabReadOnly ? (
+          {!activeArticleDiff && !collabReadOnly ? (
             <Button
               type="button"
               variant="ghost"
@@ -178,24 +197,42 @@ export function BoardArticleSplitPane({
               <FilePlus2 size={15} />
             </Button>
           ) : null}
+          {!activeArticleDiff ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              title={t.openInFullPage}
+              aria-label={t.openInFullPage}
+              onClick={() => onOpenFullPage(articleId)}
+            >
+              <ExternalLink size={15} />
+            </Button>
+          ) : null}
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
-            title={t.openInFullPage}
-            aria-label={t.openInFullPage}
-            onClick={() => onOpenFullPage(articleId)}
+            title={t.close}
+            aria-label={t.close}
+            onClick={activeArticleDiff ? activeArticleDiff.onCloseDiff : onClose}
           >
-            <ExternalLink size={15} />
-          </Button>
-          <Button type="button" variant="ghost" size="icon-sm" title={t.close} aria-label={t.close} onClick={onClose}>
             <X size={15} />
           </Button>
         </div>
       </header>
 
       <div className="flex-1 overflow-y-auto p-3">
-        {awaitingCollabHandle ? null : (
+        {activeArticleDiff ? (
+          <ArticleDiffView
+            entry={activeArticleDiff.entry}
+            accepted={activeArticleDiff.accepted}
+            canToggle={activeArticleDiff.canToggle}
+            t={t}
+            onToggleAccepted={activeArticleDiff.onToggleAccepted}
+            onClose={activeArticleDiff.onCloseDiff}
+          />
+        ) : awaitingCollabHandle ? null : (
           <ArticleEditor
             key={`${articleId}:${getDocInstanceKey(collabHandle?.doc)}`}
             compactMode

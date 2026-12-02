@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  Check,
   ChevronRight,
   Code2,
   CreditCard,
@@ -8,6 +9,7 @@ import {
   FilePlus2,
   FileText,
   FileUp,
+  GitPullRequest,
   History,
   Image as ImageIcon,
   Images,
@@ -76,6 +78,11 @@ type TopbarProps = {
   authControls?: ReactNode;
   userControls?: ReactNode;
   saveStatus?: string;
+  activeDraftCount?: number;
+  draftReviewActive?: boolean;
+  onOpenDraftReview?: () => void;
+  alwaysPreviewAiDraft?: boolean;
+  onToggleAlwaysPreviewAiDraft?: () => void;
 };
 
 export function Topbar({
@@ -120,6 +127,11 @@ export function Topbar({
   authControls,
   userControls,
   saveStatus,
+  activeDraftCount = 0,
+  draftReviewActive = false,
+  onOpenDraftReview,
+  alwaysPreviewAiDraft = false,
+  onToggleAlwaysPreviewAiDraft,
 }: TopbarProps) {
   const getStatusDot = () => {
     if (!saveStatus) return null;
@@ -215,6 +227,28 @@ export function Topbar({
         {collabControls ? (
           <>
             <div className="flex items-center gap-2 shrink-0">{collabControls}</div>
+            <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 shrink-0" />
+          </>
+        ) : null}
+        {activeDraftCount > 0 && onOpenDraftReview ? (
+          <>
+            <Button
+              type="button"
+              variant={draftReviewActive ? 'default' : 'secondary'}
+              size="sm"
+              data-slot="topbar-pending-drafts-pill"
+              aria-pressed={draftReviewActive}
+              className={`h-8 shrink-0 rounded-full px-3 text-xs font-extrabold transition-all hover:scale-102 ${
+                draftReviewActive
+                  ? ''
+                  : 'border border-[rgba(var(--theme-rgb),0.28)] bg-[rgba(var(--theme-rgb),0.10)] text-[color:var(--theme)] hover:bg-[rgba(var(--theme-rgb),0.16)]'
+              }`}
+              onClick={onOpenDraftReview}
+            >
+              <span className="inline-block size-2 shrink-0 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.5)]" />
+              <GitPullRequest size={13} />
+              <span>{t.draftPendingBadge(activeDraftCount)}</span>
+            </Button>
             <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 shrink-0" />
           </>
         ) : null}
@@ -367,6 +401,16 @@ export function Topbar({
                 <DropdownMenuItem onSelect={onOpenApiTokens}>
                   <KeyRound size={15} />
                   {t.apiTokens}
+                </DropdownMenuItem>
+              ) : null}
+              {!readOnly && onToggleAlwaysPreviewAiDraft ? (
+                <DropdownMenuItem
+                  data-slot="toggle-always-preview-ai-draft"
+                  onSelect={onToggleAlwaysPreviewAiDraft}
+                >
+                  <Sparkles size={15} className={alwaysPreviewAiDraft ? 'text-[color:var(--theme)]' : ''} />
+                  <span className="flex-1">{t.aiAlwaysPreviewDraftToggle}</span>
+                  {alwaysPreviewAiDraft ? <Check size={14} className="text-[color:var(--theme)]" /> : null}
                 </DropdownMenuItem>
               ) : null}
               <DropdownMenuItem onSelect={onOpenBilling}>
