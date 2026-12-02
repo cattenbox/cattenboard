@@ -1951,6 +1951,7 @@ export class CollaborationRoomManager {
       if (options.revision !== undefined) {
         const savedEvent: BoardSavedControlEvent = {
           type: 'board_saved',
+          boardId: room.boardId,
           revision: options.revision,
           updatedAt: new Date(this.getNowMs()).toISOString(),
         };
@@ -2068,6 +2069,7 @@ export class CollaborationRoomManager {
     room.lastKnownRevision = info.revision;
     const savedEvent: BoardSavedControlEvent = {
       type: 'board_saved',
+      boardId: room.boardId,
       revision: info.revision,
       updatedAt: info.updatedAt.toISOString(),
     };

@@ -663,7 +663,7 @@ export function ArticleEditor({
   };
 
   const loadArticle = async (nextArticleId: string) => {
-    if (!canSyncRemote || !endpoint || !editor) {
+    if ((!canSyncRemote && !shareToken) || !endpoint || !editor) {
       articleLoadingRef.current = false;
       setArticleLoading(false);
       return;
@@ -673,7 +673,7 @@ export function ArticleEditor({
     setArticleSaveStatus('');
     articleLoadingRef.current = true;
     try {
-      const token = await getArticleToken();
+      const token = isSignedIn ? await getArticleToken() : null;
       const params = new URLSearchParams();
       if (boardId) params.set('boardId', boardId);
       if (boardOwnerId) params.set('owner', boardOwnerId);
@@ -725,12 +725,14 @@ export function ArticleEditor({
         return false;
       }
       if (endpoint && boardId) {
+        const safeCallerWorkspaceId =
+          isSignedIn && orgId ? orgId : articleWorkspaceId === 'default' ? 'default' : undefined;
         try {
           await flushBoard(
             { apiEndpoint: endpoint, getToken: getArticleToken },
             boardId,
             {
-              workspaceId: articleWorkspaceId,
+              workspaceId: safeCallerWorkspaceId,
               boardOwnerId,
               shareToken,
             },
@@ -782,7 +784,7 @@ export function ArticleEditor({
     setSaving(true);
     setArticleSaveStatus(mode === 'auto' ? t.autosaving : t.saving);
     try {
-      const token = await getArticleToken();
+      const token = isSignedIn ? await getArticleToken() : null;
       const content = editor.getJSON();
       const embeddedBoardIds = extractEmbeddedBoardIds(content);
       const headers: Record<string, string> = {
@@ -1140,7 +1142,7 @@ export function ArticleEditor({
       setCurrentArticleId(articleId || createArticleId());
       return;
     }
-    if (articleId && canSyncRemote && editor) {
+    if (articleId && (canSyncRemote || Boolean(shareToken)) && editor) {
       void loadArticle(articleId);
     } else if (editor) {
       articleLoadingRef.current = true;
@@ -1160,7 +1162,7 @@ export function ArticleEditor({
       markArticleClean();
       articleLoadingRef.current = false;
     }
-  }, [articleId, canSyncRemote, editor, isCollabMode]);
+  }, [articleId, boardId, boardOwnerId, canSyncRemote, editor, isCollabMode, shareToken]);
 
   const toolbarDisabled = !editor || collabReadOnly || articleLoading || saving || sharing || optimizing || generatingContent || rewritePreview !== null;
 

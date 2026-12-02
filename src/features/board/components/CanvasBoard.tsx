@@ -1479,11 +1479,20 @@ export function CanvasBoard({
       return;
     }
 
+    const prevShape = canonicalShapesRef.current.find((s) => s.id === textEditor.shapeId);
     const updatedShapes = applyTextToShapes(canonicalShapesRef.current, textEditor.shapeId, textEditor.value);
     const updatedShape = updatedShapes.find((s) => s.id === textEditor.shapeId);
     if (updatedShape) {
-      const { id: _id, ...patch } = updatedShape;
-      commitShapePatches([{ id: updatedShape.id, patch }]);
+      const { id: _id, ...nextFields } = updatedShape;
+      const patch: Record<string, unknown> = { ...nextFields };
+      if (prevShape) {
+        for (const key of Object.keys(prevShape)) {
+          if (key !== 'id' && !(key in nextFields)) {
+            patch[key] = undefined;
+          }
+        }
+      }
+      commitShapePatches([{ id: updatedShape.id, patch: patch as Partial<BoardShape> }]);
     }
     originalTextRef.current = null;
     originalHeightRef.current = null;

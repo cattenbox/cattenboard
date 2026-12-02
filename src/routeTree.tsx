@@ -532,7 +532,17 @@ const boardRoute = createRoute({
             pendingAppendBlocks={ctx.splitPendingAppend}
             onConsumedAppendBlocks={ctx.onConsumedSplitAppend}
             onSelectArticle={ctx.onSelectSplitArticle}
-            onOpenFullPage={(artId) => void navigate({ to: '/articles/$articleId', params: { articleId: artId } })}
+            onOpenFullPage={(artId) =>
+              void navigate({
+                to: '/articles/$articleId',
+                params: { articleId: artId },
+                search: {
+                  ...(routeBoardId ? { boardId: routeBoardId } : {}),
+                  ...(ctx.activeBoardOwnerId ? { owner: ctx.activeBoardOwnerId } : {}),
+                  ...(ctx.activeShareToken ? { share: ctx.activeShareToken } : {}),
+                },
+              })
+            }
             onClose={ctx.onCloseSplitArticle}
             onNotify={ctx.notify}
             onOpenBoard={(bId) => void navigate({ to: '/boards/$boardId', params: { boardId: bId } })}
@@ -596,11 +606,22 @@ const boardRoute = createRoute({
 const articleRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/articles/$articleId',
-  beforeLoad: ({ context }) => requireAuth(context),
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { boardId?: string; owner?: string; share?: string } => ({
+    boardId: typeof search.boardId === 'string' ? search.boardId : undefined,
+    owner: typeof search.owner === 'string' ? search.owner : undefined,
+    share: typeof search.share === 'string' ? search.share : undefined,
+  }),
+  beforeLoad: ({ context, search }) => {
+    if (search.share) return;
+    requireAuth(context);
+  },
   component: function ArticlePage() {
     const ctx = useAppContext();
     const navigate = useNavigate();
     const { articleId } = articleRoute.useParams();
+    const { boardId, owner, share } = articleRoute.useSearch();
     return (
       <ArticleLibrary
         authEnabled={ctx.authEnabled}
@@ -609,6 +630,9 @@ const articleRoute = createRoute({
         onNotify={ctx.notify}
         t={ctx.t}
         articleId={articleId}
+        boardId={boardId}
+        boardOwnerId={owner}
+        shareToken={share}
         onBack={() => void navigate({ to: '/app', search: { section: 'articles' } })}
         onOpenArticle={(id) => void navigate({ to: '/articles/$articleId', params: { articleId: id } })}
         onOpenBoard={(id) => void navigate({ to: '/boards/$boardId', params: { boardId: id } })}

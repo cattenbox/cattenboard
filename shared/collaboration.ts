@@ -203,8 +203,9 @@ export type RoomStateControlEvent = Omit<SessionReadyControlEvent, 'type'> & {
 
 export type BoardSavedControlEvent = {
   type: 'board_saved';
+  boardId?: string;
   revision: number;
-  updatedAt: string;
+  updatedAt?: string;
 };
 
 export type CommentControlEvent = {
@@ -481,5 +482,6 @@ export type CollaboratorPresence = {
     strokeWidth: number;
     opacity?: number;
   } | null;
+  articleCarets?: Record<string, unknown> | null;
   lastActiveAt?: number;
 };
