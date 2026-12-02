@@ -23,6 +23,7 @@ import {
   type BoardSavedControlEvent,
   type CollabControlEvent,
   type CommentControlEvent,
+  type DraftControlEvent,
   type EffectiveMode,
   type PermissionChangedControlEvent,
   type RoomStateControlEvent,
@@ -189,6 +190,45 @@ export type CollaborationRoomManagerOptions = {
 
 const SYSTEM_ARTICLE_CARD_ORIGIN = 'system-article-card-sync';
 const BUS_REMOTE_ORIGIN = 'room-bus-remote';
+export const DRAFT_MERGE_ORIGIN = 'draft-merge' as const;
+
+export type AuthoritativeBoardSnapshotResult = {
+  snapshot: Record<string, unknown>;
+  revision: number;
+  name: string;
+  workspaceId: string;
+  projectId: string;
+  fromActiveRoom: boolean;
+};
+
+export type ApplyDraftMergeArticleUpdate = {
+  articleId: string;
+  title: string;
+  excerpt?: string;
+  content: unknown;
+  html: string;
+  boardId?: string | null;
+};
+
+export type ApplyDraftMergeOptions = {
+  nextShapes?: readonly Record<string, unknown>[];
+  upsertShapes?: readonly Record<string, unknown>[];
+  deleteShapeIds?: readonly string[];
+  name?: string;
+  workspaceId?: string;
+  projectId?: string;
+  revision?: number;
+  actorUserId?: string;
+  skipProjection?: boolean;
+  articleUpdates?: readonly ApplyDraftMergeArticleUpdate[];
+};
+
+export type ApplyDraftMergeResult = {
+  appliedInActiveRoom: boolean;
+  snapshot: Record<string, unknown>;
+  updateByteLength: number;
+  articlesSynced: number;
+};
 
 function isEmptyYjsUpdate(update: Uint8Array): boolean {
   return update.byteLength === 0 || (update.byteLength === 2 && update[0] === 0 && update[1] === 0);
@@ -1855,6 +1895,299 @@ export class CollaborationRoomManager {
 
     void this.roomBus.publishControlEvent({ roomKey, event }).catch((err) => {
       logger.error({ err, roomKey }, 'Failed to publish comment event');
+    });
+
+    const room = this.rooms.get(roomKey);
+    if (!room || room.destroyed || room.peers.size === 0) return 0;
+
+    const frame = encodeControlFrame(event);
+    let delivered = 0;
+    for (const peer of room.peers.values()) {
+      if (safeSend(peer.ws, frame)) {
+        delivered += 1;
+      }
+    }
+    return delivered;
+  }
+
+  // ── Phase 2 AI/MCP Draft Isolation & Atomic 3-Way Merge Helpers ──
+
+  /**
+   * Returns the number of distinct connected human users in the active room
+   * (deduplicated across multiple tabs opened by the same user).
+   */
+  getActiveHumanPeerCount(boardOwnerId: string, boardId: string): number {
+    const room = this.rooms.get(buildRoomKey(boardOwnerId, boardId));
+    if (!room || room.destroyed) return 0;
+    const distinctHumans = new Set<string>();
+    for (const peer of room.peers.values()) {
+      distinctHumans.add(peer.userId);
+    }
+    return distinctHumans.size;
+  }
+
+  /**
+   * Reads the authoritative current board snapshot & revision:
+   * - When an active collaboration room is loaded in memory, exports directly from
+   *   the live `Y.Doc` (reflecting unsaved in-flight edits before the 3s projection).
+   * - Otherwise falls back to persisted `boards` storage.
+   */
+  async getAuthoritativeBoardSnapshot(
+    boardOwnerId: string,
+    boardId: string,
+  ): Promise<AuthoritativeBoardSnapshotResult | null> {
+    const roomKey = buildRoomKey(boardOwnerId, boardId);
+    const room = this.rooms.get(roomKey);
+    if (room && !room.destroyed) {
+      const exported = exportBoardSnapshotFromYDoc(room.boardDoc, {
+        boardId: room.boardId,
+        workspaceId: room.workspaceId,
+        projectId: room.projectId,
+      });
+      let revision = room.lastKnownRevision;
+      if (revision === undefined) {
+        try {
+          const legacy = await this.persistence.repo.loadLegacyBoard(boardOwnerId, boardId);
+          revision = legacy?.revision ?? 1;
+          room.lastKnownRevision = revision;
+        } catch {
+          revision = 1;
+        }
+      }
+      return {
+        snapshot: exported as unknown as Record<string, unknown>,
+        revision,
+        name: exported.name,
+        workspaceId: exported.workspaceId ?? room.workspaceId ?? 'default',
+        projectId: exported.projectId ?? room.projectId ?? 'default',
+        fromActiveRoom: true,
+      };
+    }
+
+    const legacy = await this.persistence.repo.loadLegacyBoard(boardOwnerId, boardId);
+    if (!legacy) return null;
+    const snapshotObj =
+      legacy.snapshot && typeof legacy.snapshot === 'object' && !Array.isArray(legacy.snapshot)
+        ? (legacy.snapshot as Record<string, unknown>)
+        : { version: 1, boardId, name: legacy.name, shapes: [] };
+
+    return {
+      snapshot: {
+        ...snapshotObj,
+        boardId,
+        workspaceId: legacy.workspaceId,
+        projectId: legacy.projectId,
+        name: typeof snapshotObj.name === 'string' ? snapshotObj.name : legacy.name,
+      },
+      revision: legacy.revision,
+      name: legacy.name,
+      workspaceId: legacy.workspaceId,
+      projectId: legacy.projectId,
+      fromActiveRoom: false,
+    };
+  }
+
+  /**
+   * Applies an approved Draft merge inside ONE atomic `DRAFT_MERGE_ORIGIN` Yjs transaction
+   * (broadcasting the resulting `0x00` diff immediately to all connected peers without
+   * triggering a redundant 3s revision double-bump) and synchronizes any merged articles.
+   */
+  async applyDraftMerge(
+    boardOwnerId: string,
+    boardId: string,
+    options: ApplyDraftMergeOptions,
+  ): Promise<ApplyDraftMergeResult> {
+    const roomKey = buildRoomKey(boardOwnerId, boardId);
+    const skipProjection = options.skipProjection ?? options.revision !== undefined;
+
+    const boardResult = await this.withRoomLock(roomKey, async () => {
+      const room = this.rooms.get(roomKey);
+
+      const resolveMergedShapes = (currentShapes: Record<string, unknown>[]): Record<string, unknown>[] => {
+        if (options.nextShapes !== undefined) {
+          return options.nextShapes.map((shape) => ({ ...shape }));
+        }
+        const shapeMap = new Map<string, Record<string, unknown>>();
+        for (const shape of currentShapes) {
+          if (typeof shape.id === 'string' && shape.id) {
+            shapeMap.set(shape.id, { ...shape });
+          }
+        }
+        for (const deleteId of options.deleteShapeIds ?? []) {
+          shapeMap.delete(deleteId);
+        }
+        for (const upsert of options.upsertShapes ?? []) {
+          if (typeof upsert.id === 'string' && upsert.id) {
+            shapeMap.set(upsert.id, { ...upsert });
+          }
+        }
+        return Array.from(shapeMap.values());
+      };
+
+      if (!room || room.destroyed) {
+        const legacy = await this.persistence.repo.loadLegacyBoard(boardOwnerId, boardId);
+        const baseSnap =
+          legacy?.snapshot && typeof legacy.snapshot === 'object' && !Array.isArray(legacy.snapshot)
+            ? (legacy.snapshot as Record<string, unknown>)
+            : { version: 1, boardId, name: options.name ?? legacy?.name ?? '', shapes: [] };
+        const existingShapes = Array.isArray(baseSnap.shapes)
+          ? (baseSnap.shapes as Record<string, unknown>[])
+          : [];
+        const mergedShapes = resolveMergedShapes(existingShapes);
+        const mergedSnapshot: Record<string, unknown> = {
+          ...baseSnap,
+          version: 1,
+          boardId,
+          workspaceId: options.workspaceId ?? legacy?.workspaceId ?? 'default',
+          projectId: options.projectId ?? legacy?.projectId ?? 'default',
+          name: options.name ?? (typeof baseSnap.name === 'string' ? baseSnap.name : (legacy?.name ?? '')),
+          savedAt: new Date(this.getNowMs()).toISOString(),
+          shapes: mergedShapes,
+        };
+
+        await this.persistence.syncExternalBoardSnapshot(boardOwnerId, boardId, mergedSnapshot, {
+          workspaceId: options.workspaceId ?? legacy?.workspaceId,
+          projectId: options.projectId ?? legacy?.projectId,
+          name: mergedSnapshot.name as string,
+        });
+
+        return {
+          appliedInActiveRoom: false,
+          snapshot: mergedSnapshot,
+          updateByteLength: 0,
+        };
+      }
+
+      if (options.revision !== undefined) {
+        room.lastKnownRevision = options.revision;
+      }
+
+      const currentExported = exportBoardSnapshotFromYDoc(room.boardDoc, {
+        boardId: room.boardId,
+        workspaceId: options.workspaceId ?? room.workspaceId,
+        projectId: options.projectId ?? room.projectId,
+      });
+      const mergedShapes = resolveMergedShapes(currentExported.shapes);
+      const mergedName = options.name ?? currentExported.name;
+      const mergedSnapshot: Record<string, unknown> = {
+        ...currentExported,
+        boardId: room.boardId,
+        workspaceId: options.workspaceId ?? room.workspaceId ?? currentExported.workspaceId,
+        projectId: options.projectId ?? room.projectId ?? currentExported.projectId,
+        name: mergedName,
+        savedAt: new Date(this.getNowMs()).toISOString(),
+        shapes: mergedShapes,
+      };
+
+      const update = applyBoardSnapshotToYDoc(room.boardDoc, mergedSnapshot, {
+        boardId: room.boardId,
+        workspaceId: options.workspaceId ?? room.workspaceId,
+        projectId: options.projectId ?? room.projectId,
+        name: mergedName,
+        origin: DRAFT_MERGE_ORIGIN,
+      });
+
+      if (update && !isEmptyYjsUpdate(update)) {
+        const frame = encodeBoardSyncUpdate(update);
+        this.broadcastToRoom(room, frame);
+        void this.roomBus
+          .publishYjsUpdate({
+            roomKey,
+            docType: 'board',
+            docId: boardId,
+            update,
+          })
+          .catch((err) => {
+            logger.error({ err, roomKey }, 'Failed to publish draft merge Yjs update');
+          });
+
+        this.persistence.recordUpdate({
+          boardOwnerId,
+          docType: 'board',
+          docId: boardId,
+          doc: room.boardDoc,
+          update,
+          actorUserId: options.actorUserId ?? 'system',
+          skipProjection,
+          metaPatch: {
+            ...(options.workspaceId !== undefined ? { workspaceId: options.workspaceId } : {}),
+            ...(options.projectId !== undefined ? { projectId: options.projectId } : {}),
+            ...(mergedName !== undefined ? { name: mergedName } : {}),
+          },
+        });
+      }
+
+      if (options.revision !== undefined) {
+        const savedEvent: BoardSavedControlEvent = {
+          type: 'board_saved',
+          boardId: room.boardId,
+          revision: options.revision,
+          updatedAt: new Date(this.getNowMs()).toISOString(),
+        };
+        this.broadcastToRoom(room, encodeControlFrame(savedEvent));
+        void this.roomBus.publishControlEvent({ roomKey, event: savedEvent }).catch((err) => {
+          logger.error({ err, roomKey }, 'Failed to publish board_saved event after draft merge');
+        });
+      }
+
+      const finalSnapshot = exportBoardSnapshotFromYDoc(room.boardDoc, {
+        boardId: room.boardId,
+        workspaceId: options.workspaceId ?? room.workspaceId,
+        projectId: options.projectId ?? room.projectId,
+        name: mergedName,
+      });
+
+      return {
+        appliedInActiveRoom: true,
+        snapshot: finalSnapshot as unknown as Record<string, unknown>,
+        updateByteLength: update?.byteLength ?? 0,
+      };
+    });
+
+    let articlesSynced = 0;
+    for (const articleUpdate of options.articleUpdates ?? []) {
+      const synced = await this.applyExternalArticleUpdate(boardOwnerId, articleUpdate.articleId, {
+        title: articleUpdate.title,
+        excerpt: articleUpdate.excerpt,
+        content: articleUpdate.content,
+        html: articleUpdate.html,
+        boardId: articleUpdate.boardId ?? boardId,
+        actorUserId: options.actorUserId ?? 'system',
+      });
+      if (synced) articlesSynced += 1;
+    }
+
+    return {
+      ...boardResult,
+      articlesSynced,
+    };
+  }
+
+  /**
+   * Broadcasts a `0x03` `draft_event` control frame to all connected peers in the room
+   * and publishes it over `RoomBus`.
+   */
+  broadcastDraftEvent(
+    boardOwnerId: string,
+    boardId: string,
+    payload: Omit<DraftControlEvent, 'type' | 'boardId' | 'boardOwnerId'> & {
+      boardId?: string;
+      boardOwnerId?: string;
+    },
+  ): number {
+    const roomKey = buildRoomKey(boardOwnerId, boardId);
+    const event: DraftControlEvent = {
+      type: 'draft_event',
+      action: payload.action,
+      boardId: payload.boardId ?? boardId,
+      boardOwnerId: payload.boardOwnerId ?? boardOwnerId,
+      draft: payload.draft,
+      activeDraftCount: payload.activeDraftCount,
+      ...(payload.revision !== undefined ? { revision: payload.revision } : {}),
+    };
+
+    void this.roomBus.publishControlEvent({ roomKey, event }).catch((err) => {
+      logger.error({ err, roomKey }, 'Failed to publish draft_event');
     });
 
     const room = this.rooms.get(roomKey);

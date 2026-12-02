@@ -44,11 +44,14 @@ import { normalizeReferencedArticleIds, referencedArticleIdsExpression } from '.
 import { getAuthScope, resolveScopeDefaultBoardRole, type AuthScope } from '../lib/auth';
 import {
   buildBoardGenerationSystemPrompt,
+  buildDiagramDraftShapes,
   createAiClusterHandler,
   createAiSynthesizeArticleHandler,
-  enforceAiBoardPermission,
+  resolveBuiltInAiDraftContext,
+  saveBuiltInAiDraft,
   type CanvasAiDeps,
 } from '../lib/canvasAi';
+import { defaultBoardDraftService, type BoardDraftService } from '../boardDrafts';
 import { normalizeGeneratedDiagramContent } from '../lib/diagram';
 import { readRequestedAgentId, resolveGenerationAgent, getGenerationInstruction } from '../lib/generationAgents';
 import { readMessageContent, extractJsonObject } from '../lib/openRouter';
@@ -61,6 +64,7 @@ export type BoardsRoutesDeps = {
   deleteBoard?: (ownerId: string, boardId: string) => Promise<void>;
   saveShareState?: (ownerId: string, boardId: string, state: BoardShareState) => Promise<void>;
   roomManager?: CollaborationRoomManager;
+  draftService?: BoardDraftService;
   aiDeps?: CanvasAiDeps;
   onBoardSnapshotSynced?: (params: {
     boardOwnerId: string;
@@ -149,6 +153,7 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
   const deleteBoard = deps.deleteBoard ?? defaultDeleteBoard;
   const saveBoardShareState = deps.saveShareState ?? defaultSaveBoardShareState;
   const roomManager = deps.roomManager ?? defaultCollaborationRoomManager;
+  const draftService = deps.draftService ?? deps.aiDeps?.draftService ?? defaultBoardDraftService;
   const syncSavedSnapshot =
     deps.onBoardSnapshotSynced ??
     (async (params: {
@@ -641,7 +646,8 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
 
   router.post('/boards/generate-content', async (context) => {
     try {
-      if (!process.env.OPENROUTER_API_KEY && !deps.aiDeps?.getApiKey?.()) {
+      const apiKey = deps.aiDeps?.getApiKey?.() ?? process.env.OPENROUTER_API_KEY;
+      if (!apiKey) {
         return context.json({ error: 'OpenRouter API key is not configured' }, 400);
       }
 
@@ -656,6 +662,7 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
         boardOwnerId?: unknown;
         ownerId?: unknown;
         shareToken?: unknown;
+        preferDraft?: unknown;
       };
       const auth = await authenticate(
         context.req.header('authorization'),
@@ -663,8 +670,12 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
-      const permissionError = await enforceAiBoardPermission(context, auth.scope, body, resolveAccess);
-      if (permissionError) return permissionError;
+      const draftCtx = await resolveBuiltInAiDraftContext(context, auth.scope, body, {
+        resolveAccess,
+        draftService,
+        roomManager,
+      });
+      if (!draftCtx.ok) return draftCtx.response;
 
       const userId = auth.scope.dataOwnerId;
       const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
@@ -682,18 +693,21 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
         return context.json({ error: 'security_threat' }, 400);
       }
 
-      if ((await moderatePrompt(prompt)) !== 'allow') {
+      const moderate = deps.aiDeps?.moderate ?? moderatePrompt;
+      if ((await moderate(prompt)) !== 'allow') {
         return context.json({ error: 'prompt_rejected' }, 400);
       }
 
-      const usageLimitResponse = await enforceAiUsageLimit(context, userId);
+      const enforceUsage = deps.aiDeps?.enforceUsage ?? enforceAiUsageLimit;
+      const usageLimitResponse = await enforceUsage(context, userId);
       if (usageLimitResponse) return usageLimitResponse;
 
-      const response = await fetchOpenRouter(context, {
+      const callOpenRouter = deps.aiDeps?.callOpenRouter ?? fetchOpenRouter;
+      const response = await callOpenRouter(context, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+          Authorization: `Bearer ${apiKey}`,
           'HTTP-Referer': process.env.OPENROUTER_SITE_URL || 'http://localhost:5173',
           'X-Title': process.env.OPENROUTER_APP_NAME || 'Infinite Whiteboard',
         },
@@ -728,7 +742,7 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
         return context.json({ error: 'Board generation returned invalid content' }, 502);
       }
 
-      return context.json({
+      const basePayload = {
         board: {
           name: generatedBoard.name,
           agent: generationAgent.agentId,
@@ -744,7 +758,42 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
             root: generatedBoard.root,
           },
         },
-      });
+      };
+
+      if (draftCtx.routeToDraft) {
+        const saved = await saveBuiltInAiDraft({
+          scope: auth.scope,
+          access: draftCtx.access,
+          boardId: draftCtx.boardId,
+          shareToken: draftCtx.shareToken,
+          title: generatedBoard.name || 'AI Diagram Proposal',
+          summary: `Generated ${generatedBoard.type} diagram from prompt`,
+          buildDraft: (_baseSnap, baseShapes) => ({
+            draftShapes: buildDiagramDraftShapes(baseShapes, generatedBoard),
+          }),
+          draftService,
+          roomManager,
+        });
+        if (!saved.ok) {
+          return context.json(
+            {
+              error: saved.error,
+              code: saved.error,
+              maxActiveDrafts: saved.maxActiveDrafts,
+            },
+            402,
+          );
+        }
+        return context.json({
+          ...basePayload,
+          routedToDraft: true,
+          draftReason: draftCtx.reason,
+          draft: saved.draft,
+          activeDraftCount: saved.activeDraftCount,
+        });
+      }
+
+      return context.json(basePayload);
     } catch (error) {
       logger.error(error);
       Sentry.captureException(error);
@@ -755,6 +804,8 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
   const mergedAiDeps: CanvasAiDeps = {
     authenticate,
     resolveAccess,
+    roomManager,
+    draftService,
     ...deps.aiDeps,
   };
   router.post('/boards/ai-cluster', createAiClusterHandler(mergedAiDeps));

@@ -1,6 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import * as Sentry from '@sentry/bun';
 import type { Context } from 'hono';
-import { canEditBoard } from '../../shared/collaboration';
+import {
+  canEditBoard,
+  type ArticleDraftDiffEntry,
+  type BoardDraftDetail,
+} from '../../shared/collaboration';
 import { isSafeAiInput } from '../aiSafety';
 import {
   canPerformBoardAction,
@@ -8,14 +13,27 @@ import {
   type ResolveBoardAccessInput,
   type ResolveBoardAccessResult,
 } from '../boardAccess';
+import {
+  defaultBoardDraftService,
+  serializeBoardDraftDetail,
+  type BoardDraftService,
+} from '../boardDrafts';
+import {
+  defaultCollaborationRoomManager,
+  type CollaborationRoomManager,
+} from '../collaboration/roomManager';
 import { moderatePrompt } from '../creem';
+import { buildRlsContextFromAuth } from '../db/rls';
 import { logger } from '../logger';
 import { enforceAiUsageLimit, fetchOpenRouter } from './aiUsage';
 import { articleContentToHtml, textToArticleContent } from './articleContent';
 import { getAuthScope, resolveScopeDefaultBoardRole, type AuthScope } from './auth';
-import { normalizeGeneratedDiagramContent } from './diagram';
+import { normalizeGeneratedDiagramContent, type GeneratedDiagramContent } from './diagram';
+import { computeDraftThreeWayDiff, extractShapesFromSnapshot } from './draftMerge';
+import { checkActiveDraftQuota, evaluateBuiltInAiDraftPolicy } from './draftPolicy';
+import { buildDiagramShapesForBoard } from './mermaidBoard';
 import { extractJsonObject, readMessageContent } from './openRouter';
-import { makeExcerpt, normalizeBoardId } from './validation';
+import { makeExcerpt, normalizeArticleId, normalizeBoardId } from './validation';
 
 export const CLUSTER_COLOR_PALETTE = [
   '#fef08a',
@@ -71,7 +89,454 @@ export type CanvasAiDeps = {
   enforceUsage?: typeof enforceAiUsageLimit;
   callOpenRouter?: typeof fetchOpenRouter;
   getApiKey?: () => string | undefined;
+  draftService?: BoardDraftService;
+  roomManager?: CollaborationRoomManager;
 };
+
+export type ResolvedAiDraftContext =
+  | {
+      ok: true;
+      routeToDraft: false;
+      access: Extract<ResolveBoardAccessResult, { ok: true }> | null;
+      boardId: string | null;
+    }
+  | {
+      ok: true;
+      routeToDraft: true;
+      reason: 'multiplayer_active' | 'user_preference';
+      access: Extract<ResolveBoardAccessResult, { ok: true }>;
+      boardId: string;
+      shareToken?: string;
+    }
+  | {
+      ok: false;
+      response: Response;
+    };
+
+/**
+ * Verifies board AI permissions, evaluates the built-in AI Draft routing policy,
+ * and enforces the Free-tier active Draft cap BEFORE spending OpenRouter credits.
+ */
+export async function resolveBuiltInAiDraftContext(
+  context: Context,
+  scope: AuthScope,
+  body: Record<string, unknown>,
+  deps: {
+    resolveAccess?: (input: ResolveBoardAccessInput) => Promise<ResolveBoardAccessResult>;
+    draftService?: BoardDraftService;
+    roomManager?: CollaborationRoomManager;
+  } = {},
+): Promise<ResolvedAiDraftContext> {
+  const resolveAccess = deps.resolveAccess ?? defaultBoardAccessService.resolveBoardAccess;
+  const draftService = deps.draftService ?? defaultBoardDraftService;
+  const roomManager = deps.roomManager ?? defaultCollaborationRoomManager;
+
+  const rawBoardId = typeof body.boardId === 'string' ? body.boardId.trim() : '';
+  if (!rawBoardId) {
+    if (!canEditBoard(resolveScopeDefaultBoardRole(scope))) {
+      return {
+        ok: false,
+        response: context.json({ error: 'Forbidden', code: 'forbidden' }, 403),
+      };
+    }
+    return { ok: true, routeToDraft: false, access: null, boardId: null };
+  }
+
+  const requestedOwnerId =
+    typeof body.boardOwnerId === 'string' && body.boardOwnerId.trim()
+      ? body.boardOwnerId.trim()
+      : typeof body.ownerId === 'string' && body.ownerId.trim()
+        ? body.ownerId.trim()
+        : (
+            context.req.query('owner') ??
+            context.req.query('boardOwnerId') ??
+            context.req.header('x-board-owner-id') ??
+            ''
+          ).trim() || undefined;
+  const shareToken =
+    typeof body.shareToken === 'string' && body.shareToken.trim()
+      ? body.shareToken.trim()
+      : (
+          context.req.query('share') ??
+          context.req.query('shareToken') ??
+          context.req.header('x-share-token') ??
+          ''
+        ).trim() || undefined;
+
+  const boardId = normalizeBoardId(rawBoardId);
+  const access = await resolveAccess({
+    boardId,
+    actor: scope,
+    requestedOwnerId,
+    shareToken,
+  });
+  if (!access.ok) {
+    return {
+      ok: false,
+      response: context.json({ error: access.error, code: access.code }, access.status),
+    };
+  }
+  if (!canPerformBoardAction(access.role, 'ai')) {
+    return {
+      ok: false,
+      response: context.json({ error: 'Forbidden', code: 'forbidden' }, 403),
+    };
+  }
+
+  const activeHumanPeers = roomManager.getActiveHumanPeerCount(access.boardOwnerId, boardId);
+  const policy = evaluateBuiltInAiDraftPolicy({
+    activeHumanPeers,
+    preferDraft: body.preferDraft === true,
+  });
+
+  if (!policy.routeToDraft) {
+    return { ok: true, routeToDraft: false, access, boardId };
+  }
+
+  // Enforce Free-tier active draft quota BEFORE consuming OpenRouter AI credits.
+  const rlsCtx = buildRlsContextFromAuth(scope, {
+    ownerId: access.boardOwnerId,
+    orgRole: access.role,
+    shareToken,
+  });
+  const activeDraftCount = await draftService.countActiveDrafts(
+    access.boardOwnerId,
+    boardId,
+    rlsCtx,
+  );
+  const quota = checkActiveDraftQuota({
+    activeDraftCount,
+    maxActiveDrafts: access.entitlements.maxActiveDrafts,
+  });
+  if (!quota.allowed) {
+    return {
+      ok: false,
+      response: context.json(
+        {
+          error: quota.error,
+          code: quota.error,
+          maxActiveDrafts: quota.maxActiveDrafts,
+        },
+        402,
+      ),
+    };
+  }
+
+  return {
+    ok: true,
+    routeToDraft: true,
+    reason: policy.reason as 'multiplayer_active' | 'user_preference',
+    access,
+    boardId,
+    shareToken,
+  };
+}
+
+function computeShapesBoundingBox(shapes: readonly Record<string, unknown>[]) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const shape of shapes) {
+    const x = typeof shape.x === 'number' && Number.isFinite(shape.x) ? shape.x : null;
+    const y = typeof shape.y === 'number' && Number.isFinite(shape.y) ? shape.y : null;
+    if (x !== null && y !== null) {
+      const w = typeof shape.width === 'number' && Number.isFinite(shape.width) ? shape.width : 160;
+      const h = typeof shape.height === 'number' && Number.isFinite(shape.height) ? shape.height : 80;
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x + w);
+      maxY = Math.max(maxY, y + h);
+    } else if (Array.isArray(shape.points)) {
+      const pts = shape.points as unknown[];
+      for (let i = 0; i + 1 < pts.length; i += 2) {
+        const px = pts[i];
+        const py = pts[i + 1];
+        if (typeof px === 'number' && typeof py === 'number') {
+          minX = Math.min(minX, px);
+          minY = Math.min(minY, py);
+          maxX = Math.max(maxX, px);
+          maxY = Math.max(maxY, py);
+        }
+      }
+    }
+  }
+  if (!Number.isFinite(minX)) return null;
+  return { minX, minY, maxX, maxY };
+}
+
+function offsetShapesForPlacement(
+  shapes: readonly Record<string, unknown>[],
+  dx: number,
+  dy: number,
+  existingIds: Set<string>,
+): Record<string, unknown>[] {
+  const idMap = new Map<string, string>();
+  for (const shape of shapes) {
+    const origId = typeof shape.id === 'string' && shape.id ? shape.id : `ai-${randomUUID().slice(0, 8)}`;
+    let nextId = origId;
+    while (existingIds.has(nextId)) {
+      nextId = `${origId}-${randomUUID().slice(0, 6)}`;
+    }
+    existingIds.add(nextId);
+    idMap.set(origId, nextId);
+  }
+
+  return shapes.map((shape) => {
+    const origId = typeof shape.id === 'string' ? shape.id : '';
+    const next: Record<string, unknown> = {
+      ...shape,
+      id: idMap.get(origId) ?? `ai-${randomUUID().slice(0, 8)}`,
+    };
+    if (typeof next.x === 'number') next.x = next.x + dx;
+    if (typeof next.y === 'number') next.y = next.y + dy;
+    if (Array.isArray(next.points)) {
+      next.points = (next.points as number[]).map((v, idx) => (idx % 2 === 0 ? v + dx : v + dy));
+    }
+    if (typeof next.startBindingId === 'string' && idMap.has(next.startBindingId)) {
+      next.startBindingId = idMap.get(next.startBindingId);
+    }
+    if (typeof next.endBindingId === 'string' && idMap.has(next.endBindingId)) {
+      next.endBindingId = idMap.get(next.endBindingId);
+    }
+    if (typeof next.frameId === 'string' && idMap.has(next.frameId)) {
+      next.frameId = idMap.get(next.frameId);
+    }
+    return next;
+  });
+}
+
+export async function saveBuiltInAiDraft(params: {
+  scope: AuthScope;
+  access: Extract<ResolveBoardAccessResult, { ok: true }>;
+  boardId: string;
+  shareToken?: string;
+  title: string;
+  summary: string;
+  buildDraft: (baseSnapshot: Record<string, unknown>, baseShapes: Record<string, unknown>[]) => {
+    draftShapes: Record<string, unknown>[];
+    articleDiffs?: ArticleDraftDiffEntry[] | null;
+  };
+  draftService?: BoardDraftService;
+  roomManager?: CollaborationRoomManager;
+}): Promise<
+  | { ok: true; draft: BoardDraftDetail; activeDraftCount: number }
+  | { ok: false; status: 402; error: 'draft_limit_reached'; maxActiveDrafts: number }
+> {
+  const draftService = params.draftService ?? defaultBoardDraftService;
+  const roomManager = params.roomManager ?? defaultCollaborationRoomManager;
+
+  let baseSnapshot: Record<string, unknown>;
+  let baseRevision: number;
+  if (roomManager.hasActiveRoom(params.access.boardOwnerId, params.boardId)) {
+    const live = await roomManager.getAuthoritativeBoardSnapshot(
+      params.access.boardOwnerId,
+      params.boardId,
+    );
+    if (live) {
+      baseSnapshot = live.snapshot;
+      baseRevision = live.revision;
+    } else {
+      baseSnapshot = (params.access.board.snapshot ?? { shapes: [] }) as Record<string, unknown>;
+      baseRevision = params.access.board.revision;
+    }
+  } else {
+    baseSnapshot = (params.access.board.snapshot ?? { shapes: [] }) as Record<string, unknown>;
+    baseRevision = params.access.board.revision;
+  }
+
+  const baseShapes = extractShapesFromSnapshot(baseSnapshot);
+  const { draftShapes, articleDiffs = null } = params.buildDraft(baseSnapshot, baseShapes);
+  const draftSnapshot: Record<string, unknown> = {
+    ...baseSnapshot,
+    shapes: draftShapes,
+    savedAt: new Date().toISOString(),
+  };
+
+  const rlsCtx = buildRlsContextFromAuth(params.scope, {
+    ownerId: params.access.boardOwnerId,
+    orgRole: params.access.role,
+    shareToken: params.shareToken,
+  });
+
+  const created = await draftService.createDraft({
+    boardOwnerId: params.access.boardOwnerId,
+    boardId: params.boardId,
+    baseRevision,
+    baseSnapshot,
+    draftSnapshot,
+    articleDiffs,
+    title: params.title,
+    summary: params.summary,
+    status: 'ready_for_review',
+    actorType: 'ai_builtin',
+    actorUserId: params.scope.actorUserId,
+    actorName: 'Cattenbox AI',
+    maxActiveDrafts: params.access.entitlements.maxActiveDrafts,
+    rlsCtx,
+  });
+
+  if (!created.ok) {
+    return created;
+  }
+
+  const diffPlan = computeDraftThreeWayDiff({
+    baseShapes,
+    draftShapes,
+    mainShapes: baseShapes,
+    currentMainRevision: baseRevision,
+  });
+  const detail = serializeBoardDraftDetail(created.record, diffPlan);
+
+  roomManager.broadcastDraftEvent(params.access.boardOwnerId, params.boardId, {
+    action: 'ready_for_review',
+    draft: created.summary,
+    activeDraftCount: created.activeDraftCount,
+  });
+
+  return {
+    ok: true,
+    draft: detail,
+    activeDraftCount: created.activeDraftCount,
+  };
+}
+
+export function buildDiagramDraftShapes(
+  baseShapes: Record<string, unknown>[],
+  diagram: GeneratedDiagramContent,
+): Record<string, unknown>[] {
+  const generatedShapes = buildDiagramShapesForBoard(diagram);
+  const existingBox = computeShapesBoundingBox(baseShapes);
+  const generatedBox = computeShapesBoundingBox(generatedShapes);
+  let dx = 0;
+  let dy = 0;
+  if (existingBox && generatedBox) {
+    dx = existingBox.maxX + 120 - generatedBox.minX;
+    dy = existingBox.minY - generatedBox.minY;
+  }
+  const existingIds = new Set(
+    baseShapes.map((s) => (typeof s.id === 'string' ? s.id : '')).filter(Boolean),
+  );
+  const placed = offsetShapesForPlacement(generatedShapes, dx, dy, existingIds);
+  return [...baseShapes, ...placed];
+}
+
+export function buildClusterDraftShapes(
+  baseShapes: Record<string, unknown>[],
+  clusterResult: ClusterResult,
+): Record<string, unknown>[] {
+  const existingIds = new Set(
+    baseShapes.map((s) => (typeof s.id === 'string' ? s.id : '')).filter(Boolean),
+  );
+  const shapeById = new Map<string, Record<string, unknown>>();
+  for (const s of baseShapes) {
+    if (typeof s.id === 'string' && s.id) {
+      shapeById.set(s.id, { ...s });
+    }
+  }
+
+  const existingBox = computeShapesBoundingBox(baseShapes);
+  const originX = existingBox ? existingBox.minX : 0;
+  const originY = existingBox ? existingBox.maxY + 120 : 0;
+  const FRAME_PADDING = 28;
+  const FRAME_HEADER_H = 44;
+  const CARD_GAP = 20;
+  const FRAME_GAP = 48;
+
+  const newFrames: Record<string, unknown>[] = [];
+  let cursorX = originX;
+
+  clusterResult.clusters.forEach((group, groupIdx) => {
+    const members = group.itemIds
+      .map((id) => shapeById.get(id))
+      .filter((s): s is Record<string, unknown> => Boolean(s));
+    if (members.length === 0) return;
+
+    let frameId = `ai-cluster-frame-${groupIdx + 1}`;
+    while (existingIds.has(frameId)) {
+      frameId = `ai-cluster-frame-${groupIdx + 1}-${randomUUID().slice(0, 6)}`;
+    }
+    existingIds.add(frameId);
+
+    const cols = Math.min(2, members.length);
+    const cellW = 220;
+    const cellH = 160;
+    const rows = Math.ceil(members.length / cols);
+    const frameW = FRAME_PADDING * 2 + cols * cellW + (cols - 1) * CARD_GAP;
+    const frameH = FRAME_HEADER_H + FRAME_PADDING + rows * cellH + (rows - 1) * CARD_GAP + FRAME_PADDING;
+
+    newFrames.push({
+      id: frameId,
+      type: 'frame',
+      x: cursorX,
+      y: originY,
+      width: frameW,
+      height: frameH,
+      title: group.title,
+      fill: group.color,
+      stroke: '#94a3b8',
+      opacity: 0.35,
+    });
+
+    members.forEach((member, idx) => {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      shapeById.set(member.id as string, {
+        ...member,
+        x: cursorX + FRAME_PADDING + col * (cellW + CARD_GAP),
+        y: originY + FRAME_HEADER_H + row * (cellH + CARD_GAP),
+        frameId,
+      });
+    });
+
+    cursorX += frameW + FRAME_GAP;
+  });
+
+  return [...newFrames, ...Array.from(shapeById.values())];
+}
+
+export function buildSynthesizedArticleDraft(
+  baseShapes: Record<string, unknown>[],
+  synthesized: SynthesizedArticleResult,
+): { draftShapes: Record<string, unknown>[]; articleDiffs: ArticleDraftDiffEntry[] } {
+  const articleId = normalizeArticleId(`article-${randomUUID().slice(0, 8)}`);
+  const existingIds = new Set(
+    baseShapes.map((s) => (typeof s.id === 'string' ? s.id : '')).filter(Boolean),
+  );
+  let cardId = `article-card-${articleId}`;
+  while (existingIds.has(cardId)) {
+    cardId = `article-card-${randomUUID().slice(0, 8)}`;
+  }
+
+  const existingBox = computeShapesBoundingBox(baseShapes);
+  const cardX = existingBox ? existingBox.maxX + 80 : 0;
+  const cardY = existingBox ? existingBox.minY : 0;
+
+  const articleCard: Record<string, unknown> = {
+    id: cardId,
+    type: 'article',
+    x: cardX,
+    y: cardY,
+    width: 300,
+    height: 170,
+    articleId,
+    title: synthesized.title,
+    excerpt: synthesized.excerpt,
+  };
+
+  return {
+    draftShapes: [...baseShapes, articleCard],
+    articleDiffs: [
+      {
+        articleId,
+        title: synthesized.title,
+        baseMarkdown: '',
+        draftMarkdown: synthesized.markdown,
+        draftContentJson: synthesized.content,
+      },
+    ],
+  };
+}
 
 export async function enforceAiBoardPermission(
   context: Context,
@@ -332,6 +797,8 @@ export function createAiClusterHandler(deps: CanvasAiDeps = {}) {
   const enforceUsage = deps.enforceUsage ?? enforceAiUsageLimit;
   const callOpenRouter = deps.callOpenRouter ?? fetchOpenRouter;
   const getApiKey = deps.getApiKey ?? (() => process.env.OPENROUTER_API_KEY);
+  const draftService = deps.draftService ?? defaultBoardDraftService;
+  const roomManager = deps.roomManager ?? defaultCollaborationRoomManager;
 
   return async (context: Context) => {
     try {
@@ -349,6 +816,7 @@ export function createAiClusterHandler(deps: CanvasAiDeps = {}) {
         boardOwnerId?: unknown;
         ownerId?: unknown;
         shareToken?: unknown;
+        preferDraft?: unknown;
       };
 
       const auth = await authenticate(
@@ -357,8 +825,12 @@ export function createAiClusterHandler(deps: CanvasAiDeps = {}) {
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
-      const permissionError = await enforceAiBoardPermission(context, auth.scope, body, resolveAccess);
-      if (permissionError) return permissionError;
+      const draftCtx = await resolveBuiltInAiDraftContext(context, auth.scope, body, {
+        resolveAccess,
+        draftService,
+        roomManager,
+      });
+      if (!draftCtx.ok) return draftCtx.response;
 
       const items = parseClusterItems(body.items);
       if (items.length === 0) {
@@ -418,6 +890,39 @@ export function createAiClusterHandler(deps: CanvasAiDeps = {}) {
         return context.json({ error: 'Canvas clustering returned invalid content' }, 502);
       }
 
+      if (draftCtx.routeToDraft) {
+        const saved = await saveBuiltInAiDraft({
+          scope: auth.scope,
+          access: draftCtx.access,
+          boardId: draftCtx.boardId,
+          shareToken: draftCtx.shareToken,
+          title: 'AI Cluster Proposal',
+          summary: normalized.summary,
+          buildDraft: (_baseSnap, baseShapes) => ({
+            draftShapes: buildClusterDraftShapes(baseShapes, normalized),
+          }),
+          draftService,
+          roomManager,
+        });
+        if (!saved.ok) {
+          return context.json(
+            {
+              error: saved.error,
+              code: saved.error,
+              maxActiveDrafts: saved.maxActiveDrafts,
+            },
+            402,
+          );
+        }
+        return context.json({
+          ...normalized,
+          routedToDraft: true,
+          draftReason: draftCtx.reason,
+          draft: saved.draft,
+          activeDraftCount: saved.activeDraftCount,
+        });
+      }
+
       return context.json(normalized);
     } catch (error) {
       logger.error(error);
@@ -434,6 +939,8 @@ export function createAiSynthesizeArticleHandler(deps: CanvasAiDeps = {}) {
   const enforceUsage = deps.enforceUsage ?? enforceAiUsageLimit;
   const callOpenRouter = deps.callOpenRouter ?? fetchOpenRouter;
   const getApiKey = deps.getApiKey ?? (() => process.env.OPENROUTER_API_KEY);
+  const draftService = deps.draftService ?? defaultBoardDraftService;
+  const roomManager = deps.roomManager ?? defaultCollaborationRoomManager;
 
   return async (context: Context) => {
     try {
@@ -454,6 +961,7 @@ export function createAiSynthesizeArticleHandler(deps: CanvasAiDeps = {}) {
         boardOwnerId?: unknown;
         ownerId?: unknown;
         shareToken?: unknown;
+        preferDraft?: unknown;
       };
 
       const auth = await authenticate(
@@ -462,8 +970,12 @@ export function createAiSynthesizeArticleHandler(deps: CanvasAiDeps = {}) {
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
-      const permissionError = await enforceAiBoardPermission(context, auth.scope, body, resolveAccess);
-      if (permissionError) return permissionError;
+      const draftCtx = await resolveBuiltInAiDraftContext(context, auth.scope, body, {
+        resolveAccess,
+        draftService,
+        roomManager,
+      });
+      if (!draftCtx.ok) return draftCtx.response;
 
       const { nodes, edges } = parseSynthesisNodesAndEdges(body);
       if (nodes.length === 0) {
@@ -539,6 +1051,38 @@ export function createAiSynthesizeArticleHandler(deps: CanvasAiDeps = {}) {
         return context.json({ error: 'Article synthesis returned invalid content' }, 502);
       }
 
+      if (draftCtx.routeToDraft) {
+        const saved = await saveBuiltInAiDraft({
+          scope: auth.scope,
+          access: draftCtx.access,
+          boardId: draftCtx.boardId,
+          shareToken: draftCtx.shareToken,
+          title: `AI Article: ${synthesized.title}`.slice(0, 140),
+          summary: synthesized.excerpt,
+          buildDraft: (_baseSnap, baseShapes) =>
+            buildSynthesizedArticleDraft(baseShapes, synthesized),
+          draftService,
+          roomManager,
+        });
+        if (!saved.ok) {
+          return context.json(
+            {
+              error: saved.error,
+              code: saved.error,
+              maxActiveDrafts: saved.maxActiveDrafts,
+            },
+            402,
+          );
+        }
+        return context.json({
+          ...synthesized,
+          routedToDraft: true,
+          draftReason: draftCtx.reason,
+          draft: saved.draft,
+          activeDraftCount: saved.activeDraftCount,
+        });
+      }
+
       return context.json(synthesized);
     } catch (error) {
       logger.error(error);
@@ -555,6 +1099,8 @@ export function createAiSelectionToDiagramHandler(deps: CanvasAiDeps = {}) {
   const enforceUsage = deps.enforceUsage ?? enforceAiUsageLimit;
   const callOpenRouter = deps.callOpenRouter ?? fetchOpenRouter;
   const getApiKey = deps.getApiKey ?? (() => process.env.OPENROUTER_API_KEY);
+  const draftService = deps.draftService ?? defaultBoardDraftService;
+  const roomManager = deps.roomManager ?? defaultCollaborationRoomManager;
 
   return async (context: Context) => {
     try {
@@ -572,6 +1118,7 @@ export function createAiSelectionToDiagramHandler(deps: CanvasAiDeps = {}) {
         boardOwnerId?: unknown;
         ownerId?: unknown;
         shareToken?: unknown;
+        preferDraft?: unknown;
       };
 
       const auth = await authenticate(
@@ -580,8 +1127,12 @@ export function createAiSelectionToDiagramHandler(deps: CanvasAiDeps = {}) {
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
-      const permissionError = await enforceAiBoardPermission(context, auth.scope, body, resolveAccess);
-      if (permissionError) return permissionError;
+      const draftCtx = await resolveBuiltInAiDraftContext(context, auth.scope, body, {
+        resolveAccess,
+        draftService,
+        roomManager,
+      });
+      if (!draftCtx.ok) return draftCtx.response;
 
       const text = typeof body.text === 'string' ? body.text.trim() : '';
       if (!text) {
@@ -652,7 +1203,7 @@ export function createAiSelectionToDiagramHandler(deps: CanvasAiDeps = {}) {
         return context.json({ error: 'Diagram generation returned invalid content' }, 502);
       }
 
-      return context.json({
+      const basePayload = {
         board: {
           name: generatedBoard.name,
           diagram: {
@@ -664,7 +1215,42 @@ export function createAiSelectionToDiagramHandler(deps: CanvasAiDeps = {}) {
             root: generatedBoard.root,
           },
         },
-      });
+      };
+
+      if (draftCtx.routeToDraft) {
+        const saved = await saveBuiltInAiDraft({
+          scope: auth.scope,
+          access: draftCtx.access,
+          boardId: draftCtx.boardId,
+          shareToken: draftCtx.shareToken,
+          title: generatedBoard.name || 'AI Diagram Proposal',
+          summary: `Generated ${generatedBoard.type} diagram from article selection`,
+          buildDraft: (_baseSnap, baseShapes) => ({
+            draftShapes: buildDiagramDraftShapes(baseShapes, generatedBoard),
+          }),
+          draftService,
+          roomManager,
+        });
+        if (!saved.ok) {
+          return context.json(
+            {
+              error: saved.error,
+              code: saved.error,
+              maxActiveDrafts: saved.maxActiveDrafts,
+            },
+            402,
+          );
+        }
+        return context.json({
+          ...basePayload,
+          routedToDraft: true,
+          draftReason: draftCtx.reason,
+          draft: saved.draft,
+          activeDraftCount: saved.activeDraftCount,
+        });
+      }
+
+      return context.json(basePayload);
     } catch (error) {
       logger.error(error);
       Sentry.captureException(error);
