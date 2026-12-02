@@ -30,6 +30,12 @@ import {
   type CollaborationRoomManager,
 } from '../collaboration/roomManager';
 import { getAuthScope, type AuthScope } from '../lib/auth';
+import {
+  dispatchNotificationSafely,
+  isResendConfigured,
+  resolveSafeAppBaseUrl,
+  sendBoardInviteEmail,
+} from '../lib/emailNotifier';
 import { normalizeBoardId } from '../lib/validation';
 import { logger } from '../logger';
 import { defaultWsTicketStore, type WsTicketStore } from '../wsTicket';
@@ -40,8 +46,22 @@ export type CollaborationRoutesDeps = {
   ticketStore?: WsTicketStore;
   roomManager?: CollaborationRoomManager;
   verifyOrgMembership?: ClerkOrgMembershipVerifier;
+  sendInviteEmail?: typeof sendBoardInviteEmail;
   now?: () => Date;
 };
+
+function extractActorEmail(scope: AuthScope): string | null {
+  if (typeof scope.actorEmail === 'string' && scope.actorEmail.trim()) {
+    return normalizeCollaboratorEmail(scope.actorEmail);
+  }
+  const claimEmail =
+    typeof scope.claims?.email === 'string'
+      ? scope.claims.email
+      : typeof scope.claims?.primary_email_address === 'string'
+        ? scope.claims.primary_email_address
+        : null;
+  return normalizeCollaboratorEmail(claimEmail);
+}
 
 function readRequestedOwnerId(context: Context, body?: Record<string, unknown>): string | undefined {
   const fromBody =
@@ -92,6 +112,7 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
   const ticketStore = deps.ticketStore ?? defaultWsTicketStore;
   const roomManager = deps.roomManager ?? defaultCollaborationRoomManager;
   const verifyOrgMembership = deps.verifyOrgMembership ?? verifyClerkOrgMembership;
+  const sendInviteEmail = deps.sendInviteEmail ?? sendBoardInviteEmail;
   const getNow = deps.now ?? (() => new Date());
   const router = new Hono();
 
@@ -374,7 +395,50 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
         timestamp: now,
       });
 
-      return context.json({ collaborator: serializeBoardMember(saved) }, 201);
+      const invitedEmail = normalizeCollaboratorEmail(saved.invitedEmail);
+      const actorEmail = extractActorEmail(auth.scope);
+      const isSelfInvite = Boolean(
+        (invitedEmail && actorEmail && invitedEmail === actorEmail) ||
+          (saved.memberUserId && saved.memberUserId === auth.scope.actorUserId),
+      );
+      const canQueueEmail = Boolean(deps.sendInviteEmail || isResendConfigured());
+      const emailNotificationQueued = Boolean(invitedEmail && !isSelfInvite && canQueueEmail);
+
+      if (emailNotificationQueued && invitedEmail) {
+        const inviterName = extractActorDisplayName(auth.scope);
+        const baseUrl = resolveSafeAppBaseUrl({ headers: context.req.raw.headers });
+        dispatchNotificationSafely(
+          (async () => {
+            const latestBoard = await accessService.repo
+              .findBoard(access.boardOwnerId, boardId)
+              .catch(() => null);
+            const boardTitle = latestBoard?.name || access.board.name || 'Untitled Board';
+            await sendInviteEmail({
+              toEmail: invitedEmail,
+              inviterName,
+              boardTitle,
+              boardId,
+              boardOwnerId: access.boardOwnerId,
+              role: saved.role,
+              baseUrl,
+            });
+          })(),
+          {
+            event: 'board_invite',
+            boardOwnerId: access.boardOwnerId,
+            boardId,
+            memberId: saved.memberId,
+          },
+        );
+      }
+
+      return context.json(
+        {
+          collaborator: serializeBoardMember(saved),
+          emailNotificationQueued,
+        },
+        201,
+      );
     } catch (error) {
       logger.error(error);
       Sentry.captureException(error);
