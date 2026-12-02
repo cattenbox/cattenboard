@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { boolean, customType, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 
 // node-postgres returns bytea as Buffer and serialises Buffer parameters.
@@ -92,6 +93,7 @@ export const boardFiles = pgTable(
   'board_files',
   {
     ownerId: text('owner_id').notNull(),
+    boardId: text('board_id'),
     fileId: text('file_id').notNull(),
     mimeType: text('mime_type').notNull(),
     byteSize: integer('byte_size').notNull(),
@@ -104,6 +106,7 @@ export const boardFiles = pgTable(
     pk: primaryKey({ columns: [table.ownerId, table.fileId] }),
     // One copy per identical file per owner, also resolving concurrent uploads.
     sha256Idx: uniqueIndex('board_files_owner_sha256_unique').on(table.ownerId, table.sha256),
+    ownerBoardIdx: index('board_files_owner_board_idx').on(table.ownerId, table.boardId),
   }),
 );
 
@@ -296,11 +299,12 @@ export const boardMembers = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
-    boardUserUnique: uniqueIndex('board_members_board_user_unique').on(
-      table.boardOwnerId,
-      table.boardId,
-      table.memberUserId,
-    ),
+    boardUserUnique: uniqueIndex('board_members_board_user_unique')
+      .on(table.boardOwnerId, table.boardId, table.memberUserId)
+      .where(sql`${table.status} <> 'revoked' AND ${table.memberUserId} IS NOT NULL`),
+    boardEmailUnique: uniqueIndex('board_members_board_email_unique')
+      .on(table.boardOwnerId, table.boardId, sql`lower(${table.invitedEmail})`)
+      .where(sql`${table.status} <> 'revoked' AND ${table.invitedEmail} IS NOT NULL`),
     boardEmailIdx: index('board_members_board_email_idx').on(
       table.boardOwnerId,
       table.boardId,

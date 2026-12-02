@@ -86,7 +86,12 @@ export async function enforceAiBoardPermission(
         ? body.boardOwnerId.trim()
         : typeof body.ownerId === 'string' && body.ownerId.trim()
           ? body.ownerId.trim()
-          : (context.req.query('owner') ?? context.req.query('boardOwnerId') ?? '').trim() || undefined;
+          : (
+              context.req.query('owner') ??
+              context.req.query('boardOwnerId') ??
+              context.req.header('x-board-owner-id') ??
+              ''
+            ).trim() || undefined;
     const shareToken =
       typeof body.shareToken === 'string' && body.shareToken.trim()
         ? body.shareToken.trim()

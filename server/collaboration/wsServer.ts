@@ -57,11 +57,12 @@ export type ConsumeTicketFn = (
   options?: ConsumeWsTicketOptions,
 ) => WsTicketPayload | null;
 
-export type WsOriginChecker = (origin: string | null, reqUrl: string) => boolean;
+export type WsOriginChecker = (origin: string | null, reqUrl: string, reqHeaders?: Headers) => boolean;
 
 export type HandleWsUpgradeOptions = {
   consumeTicket?: ConsumeTicketFn;
   isAllowedOrigin?: WsOriginChecker;
+  isShuttingDown?: () => boolean;
   now?: () => Date;
 };
 
@@ -110,8 +111,15 @@ export function handleWsUpgrade(
     });
   }
 
+  if (options.isShuttingDown?.()) {
+    return new Response(JSON.stringify({ error: 'Server is shutting down', code: 'server_shutting_down' }), {
+      status: 503,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
   const origin = req.headers.get('origin');
-  if (options.isAllowedOrigin && !options.isAllowedOrigin(origin, req.url)) {
+  if (options.isAllowedOrigin && !options.isAllowedOrigin(origin, req.url, req.headers)) {
     return new Response(JSON.stringify({ error: 'Origin not allowed', code: 'forbidden_origin' }), {
       status: 403,
       headers: { 'Content-Type': 'application/json' },
@@ -147,6 +155,8 @@ export function handleWsUpgrade(
     avatarUrl: payload.avatarUrl,
     role: payload.role,
     shareLinkId: payload.shareLinkId,
+    shareLinkExpiresAt: payload.shareLinkExpiresAt ?? null,
+    shareIncludeArticles: payload.shareIncludeArticles,
     isAuthenticated: payload.isAuthenticated,
     via: payload.via,
     isOwnerWorkspacePremium: payload.isOwnerWorkspacePremium,
@@ -214,10 +224,11 @@ export function createCollabWebSocketHandler(
 export type CreateCollabBunServerOptions = {
   port?: number;
   hostname?: string;
-  fetchApp: (req: Request) => Response | Promise<Response>;
+  fetchApp: (req: Request, server: BunUpgradeServer<WsPeerData>) => Response | Promise<Response>;
   roomManager?: CollaborationRoomManager;
   consumeTicket?: ConsumeTicketFn;
   isAllowedOrigin?: WsOriginChecker;
+  isShuttingDown?: () => boolean;
   startHeartbeat?: boolean;
 };
 
@@ -241,9 +252,10 @@ export function createCollabBunServer(options: CreateCollabBunServerOptions): Bu
         return handleWsUpgrade(req, server, {
           consumeTicket: options.consumeTicket,
           isAllowedOrigin: options.isAllowedOrigin,
+          isShuttingDown: options.isShuttingDown,
         });
       }
-      return options.fetchApp(req);
+      return options.fetchApp(req, server);
     },
     websocket: createCollabWebSocketHandler(roomManager),
   });

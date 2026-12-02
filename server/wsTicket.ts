@@ -15,6 +15,8 @@ export type WsTicketPayload = {
   avatarUrl: string | null;
   role: BoardRole;
   shareLinkId: string | null;
+  shareLinkExpiresAt?: number | null;
+  shareIncludeArticles?: boolean;
   isAuthenticated: boolean;
   issuedAt: number;
   expiresAt: number;
@@ -31,6 +33,8 @@ export type IssueWsTicketInput = {
   avatarUrl?: string | null;
   role: BoardRole;
   shareLinkId?: string | null;
+  shareLinkExpiresAt?: number | null;
+  shareIncludeArticles?: boolean;
   isAuthenticated: boolean;
   via?: BoardAccessVia;
   isOwnerWorkspacePremium?: boolean;
@@ -58,12 +62,23 @@ export type WsTicketStoreOptions = {
 
 export type WsTicketStore = ReturnType<typeof createWsTicketStore>;
 
-function resolveDefaultSecret(): string {
-  const envSecret = process.env.WS_TICKET_SECRET?.trim();
-  if (envSecret && envSecret.length >= 16) {
-    return envSecret;
+const WS_TICKET_KEY_DOMAIN = 'cattenbox-ws-ticket-v1';
+
+export function resolveDefaultWsTicketSecret(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const baseSecret =
+    env.WS_TICKET_SECRET?.trim() ||
+    env.API_TOKEN_SECRET?.trim() ||
+    env.CLERK_SECRET_KEY?.trim();
+  if (baseSecret && baseSecret.length >= 16) {
+    return createHmac('sha256', WS_TICKET_KEY_DOMAIN).update(baseSecret).digest('hex');
   }
   return randomBytes(32).toString('hex');
+}
+
+function resolveDefaultSecret(): string {
+  return resolveDefaultWsTicketSecret(process.env);
 }
 
 function computeSignature(secret: string, ticketId: string, boardId: string, boardOwnerId: string, expiresAt: number): string {
@@ -125,6 +140,8 @@ export function createWsTicketStore(options: WsTicketStoreOptions = {}) {
       avatarUrl: input.avatarUrl ?? null,
       role: input.role,
       shareLinkId: input.shareLinkId ?? null,
+      ...(input.shareLinkExpiresAt !== undefined ? { shareLinkExpiresAt: input.shareLinkExpiresAt } : {}),
+      ...(input.shareIncludeArticles !== undefined ? { shareIncludeArticles: input.shareIncludeArticles } : {}),
       isAuthenticated: input.isAuthenticated,
       issuedAt,
       expiresAt,

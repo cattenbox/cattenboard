@@ -18,23 +18,28 @@ export { createCollabBunServer };
 
 const port = Number(process.env.PORT || process.env.SERVER_PORT || 8787);
 
+let shuttingDown = false;
+
 const server = createCollabBunServer({
   hostname: '0.0.0.0',
   port,
-  fetchApp: (req) => app.fetch(req),
+  fetchApp: (req, bunServer) => app.fetch(req, bunServer),
   roomManager: defaultCollaborationRoomManager,
-  isAllowedOrigin: (origin, reqUrl) => isAllowedWsOrigin(origin, reqUrl),
+  isAllowedOrigin: (origin, reqUrl, reqHeaders) =>
+    isAllowedWsOrigin(origin, reqUrl, process.env, reqHeaders),
+  isShuttingDown: () => shuttingDown,
   startHeartbeat: true,
 });
 
 logger.info(`Whiteboard server listening on http://0.0.0.0:${server.port} (HTTP + WebSocket)`);
 
-let shuttingDown = false;
 async function handleGracefulShutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info({ signal }, 'Shutting down whiteboard server and flushing collaboration rooms...');
   try {
+    // Stop accepting new connections / upgrades BEFORE flushing rooms so no edits slip in after flush.
+    server.stop(false);
     await defaultCollaborationRoomManager.shutdown();
   } catch (err) {
     logger.error({ err }, 'Error while flushing collaboration rooms during shutdown');

@@ -190,6 +190,7 @@ export type SessionReadyControlEvent = {
   maxConcurrentEditors?: number | null;
   canClaimSeat?: boolean;
   isPremium: boolean;
+  revision?: number;
   userId?: string;
   color?: string;
   activeDraftCount?: number;
@@ -198,6 +199,12 @@ export type SessionReadyControlEvent = {
 
 export type RoomStateControlEvent = Omit<SessionReadyControlEvent, 'type'> & {
   type: 'room_state';
+};
+
+export type BoardSavedControlEvent = {
+  type: 'board_saved';
+  revision: number;
+  updatedAt: string;
 };
 
 export type CommentControlEvent = {
@@ -225,7 +232,14 @@ export type PermissionChangedControlEvent = {
 
 export type AccessRevokedControlEvent = {
   type: 'access_revoked';
-  reason: 'member_removed' | 'link_disabled' | 'link_revoked' | 'link_reset' | 'link_expired';
+  reason:
+    | 'member_removed'
+    | 'link_disabled'
+    | 'link_revoked'
+    | 'link_reset'
+    | 'link_expired'
+    | 'board_deleted'
+    | 'auth_required';
   boardId?: string;
   message?: string;
 };
@@ -292,6 +306,7 @@ export type ErrorControlEvent = {
 export type CollabControlEvent =
   | SessionReadyControlEvent
   | RoomStateControlEvent
+  | BoardSavedControlEvent
   | CommentControlEvent
   | PermissionChangedControlEvent
   | AccessRevokedControlEvent
@@ -432,7 +447,11 @@ export type CollaboratorViewport = {
   scale: number;
   width?: number;
   height?: number;
+  centerX?: number;
+  centerY?: number;
 };
+
+export type PresenceViewport = CollaboratorViewport;
 
 export type EphemeralShapeTransform = {
   x: number;

@@ -4,6 +4,7 @@ import {
   FREE_CONCURRENT_EDITOR_LIMIT,
   FREE_VERSION_HISTORY_LIMIT,
 } from '../shared/collaboration';
+import { extractClerkOrgClaim } from './clerkAuth';
 import { billingCheckouts, userBilling } from './db/schema';
 import type { db as appDb } from './db/client';
 
@@ -63,18 +64,91 @@ export type BillingStatus = {
 
 type BillingDb = typeof appDb;
 
-/**
- * Check if the user has an active premium plan from Clerk Billing session claims.
- * The `pla` claim format is `scope:planslug` (e.g. `u:premium`, `o:premium`).
- */
-export function hasPremiumPlan(claims: Record<string, unknown>): boolean {
-  const pla = claims.pla;
-  if (typeof pla === 'string') {
-    // pla format: "u:planslug" or "o:planslug"
-    const slug = pla.includes(':') ? pla.split(':')[1] : pla;
-    return slug === 'premium' || slug === 'pro' || slug === 'unlimited';
+const PREMIUM_PLAN_SLUGS = new Set(['premium', 'pro', 'unlimited']);
+
+// Short-lived cache of Clerk Billing `o:premium` / `u:premium` workspace entitlements
+// observed from verified owner/member JWTs, so external Free collaborators joining a
+// Premium org's room do not downgrade `maxConcurrentEditors` back to 3.
+const CLERK_PREMIUM_CACHE_TTL_MS = 15 * 60_000;
+const clerkWorkspacePremiumCache = new Map<string, number>();
+
+export function recordClerkWorkspacePremium(
+  boardOwnerId: string,
+  ttlMs = CLERK_PREMIUM_CACHE_TTL_MS,
+  nowMs = Date.now(),
+): void {
+  if (!boardOwnerId) return;
+  if (clerkWorkspacePremiumCache.size >= 5_000) {
+    for (const [key, exp] of clerkWorkspacePremiumCache.entries()) {
+      if (exp <= nowMs) clerkWorkspacePremiumCache.delete(key);
+    }
   }
-  return false;
+  clerkWorkspacePremiumCache.set(boardOwnerId, nowMs + Math.max(1_000, ttlMs));
+}
+
+export function hasCachedClerkWorkspacePremium(boardOwnerId: string, nowMs = Date.now()): boolean {
+  const exp = clerkWorkspacePremiumCache.get(boardOwnerId);
+  if (exp === undefined) return false;
+  if (exp <= nowMs) {
+    clerkWorkspacePremiumCache.delete(boardOwnerId);
+    return false;
+  }
+  return true;
+}
+
+export function clearClerkWorkspacePremiumCacheForTests(): void {
+  clerkWorkspacePremiumCache.clear();
+}
+
+export type HasPremiumPlanOptions = {
+  /** Active org ID or target board owner ID to disambiguate `o:` (org) vs `u:` (user) plans. */
+  orgId?: string | null;
+  boardOwnerId?: string | null;
+};
+
+/**
+ * Check if the user/org has an active premium plan from Clerk Billing session claims.
+ * Supports comma-separated multi-plan `pla` strings (e.g. `u:free,o:premium`) and
+ * strictly isolates organization (`o:...`) vs personal (`u:...`) scopes so a personal
+ * user's `u:premium` cannot unlock Premium for a Free organization.
+ */
+export function hasPremiumPlan(
+  claims: Record<string, unknown>,
+  options: HasPremiumPlanOptions = {},
+): boolean {
+  const pla = claims.pla;
+  if (typeof pla !== 'string') return false;
+
+  const entries = pla
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+  if (entries.length === 0) return false;
+
+  const inferredOrgId =
+    options.orgId !== undefined
+      ? options.orgId
+      : options.boardOwnerId !== undefined
+        ? options.boardOwnerId?.startsWith('org_')
+          ? options.boardOwnerId
+          : null
+        : (extractClerkOrgClaim(claims).orgId ?? null);
+
+  const requireOrgScope = Boolean(inferredOrgId);
+
+  return entries.some((entry) => {
+    const colonIdx = entry.indexOf(':');
+    if (colonIdx >= 0) {
+      const scopePrefix = entry.slice(0, colonIdx);
+      const slug = entry.slice(colonIdx + 1);
+      if (requireOrgScope) {
+        return scopePrefix === 'o' && PREMIUM_PLAN_SLUGS.has(slug);
+      }
+      return scopePrefix === 'u' && PREMIUM_PLAN_SLUGS.has(slug);
+    }
+    // Unprefixed legacy slug only applies to personal scope.
+    return !requireOrgScope && PREMIUM_PLAN_SLUGS.has(entry);
+  });
 }
 
 /**
@@ -271,7 +345,13 @@ export function createBillingService(database: BillingDb) {
    * an active Premium subscription (Creem DB flag OR live Clerk Billing claim).
    */
   const isWorkspacePremium = async (boardOwnerId: string, hasClerkPremium = false): Promise<boolean> => {
-    if (hasClerkPremium) return true;
+    if (hasClerkPremium) {
+      recordClerkWorkspacePremium(boardOwnerId);
+      return true;
+    }
+    if (hasCachedClerkWorkspacePremium(boardOwnerId)) {
+      return true;
+    }
     const [row] = await database
       .select({ isPremium: userBilling.isPremium })
       .from(userBilling)

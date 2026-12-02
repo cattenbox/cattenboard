@@ -3,7 +3,15 @@ import { and, eq } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
 import { canEditBoard } from '../../shared/collaboration';
 import { db } from '../db/client';
-import { boards } from '../db/schema';
+import { withSystemRlsContext } from '../db/rls';
+import {
+  boardDrafts,
+  boardMembers,
+  boards,
+  boardShareLinks,
+  boardYjsDocs,
+  boardYjsUpdates,
+} from '../db/schema';
 import {
   applyShareReset,
   applyShareToggle,
@@ -14,12 +22,16 @@ import { isSafeAiInput } from '../aiSafety';
 import {
   canPerformBoardAction,
   defaultBoardAccessService,
+  emitBoardPermissionChanged,
   type ResolveBoardAccessInput,
   type ResolveBoardAccessResult,
 } from '../boardAccess';
 import { moderatePrompt } from '../creem';
 import { logger } from '../logger';
-import { defaultCollaborationRoomManager } from '../collaboration/roomManager';
+import {
+  defaultCollaborationRoomManager,
+  type CollaborationRoomManager,
+} from '../collaboration/roomManager';
 import { parseBaseRevision, type SaveBoardInput, type SaveBoardResult } from '../boardSave';
 import { saveBoardSnapshot } from '../lib/services';
 import {
@@ -48,6 +60,7 @@ export type BoardsRoutesDeps = {
   saveBoard?: (input: SaveBoardInput) => Promise<SaveBoardResult>;
   deleteBoard?: (ownerId: string, boardId: string) => Promise<void>;
   saveShareState?: (ownerId: string, boardId: string, state: BoardShareState) => Promise<void>;
+  roomManager?: CollaborationRoomManager;
   aiDeps?: CanvasAiDeps;
   onBoardSnapshotSynced?: (params: {
     boardOwnerId: string;
@@ -57,6 +70,7 @@ export type BoardsRoutesDeps = {
     name: string;
     snapshot: unknown;
     actorUserId?: string;
+    revision?: number;
   }) => Promise<void> | void;
 };
 
@@ -69,7 +83,9 @@ function readRequestedOwnerId(context: Context, body?: Record<string, unknown>):
         : '';
   if (fromBody) return fromBody;
   const fromQuery = (context.req.query('owner') ?? context.req.query('boardOwnerId') ?? '').trim();
-  return fromQuery || undefined;
+  if (fromQuery) return fromQuery;
+  const fromHeader = (context.req.header('x-board-owner-id') ?? '').trim();
+  return fromHeader || undefined;
 }
 
 function readShareToken(context: Context, body?: Record<string, unknown>): string | undefined {
@@ -82,7 +98,36 @@ function readShareToken(context: Context, body?: Record<string, unknown>): strin
 }
 
 async function defaultDeleteBoard(userId: string, boardId: string) {
-  await db.delete(boards).where(and(eq(boards.userId, userId), eq(boards.boardId, boardId)));
+  await withSystemRlsContext(async (tx) => {
+    await tx
+      .delete(boardYjsUpdates)
+      .where(
+        and(
+          eq(boardYjsUpdates.boardOwnerId, userId),
+          eq(boardYjsUpdates.docType, 'board'),
+          eq(boardYjsUpdates.docId, boardId),
+        ),
+      );
+    await tx
+      .delete(boardYjsDocs)
+      .where(
+        and(
+          eq(boardYjsDocs.boardOwnerId, userId),
+          eq(boardYjsDocs.docType, 'board'),
+          eq(boardYjsDocs.docId, boardId),
+        ),
+      );
+    await tx
+      .delete(boardMembers)
+      .where(and(eq(boardMembers.boardOwnerId, userId), eq(boardMembers.boardId, boardId)));
+    await tx
+      .delete(boardShareLinks)
+      .where(and(eq(boardShareLinks.boardOwnerId, userId), eq(boardShareLinks.boardId, boardId)));
+    await tx
+      .delete(boardDrafts)
+      .where(and(eq(boardDrafts.boardOwnerId, userId), eq(boardDrafts.boardId, boardId)));
+    await tx.delete(boards).where(and(eq(boards.userId, userId), eq(boards.boardId, boardId)));
+  });
 }
 
 async function defaultSaveBoardShareState(userId: string, boardId: string, state: BoardShareState) {
@@ -103,6 +148,7 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
   const saveBoard = deps.saveBoard ?? saveBoardSnapshot;
   const deleteBoard = deps.deleteBoard ?? defaultDeleteBoard;
   const saveBoardShareState = deps.saveShareState ?? defaultSaveBoardShareState;
+  const roomManager = deps.roomManager ?? defaultCollaborationRoomManager;
   const syncSavedSnapshot =
     deps.onBoardSnapshotSynced ??
     (async (params: {
@@ -113,11 +159,12 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
       name: string;
       snapshot: unknown;
       actorUserId?: string;
+      revision?: number;
     }) => {
-      if (deps.saveBoard && !defaultCollaborationRoomManager.hasActiveRoom(params.boardOwnerId, params.boardId)) {
+      if (deps.saveBoard && !roomManager.hasActiveRoom(params.boardOwnerId, params.boardId)) {
         return;
       }
-      await defaultCollaborationRoomManager.applyServerSnapshotToRoom(
+      await roomManager.applyServerSnapshotToRoom(
         params.boardOwnerId,
         params.boardId,
         params.snapshot,
@@ -126,6 +173,7 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
           projectId: params.projectId,
           name: params.name,
           actorUserId: params.actorUserId,
+          revision: params.revision,
         },
       );
     });
@@ -309,6 +357,13 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
         );
       }
 
+      if (auth.scope.authType === 'api_token' && auth.scope.apiTokenAllowDirectWrite === false) {
+        return context.json(
+          { error: 'Direct write is disabled for this API token', code: 'direct_write_disabled' },
+          403,
+        );
+      }
+
       const checkpointLabel = typeof body.checkpointLabel === 'string' ? body.checkpointLabel : undefined;
 
       const savedSnapshot = {
@@ -345,6 +400,7 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
           name: snapshot.name,
           snapshot: savedSnapshot,
           actorUserId: auth.scope.actorUserId,
+          revision: result.revision,
         });
       } catch (syncErr) {
         logger.warn({ err: syncErr, boardId }, 'Failed to sync REST board save to active collaboration room');
@@ -377,6 +433,13 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
         if (!canPerformBoardAction(access.role, 'delete')) {
           return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
         }
+        // Evict active room and cancel pending projections BEFORE deleting DB rows so
+        // no stale 3s projection can resurrect the deleted board or keep WS peers connected.
+        if (roomManager.hasActiveRoom(access.boardOwnerId, boardId)) {
+          await roomManager.evictRoomForBoardDeletion(access.boardOwnerId, boardId);
+        } else if (!deps.deleteBoard) {
+          await roomManager.evictRoomForBoardDeletion(access.boardOwnerId, boardId);
+        }
         await deleteBoard(access.boardOwnerId, boardId);
         return context.json({ ok: true });
       }
@@ -401,18 +464,25 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
 
   router.get('/boards/:boardId/share', async (context) => {
     try {
-      const auth = await authenticate(context.req.header('authorization'), context.req.query('workspaceId'));
+      const requestedOwnerId = readRequestedOwnerId(context);
+      const auth = await authenticate(
+        context.req.header('authorization'),
+        !requestedOwnerId ? context.req.query('workspaceId') : undefined,
+      );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
       const boardId = normalizeBoardId(context.req.param('boardId'));
       const access = await resolveAccess({
         boardId,
         actor: auth.scope,
-        requestedOwnerId: readRequestedOwnerId(context),
+        requestedOwnerId,
         shareToken: readShareToken(context),
       });
       if (!access.ok) {
         return context.json({ error: access.error, code: access.code }, access.status);
+      }
+      if (!canPerformBoardAction(access.role, 'manage_sharing')) {
+        return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
       }
 
       return context.json(
@@ -450,9 +520,10 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
         return context.json({ error: 'allowPublicComments must be a boolean' }, 400);
       }
 
+      const requestedOwnerId = readRequestedOwnerId(context, body);
       const auth = await authenticate(
         context.req.header('authorization'),
-        typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
+        !requestedOwnerId && typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
@@ -460,7 +531,7 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
       const access = await resolveAccess({
         boardId,
         actor: auth.scope,
-        requestedOwnerId: readRequestedOwnerId(context, body),
+        requestedOwnerId,
       });
       if (!access.ok) {
         return context.json({ error: access.error, code: access.code }, access.status);
@@ -469,6 +540,11 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
         return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
       }
 
+      if (roomManager.hasActiveRoom(access.boardOwnerId, boardId)) {
+        await roomManager.flushRoomById(access.boardOwnerId, boardId);
+      }
+
+      const now = new Date();
       const current: BoardShareState = {
         publicShareId: access.board.publicShareId,
         sharedAt: access.board.sharedAt,
@@ -482,9 +558,20 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
           includeArticles: body.includeArticles,
           allowPublicComments: body.allowPublicComments,
         },
-        new Date(),
+        now,
       );
       await saveBoardShareState(access.boardOwnerId, boardId, next);
+
+      if (!body.enabled) {
+        emitBoardPermissionChanged({
+          boardOwnerId: access.boardOwnerId,
+          boardId,
+          reason: 'public_share_disabled',
+          newRole: null,
+          actorUserId: auth.scope.actorUserId,
+          timestamp: now,
+        });
+      }
 
       return context.json(serializeBoardShare(next));
     } catch (error) {
@@ -501,9 +588,10 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
         boardOwnerId?: unknown;
         ownerId?: unknown;
       };
+      const requestedOwnerId = readRequestedOwnerId(context, body);
       const auth = await authenticate(
         context.req.header('authorization'),
-        typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
+        !requestedOwnerId && typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
@@ -511,7 +599,7 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
       const access = await resolveAccess({
         boardId,
         actor: auth.scope,
-        requestedOwnerId: readRequestedOwnerId(context, body),
+        requestedOwnerId,
       });
       if (!access.ok) {
         return context.json({ error: access.error, code: access.code }, access.status);
@@ -520,6 +608,11 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
         return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
       }
 
+      if (roomManager.hasActiveRoom(access.boardOwnerId, boardId)) {
+        await roomManager.flushRoomById(access.boardOwnerId, boardId);
+      }
+
+      const now = new Date();
       const current: BoardShareState = {
         publicShareId: access.board.publicShareId,
         sharedAt: access.board.sharedAt,
@@ -528,6 +621,15 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
       };
       const next = applyShareReset(current);
       await saveBoardShareState(access.boardOwnerId, boardId, next);
+
+      emitBoardPermissionChanged({
+        boardOwnerId: access.boardOwnerId,
+        boardId,
+        reason: 'public_share_reset',
+        newRole: null,
+        actorUserId: auth.scope.actorUserId,
+        timestamp: now,
+      });
 
       return context.json(serializeBoardShare(next));
     } catch (error) {

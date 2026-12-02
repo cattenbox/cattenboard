@@ -20,6 +20,7 @@ import {
   WS_MAX_PAYLOAD_BYTES,
   type AccessRevokedControlEvent,
   type BoardRole,
+  type BoardSavedControlEvent,
   type CollabControlEvent,
   type CommentControlEvent,
   type EffectiveMode,
@@ -41,15 +42,16 @@ import {
 } from '../boardAccess';
 import { db } from '../db/client';
 import { logger } from '../logger';
-import { extractArticleIds } from '../publicBoards';
 import {
   buildRoomKey,
   createInMemoryRoomBus,
   type RoomBus,
 } from './roomBus';
 import {
+  applyArticleContentToYDoc,
   applyBoardSnapshotToYDoc,
   createYjsPersistenceService,
+  exportArticleFromYDoc,
   exportBoardSnapshotFromYDoc,
   SERVER_SNAPSHOT_SYNC_ORIGIN,
   SHAPES_MAP_KEY,
@@ -72,6 +74,8 @@ export type WsPeerData = {
   avatarUrl: string | null;
   role: BoardRole;
   shareLinkId: string | null;
+  shareLinkExpiresAt?: number | null;
+  shareIncludeArticles?: boolean;
   isAuthenticated: boolean;
   via?: BoardAccessVia;
   isOwnerWorkspacePremium?: boolean;
@@ -104,6 +108,8 @@ type RoomPeer = {
   seatMode: SeatMode;
   effectiveMode: EffectiveMode;
   shareLinkId: string | null;
+  shareLinkExpiresAt: number | null;
+  shareIncludeArticles: boolean;
   isAuthenticated: boolean;
   via?: BoardAccessVia;
   subscribedArticles: Set<string>;
@@ -119,10 +125,21 @@ type RoomArticleState = {
   subscribers: Set<string>;
 };
 
+type SharedArticleEntry = {
+  boardOwnerId: string;
+  articleId: string;
+  doc: Y.Doc;
+  refs: Set<string>;
+};
+
 type ActiveRoom = {
   roomKey: string;
   boardOwnerId: string;
   boardId: string;
+  workspaceId?: string;
+  projectId?: string;
+  lastKnownRevision?: number;
+  destroyed: boolean;
   boardDoc: Y.Doc;
   awareness: awarenessProtocol.Awareness;
   clientIdOwner: Map<number, string>;
@@ -255,7 +272,8 @@ export class CollaborationRoomManager {
   private readonly getNowMs: () => number;
 
   private readonly rooms = new Map<string, ActiveRoom>();
-  private readonly roomLoadPromises = new Map<string, Promise<ActiveRoom>>();
+  private readonly roomLocks = new Map<string, Promise<unknown>>();
+  private readonly sharedArticles = new Map<string, SharedArticleEntry>();
   private readonly peerToRoom = new Map<string, string>();
   private readonly pendingOpens = new Map<string, Promise<void>>();
   private readonly closedBeforeReady = new Set<string>();
@@ -268,6 +286,9 @@ export class CollaborationRoomManager {
     this.persistence =
       options.persistence ??
       createYjsPersistenceService({
+        onBoardProjected: (info) => {
+          this.handleBoardProjected(info);
+        },
         onArticleProjected: (info) => {
           this.handleArticleProjected(info);
         },
@@ -285,6 +306,27 @@ export class CollaborationRoomManager {
         this.handlePermissionChanged(event);
       });
     }
+  }
+
+  private withRoomLock<T>(roomKey: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.roomLocks.get(roomKey) ?? Promise.resolve();
+    const next = prev.then(fn, fn);
+    const tail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.roomLocks.set(roomKey, tail);
+    const cleanup = () => {
+      if (this.roomLocks.get(roomKey) === tail) {
+        this.roomLocks.delete(roomKey);
+      }
+    };
+    tail.then(cleanup, cleanup);
+    return next;
+  }
+
+  private sharedArticleKey(boardOwnerId: string, articleId: string): string {
+    return `${boardOwnerId}:${articleId}`;
   }
 
   // ── Lifecycle & Heartbeat ──
@@ -308,15 +350,38 @@ export class CollaborationRoomManager {
 
   sweepHeartbeats(): void {
     const now = this.getNowMs();
-    for (const room of this.rooms.values()) {
+    for (const room of Array.from(this.rooms.values())) {
+      if (room.destroyed) continue;
       for (const peer of Array.from(room.peers.values())) {
+        // Re-validate share-link expiration on every sweep so expired links are disconnected live.
+        if (peer.shareLinkExpiresAt !== null && peer.shareLinkExpiresAt <= now) {
+          logger.info(
+            { connId: peer.connId, userId: peer.userId, roomKey: room.roomKey },
+            'Closing collaboration socket because share link expired',
+          );
+          const revokedEvent: AccessRevokedControlEvent = {
+            type: 'access_revoked',
+            reason: 'link_expired',
+            boardId: room.boardId,
+            message: 'This share link has expired',
+          };
+          safeSend(peer.ws, encodeControlFrame(revokedEvent));
+          safeClose(peer.ws, WS_CLOSE_CODES.ACCESS_REVOKED, 'link_expired');
+          void this.handlePeerClose(peer.connId).catch((err) => {
+            logger.error({ err, connId: peer.connId }, 'Error closing expired share-link peer');
+          });
+          continue;
+        }
+
         if (now - peer.lastPongAt > this.heartbeatTimeoutMs) {
           logger.info(
             { connId: peer.connId, userId: peer.userId, roomKey: room.roomKey },
             'Closing stale collaboration socket due to heartbeat timeout',
           );
           safeClose(peer.ws, WS_CLOSE_CODES.HEARTBEAT_TIMEOUT, 'heartbeat_timeout');
-          void this.handlePeerClose(peer.connId);
+          void this.handlePeerClose(peer.connId).catch((err) => {
+            logger.error({ err, connId: peer.connId }, 'Error closing timed-out peer');
+          });
         } else if (typeof peer.ws.ping === 'function') {
           try {
             peer.ws.ping();
@@ -328,16 +393,16 @@ export class CollaborationRoomManager {
     }
   }
 
-  // ── Room Activation & Unload ──
+  // ── Room Activation & Unload (serialized via per-room lifecycle mutex) ──
 
-  private async ensureRoomLoaded(
+  private async ensureRoomLoadedLocked(
     boardOwnerId: string,
     boardId: string,
     entitlementHint?: { isOwnerWorkspacePremium?: boolean; entitlements?: CollaborationEntitlements },
   ): Promise<ActiveRoom> {
     const roomKey = buildRoomKey(boardOwnerId, boardId);
     const existing = this.rooms.get(roomKey);
-    if (existing) {
+    if (existing && !existing.destroyed) {
       if (existing.idleUnloadTimer !== null) {
         clearTimeout(existing.idleUnloadTimer);
         existing.idleUnloadTimer = null;
@@ -345,99 +410,90 @@ export class CollaborationRoomManager {
       return existing;
     }
 
-    const inflight = this.roomLoadPromises.get(roomKey);
-    if (inflight) {
-      return inflight;
-    }
+    const [loaded, entitlements] = await Promise.all([
+      this.persistence.loadOrMigrateBoardDoc(boardOwnerId, boardId),
+      this.getEntitlements(boardOwnerId, entitlementHint),
+    ]);
 
-    const loadPromise = (async () => {
-      const [loaded, entitlements] = await Promise.all([
-        this.persistence.loadOrMigrateBoardDoc(boardOwnerId, boardId),
-        this.getEntitlements(boardOwnerId, entitlementHint),
-      ]);
+    const awareness = new awarenessProtocol.Awareness(loaded.doc);
+    // Clear the server's own dummy clientID from awareness states so peers only see real participants.
+    awareness.setLocalState(null);
 
-      const awareness = new awarenessProtocol.Awareness(loaded.doc);
-      // Clear the server's own dummy clientID from awareness states so peers only see real participants.
-      awareness.setLocalState(null);
+    const room: ActiveRoom = {
+      roomKey,
+      boardOwnerId,
+      boardId,
+      workspaceId: loaded.workspaceId,
+      projectId: loaded.projectId,
+      lastKnownRevision: loaded.revision,
+      destroyed: false,
+      boardDoc: loaded.doc,
+      awareness,
+      clientIdOwner: new Map(),
+      articles: new Map(),
+      articleLoadPromises: new Map(),
+      peers: new Map(),
+      activeEditorConns: new Map(),
+      overflowPeers: new Set(),
+      isOwnerWorkspacePremium: entitlements.isPremium,
+      maxConcurrentEditors: entitlements.maxConcurrentEditors,
+      idleUnloadTimer: null,
+      busUnsubscribers: [],
+    };
 
-      const room: ActiveRoom = {
-        roomKey,
-        boardOwnerId,
-        boardId,
-        boardDoc: loaded.doc,
-        awareness,
-        clientIdOwner: new Map(),
-        articles: new Map(),
-        articleLoadPromises: new Map(),
-        peers: new Map(),
-        activeEditorConns: new Map(),
-        overflowPeers: new Set(),
-        isOwnerWorkspacePremium: entitlements.isPremium,
-        maxConcurrentEditors: entitlements.maxConcurrentEditors,
-        idleUnloadTimer: null,
-        busUnsubscribers: [],
-      };
-
-      // Subscribe to RoomBus for cross-instance fanout (no-op for same-instance messages).
-      room.busUnsubscribers.push(
-        this.roomBus.subscribeYjsUpdates(roomKey, (msg) => {
-          if (msg.originInstanceId === this.roomBus.instanceId) return;
-          if (msg.docType === 'board') {
-            Y.applyUpdate(room.boardDoc, msg.update, BUS_REMOTE_ORIGIN);
-            this.broadcastToRoom(room, encodeBoardSyncUpdate(msg.update), msg.originPeerId);
-          } else {
-            const article = room.articles.get(msg.docId);
-            if (article) {
-              Y.applyUpdate(article.doc, msg.update, BUS_REMOTE_ORIGIN);
-              this.broadcastToArticleSubscribers(
-                room,
-                article,
-                encodeArticleSyncUpdate(msg.docId, msg.update),
-                msg.originPeerId,
-              );
-            }
+    // Subscribe to RoomBus for cross-instance fanout (no-op for same-instance messages).
+    room.busUnsubscribers.push(
+      this.roomBus.subscribeYjsUpdates(roomKey, (msg) => {
+        if (room.destroyed || msg.originInstanceId === this.roomBus.instanceId) return;
+        if (msg.docType === 'board') {
+          Y.applyUpdate(room.boardDoc, msg.update, BUS_REMOTE_ORIGIN);
+          this.broadcastToRoom(room, encodeBoardSyncUpdate(msg.update), msg.originPeerId);
+        } else {
+          const article = room.articles.get(msg.docId);
+          if (article) {
+            Y.applyUpdate(article.doc, msg.update, BUS_REMOTE_ORIGIN);
+            this.broadcastToArticleSubscribers(
+              room,
+              article,
+              encodeArticleSyncUpdate(msg.docId, msg.update),
+              msg.originPeerId,
+            );
           }
-        }),
-      );
+        }
+      }),
+    );
 
-      room.busUnsubscribers.push(
-        this.roomBus.subscribeAwarenessUpdates(roomKey, (msg) => {
-          if (msg.originInstanceId === this.roomBus.instanceId) return;
-          awarenessProtocol.applyAwarenessUpdate(room.awareness, msg.update, BUS_REMOTE_ORIGIN);
-          this.broadcastToRoom(
-            room,
-            encodePrefixedFrame(CollabFrameType.AWARENESS, msg.update),
-            msg.originPeerId,
-          );
-        }),
-      );
+    room.busUnsubscribers.push(
+      this.roomBus.subscribeAwarenessUpdates(roomKey, (msg) => {
+        if (room.destroyed || msg.originInstanceId === this.roomBus.instanceId) return;
+        awarenessProtocol.applyAwarenessUpdate(room.awareness, msg.update, BUS_REMOTE_ORIGIN);
+        this.broadcastToRoom(
+          room,
+          encodePrefixedFrame(CollabFrameType.AWARENESS, msg.update),
+          msg.originPeerId,
+        );
+      }),
+    );
 
-      room.busUnsubscribers.push(
-        this.roomBus.subscribeControlEvents(roomKey, (msg) => {
-          if (msg.originInstanceId === this.roomBus.instanceId) return;
-          const frame = encodeControlFrame(msg.event);
-          for (const peer of room.peers.values()) {
-            if (msg.targetPeerId && peer.connId !== msg.targetPeerId) continue;
-            if (msg.targetUserId && peer.userId !== msg.targetUserId) continue;
-            if (msg.excludePeerId && peer.connId === msg.excludePeerId) continue;
-            safeSend(peer.ws, frame);
-          }
-        }),
-      );
+    room.busUnsubscribers.push(
+      this.roomBus.subscribeControlEvents(roomKey, (msg) => {
+        if (room.destroyed || msg.originInstanceId === this.roomBus.instanceId) return;
+        const frame = encodeControlFrame(msg.event);
+        for (const peer of room.peers.values()) {
+          if (msg.targetPeerId && peer.connId !== msg.targetPeerId) continue;
+          if (msg.targetUserId && peer.userId !== msg.targetUserId) continue;
+          if (msg.excludePeerId && peer.connId === msg.excludePeerId) continue;
+          safeSend(peer.ws, frame);
+        }
+      }),
+    );
 
-      this.rooms.set(roomKey, room);
-      return room;
-    })();
-
-    this.roomLoadPromises.set(roomKey, loadPromise);
-    try {
-      return await loadPromise;
-    } finally {
-      this.roomLoadPromises.delete(roomKey);
-    }
+    this.rooms.set(roomKey, room);
+    return room;
   }
 
   private scheduleIdleUnload(room: ActiveRoom): void {
+    if (room.destroyed) return;
     if (room.idleUnloadTimer !== null) {
       clearTimeout(room.idleUnloadTimer);
       room.idleUnloadTimer = null;
@@ -445,18 +501,21 @@ export class CollaborationRoomManager {
     if (room.peers.size > 0) return;
 
     const unload = async () => {
-      if (room.peers.size > 0) return;
       await this.unloadRoom(room);
     };
 
     if (this.idleUnloadMs === 0) {
-      void unload();
+      void unload().catch((err) => {
+        logger.error({ err, roomKey: room.roomKey }, 'Error during immediate idle room unload');
+      });
       return;
     }
 
     room.idleUnloadTimer = setTimeout(() => {
       room.idleUnloadTimer = null;
-      void unload();
+      void unload().catch((err) => {
+        logger.error({ err, roomKey: room.roomKey }, 'Error during scheduled idle room unload');
+      });
     }, this.idleUnloadMs);
     if (typeof room.idleUnloadTimer === 'object' && 'unref' in room.idleUnloadTimer) {
       (room.idleUnloadTimer as NodeJS.Timeout).unref();
@@ -464,40 +523,69 @@ export class CollaborationRoomManager {
   }
 
   private async unloadRoom(room: ActiveRoom): Promise<void> {
-    if (room.peers.size > 0) return;
-    if (this.rooms.get(room.roomKey) !== room) return;
+    await this.withRoomLock(room.roomKey, async () => {
+      if (room.destroyed || room.peers.size > 0) return;
+      if (this.rooms.get(room.roomKey) !== room) return;
 
-    this.rooms.delete(room.roomKey);
-    if (room.idleUnloadTimer !== null) {
-      clearTimeout(room.idleUnloadTimer);
-      room.idleUnloadTimer = null;
-    }
-    for (const unsub of room.busUnsubscribers) {
-      unsub();
-    }
-    room.busUnsubscribers = [];
+      room.destroyed = true;
+      if (room.idleUnloadTimer !== null) {
+        clearTimeout(room.idleUnloadTimer);
+        room.idleUnloadTimer = null;
+      }
+      for (const unsub of room.busUnsubscribers) {
+        unsub();
+      }
+      room.busUnsubscribers = [];
 
-    try {
-      await this.persistence.flushDoc(room.boardOwnerId, 'board', room.boardId, {
-        compact: true,
-        releaseTracked: true,
-      });
-      for (const articleId of room.articles.keys()) {
-        await this.persistence.flushDoc(room.boardOwnerId, 'article', articleId, {
+      // Flush board doc + releaseTracked WHILE still holding the room lifecycle mutex
+      // so no concurrent peer join can grab the dying Y.Doc or restart seq from 0.
+      try {
+        await this.persistence.flushDoc(room.boardOwnerId, 'board', room.boardId, {
           compact: true,
           releaseTracked: true,
         });
+      } catch (err) {
+        logger.error({ err, roomKey: room.roomKey }, 'Error flushing board doc during idle unload');
       }
-    } catch (err) {
-      logger.error({ err, roomKey: room.roomKey }, 'Error flushing room during idle unload');
-    }
 
-    room.awareness.destroy();
-    for (const article of room.articles.values()) {
-      article.doc.destroy();
-    }
-    room.articles.clear();
-    room.boardDoc.destroy();
+      // Release shared article references safely: only destroy & releaseTracked when the LAST
+      // room referencing that article unloads.
+      for (const articleId of Array.from(room.articles.keys())) {
+        const sharedKey = this.sharedArticleKey(room.boardOwnerId, articleId);
+        const sharedEntry = this.sharedArticles.get(sharedKey);
+        if (sharedEntry) {
+          sharedEntry.refs.delete(room.roomKey);
+          const isLastRef = sharedEntry.refs.size === 0;
+          try {
+            await this.persistence.flushDoc(room.boardOwnerId, 'article', articleId, {
+              compact: isLastRef,
+              releaseTracked: isLastRef,
+            });
+          } catch (err) {
+            logger.error({ err, roomKey: room.roomKey, articleId }, 'Error flushing article doc during idle unload');
+          }
+          if (isLastRef) {
+            this.sharedArticles.delete(sharedKey);
+            sharedEntry.doc.destroy();
+          }
+        } else {
+          try {
+            await this.persistence.flushDoc(room.boardOwnerId, 'article', articleId, {
+              compact: true,
+              releaseTracked: true,
+            });
+          } catch (err) {
+            logger.error({ err, roomKey: room.roomKey, articleId }, 'Error flushing article doc during idle unload');
+          }
+          room.articles.get(articleId)?.doc.destroy();
+        }
+      }
+
+      room.articles.clear();
+      this.rooms.delete(room.roomKey);
+      room.awareness.destroy();
+      room.boardDoc.destroy();
+    });
   }
 
   // ── Peer Connection Handlers ──
@@ -505,20 +593,32 @@ export class CollaborationRoomManager {
   handlePeerOpen(ws: CollabSocket, data: WsPeerData): Promise<void> {
     const connId = data.connId || `conn_${randomUUID().replace(/-/g, '')}`;
     data.connId = connId;
+    const roomKey = buildRoomKey(data.boardOwnerId, data.boardId);
 
-    const openTask = (async () => {
-      const room = await this.ensureRoomLoaded(data.boardOwnerId, data.boardId, {
+    const openTask = this.withRoomLock(roomKey, async () => {
+      if (this.closedBeforeReady.has(connId)) {
+        this.closedBeforeReady.delete(connId);
+        return;
+      }
+
+      const room = await this.ensureRoomLoadedLocked(data.boardOwnerId, data.boardId, {
         isOwnerWorkspacePremium: data.isOwnerWorkspacePremium,
         entitlements: data.entitlements,
       });
 
-      // Refresh entitlements on every join so workspace upgrades/downgrades apply live.
+      // Refresh entitlements on join without letting an external Free collaborator
+      // overwrite an already-established Premium org's unlimited editor seats down to 3.
       const entitlements = await this.getEntitlements(data.boardOwnerId, {
         isOwnerWorkspacePremium: data.isOwnerWorkspacePremium,
         entitlements: data.entitlements,
       });
-      room.isOwnerWorkspacePremium = entitlements.isPremium;
-      room.maxConcurrentEditors = entitlements.maxConcurrentEditors;
+      if (entitlements.isPremium) {
+        room.isOwnerWorkspacePremium = true;
+        room.maxConcurrentEditors = entitlements.maxConcurrentEditors;
+      } else if (data.via === 'owner_workspace' || !room.isOwnerWorkspacePremium) {
+        room.isOwnerWorkspacePremium = entitlements.isPremium;
+        room.maxConcurrentEditors = entitlements.maxConcurrentEditors;
+      }
 
       if (this.closedBeforeReady.has(connId)) {
         this.closedBeforeReady.delete(connId);
@@ -555,6 +655,8 @@ export class CollaborationRoomManager {
         seatMode,
         effectiveMode,
         shareLinkId: data.shareLinkId,
+        shareLinkExpiresAt: data.shareLinkExpiresAt ?? null,
+        shareIncludeArticles: data.shareIncludeArticles ?? true,
         isAuthenticated: data.isAuthenticated,
         via: data.via,
         subscribedArticles: new Set(),
@@ -587,6 +689,7 @@ export class CollaborationRoomManager {
         maxConcurrentEditors,
         canClaimSeat,
         isPremium: room.isOwnerWorkspacePremium,
+        ...(room.lastKnownRevision !== undefined ? { revision: room.lastKnownRevision } : {}),
         userId: peer.userId,
         color: peer.color,
       };
@@ -618,14 +721,15 @@ export class CollaborationRoomManager {
         const awarenessBytes = awarenessProtocol.encodeAwarenessUpdate(room.awareness, awarenessClients);
         safeSend(ws, encodePrefixedFrame(CollabFrameType.AWARENESS, awarenessBytes));
       }
-    })();
+    });
 
     this.pendingOpens.set(connId, openTask);
-    void openTask.finally(() => {
+    const cleanupPendingOpen = () => {
       if (this.pendingOpens.get(connId) === openTask) {
         this.pendingOpens.delete(connId);
       }
-    });
+    };
+    openTask.then(cleanupPendingOpen, cleanupPendingOpen);
     return openTask;
   }
 
@@ -703,7 +807,7 @@ export class CollaborationRoomManager {
     const pending = this.pendingOpens.get(connId);
     if (pending) {
       this.closedBeforeReady.add(connId);
-      await pending;
+      await pending.catch(() => undefined);
     }
 
     const roomKey = this.peerToRoom.get(connId);
@@ -711,7 +815,7 @@ export class CollaborationRoomManager {
     this.peerToRoom.delete(connId);
 
     const room = this.rooms.get(roomKey);
-    if (!room) return;
+    if (!room || room.destroyed) return;
     const peer = room.peers.get(connId);
     if (!peer) return;
 
@@ -734,11 +838,15 @@ export class CollaborationRoomManager {
       const removalBytes = awarenessProtocol.encodeAwarenessUpdate(room.awareness, removedClientIds);
       const frame = encodePrefixedFrame(CollabFrameType.AWARENESS, removalBytes);
       this.broadcastToRoom(room, frame, connId);
-      void this.roomBus.publishAwarenessUpdate({
-        roomKey: room.roomKey,
-        update: removalBytes,
-        originPeerId: connId,
-      });
+      void this.roomBus
+        .publishAwarenessUpdate({
+          roomKey: room.roomKey,
+          update: removalBytes,
+          originPeerId: connId,
+        })
+        .catch((err) => {
+          logger.error({ err, roomKey: room.roomKey }, 'Failed to publish awareness removal');
+        });
     }
 
     // 3. Unsubscribe from any open articles; flush article projection immediately if no subscribers left.
@@ -747,7 +855,9 @@ export class CollaborationRoomManager {
       if (articleState) {
         articleState.subscribers.delete(connId);
         if (articleState.subscribers.size === 0) {
-          void this.persistence.flushDoc(room.boardOwnerId, 'article', articleId);
+          void this.persistence.flushDoc(room.boardOwnerId, 'article', articleId).catch((err) => {
+            logger.error({ err, roomKey: room.roomKey, articleId }, 'Failed to flush unsubscribed article');
+          });
         }
       }
     }
@@ -760,7 +870,11 @@ export class CollaborationRoomManager {
 
     // 5. If this was the last peer in the room, immediately flush projections to DB and schedule idle unload.
     if (room.peers.size === 0) {
-      await this.flushRoom(room);
+      try {
+        await this.flushRoom(room);
+      } catch (err) {
+        logger.error({ err, roomKey: room.roomKey }, 'Failed to flush room after last peer disconnect');
+      }
       this.scheduleIdleUnload(room);
     }
   }
@@ -843,13 +957,17 @@ export class CollaborationRoomManager {
 
       const outbound = encodeBoardSyncUpdate(update);
       this.broadcastToRoom(room, outbound, peer.connId);
-      void this.roomBus.publishYjsUpdate({
-        roomKey: room.roomKey,
-        docType: 'board',
-        docId: room.boardId,
-        update,
-        originPeerId: peer.connId,
-      });
+      void this.roomBus
+        .publishYjsUpdate({
+          roomKey: room.roomKey,
+          docType: 'board',
+          docId: room.boardId,
+          update,
+          originPeerId: peer.connId,
+        })
+        .catch((err) => {
+          logger.error({ err, roomKey: room.roomKey }, 'Failed to publish board Yjs update');
+        });
 
       this.persistence.recordUpdate({
         boardOwnerId: room.boardOwnerId,
@@ -887,11 +1005,15 @@ export class CollaborationRoomManager {
 
     const outbound = encodePrefixedFrame(CollabFrameType.AWARENESS, sanitized);
     this.broadcastToRoom(room, outbound, peer.connId);
-    void this.roomBus.publishAwarenessUpdate({
-      roomKey: room.roomKey,
-      update: sanitized,
-      originPeerId: peer.connId,
-    });
+    void this.roomBus
+      .publishAwarenessUpdate({
+        roomKey: room.roomKey,
+        update: sanitized,
+        originPeerId: peer.connId,
+      })
+      .catch((err) => {
+        logger.error({ err, roomKey: room.roomKey }, 'Failed to publish awareness update');
+      });
   }
 
   private sanitizeAwarenessUpdate(
@@ -938,9 +1060,59 @@ export class CollaborationRoomManager {
             ? stateObj.color.trim().slice(0, 32)
             : peer.color;
 
-        // Enforce authoritative server identity & RBAC state to prevent spoofing.
+        // Sanitize viewport payload while preserving optional viewport follow geometry.
+        let sanitizedViewport: Record<string, number> | null | undefined = undefined;
+        if (stateObj.viewport === null) {
+          sanitizedViewport = null;
+        } else if (stateObj.viewport && typeof stateObj.viewport === 'object' && !Array.isArray(stateObj.viewport)) {
+          const vp = stateObj.viewport as Record<string, unknown>;
+          if (
+            typeof vp.x === 'number' &&
+            Number.isFinite(vp.x) &&
+            typeof vp.y === 'number' &&
+            Number.isFinite(vp.y) &&
+            typeof vp.scale === 'number' &&
+            Number.isFinite(vp.scale) &&
+            vp.scale > 0
+          ) {
+            sanitizedViewport = {
+              x: vp.x,
+              y: vp.y,
+              scale: vp.scale,
+              ...(typeof vp.width === 'number' && Number.isFinite(vp.width) && vp.width > 0
+                ? { width: vp.width }
+                : {}),
+              ...(typeof vp.height === 'number' && Number.isFinite(vp.height) && vp.height > 0
+                ? { height: vp.height }
+                : {}),
+              ...(typeof vp.centerX === 'number' && Number.isFinite(vp.centerX)
+                ? { centerX: vp.centerX }
+                : {}),
+              ...(typeof vp.centerY === 'number' && Number.isFinite(vp.centerY)
+                ? { centerY: vp.centerY }
+                : {}),
+            };
+          } else {
+            sanitizedViewport = null;
+          }
+        }
+
+        // Enforce authoritative server identity & RBAC state to prevent spoofing
+        // (including nested `user` objects used by TipTap CollaborationCaret).
         const cleaned: Record<string, unknown> = {
           ...stateObj,
+          ...(sanitizedViewport !== undefined ? { viewport: sanitizedViewport } : {}),
+          ...(stateObj.user && typeof stateObj.user === 'object'
+            ? {
+                user: {
+                  userId: peer.userId,
+                  name: peer.displayName,
+                  color,
+                  role: peer.role,
+                  avatarUrl: peer.avatarUrl,
+                },
+              }
+            : {}),
           userId: peer.userId,
           displayName: peer.displayName,
           avatarUrl: peer.avatarUrl,
@@ -979,8 +1151,17 @@ export class CollaborationRoomManager {
     peer: RoomPeer,
     rawArticleId: string,
   ): Promise<RoomArticleState | null> {
+    if (room.destroyed) return null;
     const articleId = rawArticleId.trim();
     if (!articleId || articleId.length > 128) return null;
+
+    // Enforce `includeArticles` gate for tiered share links and legacy public shares.
+    if (
+      (peer.via === 'share_link' || peer.via === 'public_share') &&
+      peer.shareIncludeArticles === false
+    ) {
+      return null;
+    }
 
     if (this.verifyArticleAccess) {
       const allowed = await this.verifyArticleAccess({
@@ -991,13 +1172,27 @@ export class CollaborationRoomManager {
         boardSnapshot: exportBoardSnapshotFromYDoc(room.boardDoc, { boardId: room.boardId }),
       });
       if (!allowed) return null;
-    } else if (peer.via && peer.via !== 'owner_workspace') {
-      // For external collaborators / share links, verify article is associated with this board.
-      const boardSnapshot = exportBoardSnapshotFromYDoc(room.boardDoc, { boardId: room.boardId });
-      const referencedInBoard = extractArticleIds(boardSnapshot).has(articleId);
-      if (!referencedInBoard) {
-        const legacyArticle = await this.persistence.repo.loadLegacyArticle(room.boardOwnerId, articleId);
-        if (legacyArticle && legacyArticle.boardId !== room.boardId) {
+    } else {
+      // Strict ownership invariant: NEVER trust untrusted `board.snapshot` article cards!
+      // An article accessible through this board room MUST either:
+      //  1) already exist in `articles` with `article.boardId === room.boardId`
+      //     (or `boardId === null` ONLY for full internal workspace members), OR
+      //  2) already be loaded in this room, OR
+      //  3) not exist yet AND be initialized by an active editor holding an editing seat.
+      const legacyArticle = await this.persistence.repo.loadLegacyArticle(room.boardOwnerId, articleId);
+      if (legacyArticle) {
+        if (legacyArticle.userId !== room.boardOwnerId) {
+          return null;
+        }
+        const belongsToThisBoard = legacyArticle.boardId === room.boardId;
+        const isInternalStandalone =
+          (!peer.via || peer.via === 'owner_workspace') && legacyArticle.boardId === null;
+        if (!belongsToThisBoard && !isInternalStandalone) {
+          return null;
+        }
+      } else if (!room.articles.has(articleId)) {
+        // Non-existent article: prevent viewers/commenters/overflow peers from polluting `board_yjs_docs`.
+        if (!canEditBoard(peer.role) || peer.seatMode !== 'editing') {
           return null;
         }
       }
@@ -1010,10 +1205,34 @@ export class CollaborationRoomManager {
     if (inflight) return inflight;
 
     const loadPromise = (async () => {
-      const loaded = await this.persistence.loadOrMigrateArticleDoc(room.boardOwnerId, articleId);
+      const sharedKey = this.sharedArticleKey(room.boardOwnerId, articleId);
+      let sharedEntry = this.sharedArticles.get(sharedKey);
+      if (!sharedEntry) {
+        const loaded = await this.persistence.loadOrMigrateArticleDoc(
+          room.boardOwnerId,
+          articleId,
+          {
+            boardId: room.boardId,
+            workspaceId: room.workspaceId,
+            projectId: room.projectId,
+          },
+        );
+        sharedEntry = this.sharedArticles.get(sharedKey);
+        if (!sharedEntry) {
+          sharedEntry = {
+            boardOwnerId: room.boardOwnerId,
+            articleId,
+            doc: loaded.doc,
+            refs: new Set(),
+          };
+          this.sharedArticles.set(sharedKey, sharedEntry);
+        }
+      }
+      sharedEntry.refs.add(room.roomKey);
+
       const state: RoomArticleState = {
         articleId,
-        doc: loaded.doc,
+        doc: sharedEntry.doc,
         subscribers: new Set(),
       };
       room.articles.set(articleId, state);
@@ -1150,13 +1369,27 @@ export class CollaborationRoomManager {
 
       const outbound = encodeArticleSyncUpdate(articleState.articleId, update);
       this.broadcastToArticleSubscribers(room, articleState, outbound, peer.connId);
-      void this.roomBus.publishYjsUpdate({
-        roomKey: room.roomKey,
-        docType: 'article',
-        docId: articleState.articleId,
-        update,
-        originPeerId: peer.connId,
-      });
+      // Also fan out to any other rooms currently sharing the same article Y.Doc.
+      for (const otherRoom of this.rooms.values()) {
+        if (otherRoom === room || otherRoom.destroyed || otherRoom.boardOwnerId !== room.boardOwnerId) {
+          continue;
+        }
+        const otherArticle = otherRoom.articles.get(articleState.articleId);
+        if (otherArticle) {
+          this.broadcastToArticleSubscribers(otherRoom, otherArticle, outbound);
+        }
+      }
+      void this.roomBus
+        .publishYjsUpdate({
+          roomKey: room.roomKey,
+          docType: 'article',
+          docId: articleState.articleId,
+          update,
+          originPeerId: peer.connId,
+        })
+        .catch((err) => {
+          logger.error({ err, roomKey: room.roomKey }, 'Failed to publish article Yjs update');
+        });
 
       this.persistence.recordUpdate({
         boardOwnerId: room.boardOwnerId,
@@ -1394,6 +1627,7 @@ export class CollaborationRoomManager {
         maxConcurrentEditors,
         canClaimSeat: false,
         isPremium: room.isOwnerWorkspacePremium,
+        ...(room.lastKnownRevision !== undefined ? { revision: room.lastKnownRevision } : {}),
         userId: promoted.userId,
         color: promoted.color,
       };
@@ -1411,16 +1645,20 @@ export class CollaborationRoomManager {
   handlePermissionChanged(event: BoardPermissionChangedEvent): void {
     const roomKey = buildRoomKey(event.boardOwnerId, event.boardId);
     const room = this.rooms.get(roomKey);
-    if (!room) return;
+    if (!room || room.destroyed) return;
 
     const isRevocation =
       event.reason === 'member_removed' ||
       event.reason === 'link_disabled' ||
       event.reason === 'link_revoked' ||
-      event.reason === 'link_reset';
+      event.reason === 'link_reset' ||
+      event.reason === 'public_share_disabled' ||
+      event.reason === 'public_share_reset' ||
+      event.reason === 'board_deleted';
 
     let seatFreed = false;
     const toClose: Array<{ peer: RoomPeer; reason: AccessRevokedControlEvent['reason'] }> = [];
+    const nowMs = this.getNowMs();
 
     for (const peer of Array.from(room.peers.values())) {
       const matchesMember =
@@ -1431,22 +1669,77 @@ export class CollaborationRoomManager {
           Boolean(event.shareLinkRole) &&
           peer.via === 'share_link' &&
           peer.role === event.shareLinkRole);
+      const matchesPublicShare = peer.via === 'public_share';
 
       if (isRevocation) {
         const shouldRevoke =
-          event.reason === 'member_removed' ? matchesMember : matchesShareLink;
+          event.reason === 'board_deleted'
+            ? true
+            : event.reason === 'member_removed'
+              ? matchesMember
+              : event.reason === 'public_share_disabled' || event.reason === 'public_share_reset'
+                ? matchesPublicShare
+                : matchesShareLink;
         if (!shouldRevoke) continue;
 
         const revokeReason: AccessRevokedControlEvent['reason'] =
-          event.reason === 'member_removed'
-            ? 'member_removed'
-            : event.reason === 'link_reset'
-              ? 'link_reset'
-              : event.reason === 'link_disabled'
-                ? 'link_disabled'
-                : 'link_revoked';
+          event.reason === 'board_deleted'
+            ? 'board_deleted'
+            : event.reason === 'member_removed'
+              ? 'member_removed'
+              : event.reason === 'link_reset' || event.reason === 'public_share_reset'
+                ? 'link_reset'
+                : event.reason === 'link_disabled' || event.reason === 'public_share_disabled'
+                  ? 'link_disabled'
+                  : 'link_revoked';
 
         toClose.push({ peer, reason: revokeReason });
+        continue;
+      }
+
+      if (event.reason === 'link_updated' && matchesShareLink) {
+        if (event.expiresAt !== undefined) {
+          peer.shareLinkExpiresAt = event.expiresAt ? event.expiresAt.getTime() : null;
+        }
+        // If `requireAuth` flipped to `true` on an active viewer link, disconnect unauthenticated peers.
+        if (event.requireAuth === true && !peer.isAuthenticated) {
+          toClose.push({ peer, reason: 'auth_required' });
+          continue;
+        }
+        if (peer.shareLinkExpiresAt !== null && peer.shareLinkExpiresAt <= nowMs) {
+          toClose.push({ peer, reason: 'link_expired' });
+          continue;
+        }
+        if (event.newRole && peer.role !== event.newRole) {
+          const nextRole = event.newRole;
+          const wasEditable = canEditBoard(peer.role);
+          const nowEditable = canEditBoard(nextRole);
+          peer.role = nextRole;
+          if (!nowEditable) {
+            room.overflowPeers.delete(peer.connId);
+            if (this.releasePeerSeat(room, peer)) {
+              seatFreed = true;
+            }
+            peer.seatMode = 'readonly_role';
+            peer.effectiveMode = resolveEffectiveMode(nextRole, 'readonly_role');
+          } else if (!wasEditable && nowEditable) {
+            peer.seatMode = this.admitPeerSeat(room, peer.connId, peer.userId, nextRole);
+            peer.effectiveMode = resolveEffectiveMode(nextRole, peer.seatMode);
+          } else {
+            peer.effectiveMode = resolveEffectiveMode(nextRole, peer.seatMode);
+          }
+          safeSend(
+            peer.ws,
+            encodeControlFrame({
+              type: 'permission_changed',
+              role: peer.role,
+              seatMode: peer.seatMode,
+              effectiveMode: peer.effectiveMode,
+              revoked: false,
+              reason: 'link_updated',
+            }),
+          );
+        }
         continue;
       }
 
@@ -1535,8 +1828,12 @@ export class CollaborationRoomManager {
       this.notifyOverflowSeatAvailability(room);
     }
 
-    if (toClose.length > 0 && room.peers.size === 0) {
-      void this.flushRoom(room).then(() => this.scheduleIdleUnload(room));
+    if (toClose.length > 0 && room.peers.size === 0 && event.reason !== 'board_deleted') {
+      void this.flushRoom(room)
+        .then(() => this.scheduleIdleUnload(room))
+        .catch((err) => {
+          logger.error({ err, roomKey: room.roomKey }, 'Error flushing room after peer revocation');
+        });
     }
   }
 
@@ -1556,10 +1853,12 @@ export class CollaborationRoomManager {
       ...(payload.comment ? { comment: payload.comment } : {}),
     };
 
-    void this.roomBus.publishControlEvent({ roomKey, event });
+    void this.roomBus.publishControlEvent({ roomKey, event }).catch((err) => {
+      logger.error({ err, roomKey }, 'Failed to publish comment event');
+    });
 
     const room = this.rooms.get(roomKey);
-    if (!room || room.peers.size === 0) return 0;
+    if (!room || room.destroyed || room.peers.size === 0) return 0;
 
     const frame = encodeControlFrame(event);
     let delivered = 0;
@@ -1576,8 +1875,8 @@ export class CollaborationRoomManager {
   /**
    * Synchronizes a server-side board snapshot (e.g. from Version Restore, REST PUT,
    * or MCP write) into an active room's in-memory `Y.Doc` and broadcasts the resulting
-   * CRDT diff to all connected peers, preventing the 3-second projection debounce from
-   * overwriting the restored state.
+   * CRDT diff to all connected peers, WITHOUT scheduling a redundant 3s projection
+   * that would bump `boards.revision` a second time.
    */
   async applyServerSnapshotToRoom(
     boardOwnerId: string,
@@ -1588,55 +1887,195 @@ export class CollaborationRoomManager {
       projectId?: string;
       name?: string;
       actorUserId?: string;
+      revision?: number;
+      skipProjection?: boolean;
     } = {},
   ): Promise<boolean> {
     const roomKey = buildRoomKey(boardOwnerId, boardId);
-    const room = this.rooms.get(roomKey);
+    const skipProjection = options.skipProjection ?? options.revision !== undefined;
+    return this.withRoomLock(roomKey, async () => {
+      const room = this.rooms.get(roomKey);
 
-    if (!room) {
-      // No active in-memory room: keep persisted `board_yjs_docs` consistent if already migrated.
-      await this.persistence.syncExternalBoardSnapshot(boardOwnerId, boardId, snapshot, {
+      if (!room || room.destroyed) {
+        // No active in-memory room: keep persisted `board_yjs_docs` consistent if already migrated.
+        await this.persistence.syncExternalBoardSnapshot(boardOwnerId, boardId, snapshot, {
+          workspaceId: options.workspaceId,
+          projectId: options.projectId,
+          name: options.name,
+        });
+        return false;
+      }
+
+      if (options.revision !== undefined) {
+        room.lastKnownRevision = options.revision;
+      }
+
+      const update = applyBoardSnapshotToYDoc(room.boardDoc, snapshot, {
+        boardId,
         workspaceId: options.workspaceId,
         projectId: options.projectId,
         name: options.name,
+        origin: SERVER_SNAPSHOT_SYNC_ORIGIN,
+      });
+
+      if (update && !isEmptyYjsUpdate(update)) {
+        const frame = encodeBoardSyncUpdate(update);
+        this.broadcastToRoom(room, frame);
+        void this.roomBus
+          .publishYjsUpdate({
+            roomKey,
+            docType: 'board',
+            docId: boardId,
+            update,
+          })
+          .catch((err) => {
+            logger.error({ err, roomKey }, 'Failed to publish external board snapshot update');
+          });
+
+        this.persistence.recordUpdate({
+          boardOwnerId,
+          docType: 'board',
+          docId: boardId,
+          doc: room.boardDoc,
+          update,
+          actorUserId: options.actorUserId ?? 'system',
+          skipProjection,
+          metaPatch: {
+            ...(options.workspaceId !== undefined ? { workspaceId: options.workspaceId } : {}),
+            ...(options.projectId !== undefined ? { projectId: options.projectId } : {}),
+            ...(options.name !== undefined ? { name: options.name } : {}),
+          },
+        });
+      }
+
+      if (options.revision !== undefined) {
+        const savedEvent: BoardSavedControlEvent = {
+          type: 'board_saved',
+          revision: options.revision,
+          updatedAt: new Date(this.getNowMs()).toISOString(),
+        };
+        this.broadcastToRoom(room, encodeControlFrame(savedEvent));
+        void this.roomBus.publishControlEvent({ roomKey, event: savedEvent }).catch((err) => {
+          logger.error({ err, roomKey }, 'Failed to publish board_saved event');
+        });
+      }
+
+      return true;
+    });
+  }
+
+  /**
+   * Synchronizes an external REST `PUT /articles/:id` or MCP `upsert_article` write into
+   * any active in-memory article `Y.Doc` (with `skipProjection: true` so the 3s debounce
+   * never overwrites or double-bumps the article).
+   */
+  async applyExternalArticleUpdate(
+    boardOwnerId: string,
+    articleId: string,
+    article: {
+      title?: string;
+      excerpt?: string;
+      content?: unknown;
+      html?: string;
+      boardId?: string | null;
+      actorUserId?: string;
+    },
+  ): Promise<boolean> {
+    const sharedKey = this.sharedArticleKey(boardOwnerId, articleId);
+    const sharedEntry = this.sharedArticles.get(sharedKey);
+
+    if (!sharedEntry) {
+      await this.persistence.syncExternalArticleContent(boardOwnerId, articleId, {
+        title: article.title,
+        content: article.content,
+        html: article.html,
+        boardId: article.boardId,
       });
       return false;
     }
 
-    const update = applyBoardSnapshotToYDoc(room.boardDoc, snapshot, {
-      boardId,
-      workspaceId: options.workspaceId,
-      projectId: options.projectId,
-      name: options.name,
-      origin: SERVER_SNAPSHOT_SYNC_ORIGIN,
-    });
+    const update = applyArticleContentToYDoc(
+      sharedEntry.doc,
+      {
+        articleId,
+        title: article.title,
+        content: article.content,
+        html: article.html,
+        boardId: article.boardId,
+      },
+      SERVER_SNAPSHOT_SYNC_ORIGIN,
+    );
 
-    if (!update || isEmptyYjsUpdate(update)) {
-      return true;
+    if (update && !isEmptyYjsUpdate(update)) {
+      const outbound = encodeArticleSyncUpdate(articleId, update);
+      for (const roomKey of Array.from(sharedEntry.refs)) {
+        const room = this.rooms.get(roomKey);
+        if (!room || room.destroyed) continue;
+        const articleState = room.articles.get(articleId);
+        if (articleState) {
+          this.broadcastToArticleSubscribers(room, articleState, outbound);
+        }
+        void this.roomBus
+          .publishYjsUpdate({
+            roomKey,
+            docType: 'article',
+            docId: articleId,
+            update,
+          })
+          .catch((err) => {
+            logger.error({ err, roomKey, articleId }, 'Failed to publish external article update');
+          });
+      }
+
+      this.persistence.recordUpdate({
+        boardOwnerId,
+        docType: 'article',
+        docId: articleId,
+        doc: sharedEntry.doc,
+        update,
+        actorUserId: article.actorUserId ?? 'system',
+        skipProjection: true,
+        metaPatch: {
+          ...(article.title !== undefined ? { articleTitle: article.title } : {}),
+          ...(article.boardId !== undefined ? { boardId: article.boardId } : {}),
+        },
+      });
     }
 
-    const frame = encodeBoardSyncUpdate(update);
-    this.broadcastToRoom(room, frame);
-    void this.roomBus.publishYjsUpdate({
-      roomKey,
-      docType: 'board',
-      docId: boardId,
-      update,
-    });
-
-    this.persistence.recordUpdate({
+    const exported = exportArticleFromYDoc(sharedEntry.doc, { title: article.title });
+    this.handleArticleProjected({
       boardOwnerId,
-      docType: 'board',
-      docId: boardId,
-      doc: room.boardDoc,
-      update,
-      actorUserId: options.actorUserId ?? 'system',
+      articleId,
+      title: article.title ?? exported.title,
+      excerpt: article.excerpt ?? exported.excerpt,
     });
 
     return true;
   }
 
-  // ── Article Projection Back-Propagation to Board Cards ──
+  // ── Board & Article Projection Callbacks ──
+
+  handleBoardProjected(info: {
+    boardOwnerId: string;
+    boardId: string;
+    revision: number;
+    updatedAt: Date;
+  }): void {
+    const roomKey = buildRoomKey(info.boardOwnerId, info.boardId);
+    const room = this.rooms.get(roomKey);
+    if (!room || room.destroyed) return;
+
+    room.lastKnownRevision = info.revision;
+    const savedEvent: BoardSavedControlEvent = {
+      type: 'board_saved',
+      revision: info.revision,
+      updatedAt: info.updatedAt.toISOString(),
+    };
+    this.broadcastToRoom(room, encodeControlFrame(savedEvent));
+    void this.roomBus.publishControlEvent({ roomKey, event: savedEvent }).catch((err) => {
+      logger.error({ err, roomKey }, 'Failed to publish board_saved control event');
+    });
+  }
 
   private handleArticleProjected(info: {
     boardOwnerId: string;
@@ -1645,7 +2084,7 @@ export class CollaborationRoomManager {
     excerpt: string;
   }): void {
     for (const room of this.rooms.values()) {
-      if (room.boardOwnerId !== info.boardOwnerId) continue;
+      if (room.destroyed || room.boardOwnerId !== info.boardOwnerId) continue;
       if (!room.articles.has(info.articleId)) continue;
 
       // 1. Broadcast `article_meta_updated` control frame.
@@ -1698,7 +2137,39 @@ export class CollaborationRoomManager {
     }
   }
 
-  // ── Flushing, Introspection & Graceful Shutdown ──
+  // ── Flushing, Seat Enforcement, Eviction, Introspection & Graceful Shutdown ──
+
+  /**
+   * Checks whether `actorUserId` is permitted to mutate the board (e.g. REST version restore)
+   * when an active collaboration room exists. Blocks overflow viewers and non-seated actors
+   * when the Free-tier concurrent editor seat limit is full.
+   */
+  canActorEditInActiveRoom(
+    boardOwnerId: string,
+    boardId: string,
+    actorUserId: string,
+  ): { allowed: boolean; reason?: 'seat_limit_exceeded' } {
+    const room = this.rooms.get(buildRoomKey(boardOwnerId, boardId));
+    if (!room || room.destroyed) {
+      return { allowed: true };
+    }
+    if (room.activeEditorConns.has(actorUserId)) {
+      return { allowed: true };
+    }
+    for (const overflowConnId of room.overflowPeers) {
+      const peer = room.peers.get(overflowConnId);
+      if (peer && peer.userId === actorUserId) {
+        return { allowed: false, reason: 'seat_limit_exceeded' };
+      }
+    }
+    if (
+      room.maxConcurrentEditors !== null &&
+      room.activeEditorConns.size >= room.maxConcurrentEditors
+    ) {
+      return { allowed: false, reason: 'seat_limit_exceeded' };
+    }
+    return { allowed: true };
+  }
 
   private async flushRoom(room: ActiveRoom, options: { compact?: boolean } = {}): Promise<void> {
     await this.persistence.flushDoc(room.boardOwnerId, 'board', room.boardId, {
@@ -1709,6 +2180,89 @@ export class CollaborationRoomManager {
         compact: options.compact,
       });
     }
+  }
+
+  getRoomRevision(boardOwnerId: string, boardId: string): number | undefined {
+    const room = this.rooms.get(buildRoomKey(boardOwnerId, boardId));
+    return room && !room.destroyed ? room.lastKnownRevision : undefined;
+  }
+
+  async flushRoomById(
+    boardOwnerId: string,
+    boardId: string,
+    options: { compact?: boolean } = {},
+  ): Promise<boolean> {
+    const roomKey = buildRoomKey(boardOwnerId, boardId);
+    return this.withRoomLock(roomKey, async () => {
+      const room = this.rooms.get(roomKey);
+      if (!room || room.destroyed) return false;
+      await this.flushRoom(room, options);
+      return true;
+    });
+  }
+
+  /**
+   * Immediately kicks all peers from an active room, cancels pending projections so
+   * stale edits cannot resurrect the deleted board, and evicts the room from memory.
+   */
+  async evictRoomForBoardDeletion(boardOwnerId: string, boardId: string): Promise<void> {
+    const roomKey = buildRoomKey(boardOwnerId, boardId);
+    await this.withRoomLock(roomKey, async () => {
+      const room = this.rooms.get(roomKey);
+      if (!room) {
+        await this.persistence.discardDoc(boardOwnerId, 'board', boardId);
+        return;
+      }
+
+      room.destroyed = true;
+      if (room.idleUnloadTimer !== null) {
+        clearTimeout(room.idleUnloadTimer);
+        room.idleUnloadTimer = null;
+      }
+
+      const revokedEvent: AccessRevokedControlEvent = {
+        type: 'access_revoked',
+        reason: 'board_deleted',
+        boardId: room.boardId,
+        message: 'This board has been deleted',
+      };
+      const frame = encodeControlFrame(revokedEvent);
+      for (const peer of Array.from(room.peers.values())) {
+        safeSend(peer.ws, frame);
+        safeClose(peer.ws, WS_CLOSE_CODES.ACCESS_REVOKED, 'board_deleted');
+        this.peerToRoom.delete(peer.connId);
+      }
+      room.peers.clear();
+      room.activeEditorConns.clear();
+      room.overflowPeers.clear();
+
+      for (const unsub of room.busUnsubscribers) {
+        unsub();
+      }
+      room.busUnsubscribers = [];
+
+      // Discard pending board projections/updates so a deleted board is never re-projected.
+      await this.persistence.discardDoc(boardOwnerId, 'board', boardId);
+
+      // Release shared article references cleanly.
+      for (const articleId of Array.from(room.articles.keys())) {
+        const sharedKey = this.sharedArticleKey(boardOwnerId, articleId);
+        const sharedEntry = this.sharedArticles.get(sharedKey);
+        if (sharedEntry) {
+          sharedEntry.refs.delete(room.roomKey);
+          if (sharedEntry.refs.size === 0) {
+            this.sharedArticles.delete(sharedKey);
+            await this.persistence.discardDoc(boardOwnerId, 'article', articleId);
+            sharedEntry.doc.destroy();
+          }
+        }
+      }
+
+      room.articles.clear();
+      this.rooms.delete(roomKey);
+      room.awareness.destroy();
+      room.boardDoc.destroy();
+    });
   }
 
   async flushAllRooms(options: { compact?: boolean } = {}): Promise<void> {
@@ -1725,8 +2279,9 @@ export class CollaborationRoomManager {
       this.permissionUnsub = null;
     }
 
-    // Close all active peer sockets cleanly.
+    // Close all active peer sockets cleanly before final flush so no edits slip in after flush.
     for (const room of Array.from(this.rooms.values())) {
+      room.destroyed = true;
       for (const peer of Array.from(room.peers.values())) {
         safeClose(peer.ws, 1001, 'server_shutdown');
       }
@@ -1742,22 +2297,35 @@ export class CollaborationRoomManager {
 
     await this.flushAllRooms({ compact: true });
 
+    const destroyedDocs = new Set<Y.Doc>();
     for (const room of Array.from(this.rooms.values())) {
       for (const unsub of room.busUnsubscribers) {
         unsub();
       }
       room.awareness.destroy();
       for (const article of room.articles.values()) {
-        article.doc.destroy();
+        if (!destroyedDocs.has(article.doc)) {
+          destroyedDocs.add(article.doc);
+          article.doc.destroy();
+        }
       }
+      room.articles.clear();
       room.boardDoc.destroy();
     }
+    for (const shared of this.sharedArticles.values()) {
+      if (!destroyedDocs.has(shared.doc)) {
+        destroyedDocs.add(shared.doc);
+        shared.doc.destroy();
+      }
+    }
+    this.sharedArticles.clear();
     this.rooms.clear();
     await this.roomBus.close?.();
   }
 
   hasActiveRoom(boardOwnerId: string, boardId: string): boolean {
-    return this.rooms.has(buildRoomKey(boardOwnerId, boardId));
+    const room = this.rooms.get(buildRoomKey(boardOwnerId, boardId));
+    return Boolean(room && !room.destroyed);
   }
 
   getRoomStats(boardOwnerId: string, boardId: string): {
@@ -1770,7 +2338,7 @@ export class CollaborationRoomManager {
     peers: RoomPeerSnapshot[];
   } | null {
     const room = this.rooms.get(buildRoomKey(boardOwnerId, boardId));
-    if (!room) return null;
+    if (!room || room.destroyed) return null;
     return {
       active: true,
       peerCount: room.peers.size,

@@ -15,14 +15,17 @@ import {
 } from '../shared/collaboration';
 import {
   buildCollaborationEntitlements,
+  hasCachedClerkWorkspacePremium,
   hasPremiumPlan,
+  recordClerkWorkspacePremium,
   type CollaborationEntitlements,
 } from './billing';
 import { db } from './db/client';
+import { withSystemRlsContext } from './db/rls';
 import { articles, boardMembers, boards, boardShareLinks, userBilling, workspaces } from './db/schema';
 import { resolveScopeDefaultBoardRole, type AuthScope } from './lib/auth';
 import { logger } from './logger';
-import { extractArticleIds, isBoardShareId, isBoardShared } from './publicBoards';
+import { isBoardShareId, isBoardShared } from './publicBoards';
 
 const SHARE_LINK_TOKEN_PATTERN = /^sh_[a-f0-9]{32}$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -65,7 +68,10 @@ export type BoardPermissionChangeReason =
   | 'link_updated'
   | 'link_disabled'
   | 'link_revoked'
-  | 'link_reset';
+  | 'link_reset'
+  | 'public_share_disabled'
+  | 'public_share_reset'
+  | 'board_deleted';
 
 export type BoardPermissionChangedEvent = {
   boardOwnerId: string;
@@ -76,6 +82,8 @@ export type BoardPermissionChangedEvent = {
   memberId?: string | null;
   shareLinkId?: string | null;
   shareLinkRole?: ShareLinkRole | null;
+  requireAuth?: boolean;
+  expiresAt?: Date | null;
   newRole: BoardRole | null;
   actorUserId: string;
   timestamp: Date;
@@ -276,7 +284,7 @@ export interface BoardAccessRepository {
   findMemberForActor(
     boardOwnerId: string,
     boardId: string,
-    criteria: { userId?: string; email?: string },
+    criteria: { userId?: string; email?: string; emailVerified?: boolean },
   ): Promise<BoardMemberRecord | null>;
   findMemberById(
     boardOwnerId: string,
@@ -288,9 +296,14 @@ export interface BoardAccessRepository {
     boardId: string,
     email: string,
   ): Promise<BoardMemberRecord | null>;
+  findMemberByUserId?(
+    boardOwnerId: string,
+    boardId: string,
+    userId: string,
+  ): Promise<BoardMemberRecord | null>;
   listMembersByBoard(boardOwnerId: string, boardId: string): Promise<BoardMemberRecord[]>;
   listMembersForActor(
-    criteria: { userId?: string; email?: string },
+    criteria: { userId?: string; email?: string; emailVerified?: boolean },
     boardId?: string,
   ): Promise<BoardMemberRecord[]>;
   insertMember(record: BoardMemberRecord): Promise<BoardMemberRecord>;
@@ -377,42 +390,57 @@ function toBoardShareLinkRecord(row: typeof boardShareLinks.$inferSelect): Board
 // ── Drizzle Repository Implementation ──
 
 export function createDrizzleBoardAccessRepository(database: typeof db = db): BoardAccessRepository {
+  const runSystem = async <T>(fn: (tx: typeof db) => Promise<T>): Promise<T> => {
+    if (typeof (database as { transaction?: unknown }).transaction === 'function') {
+      return withSystemRlsContext((tx) => fn(tx as unknown as typeof db), database);
+    }
+    return fn(database);
+  };
+
   return {
     async findBoard(ownerId, boardId) {
-      const [row] = await database
-        .select()
-        .from(boards)
-        .where(and(eq(boards.userId, ownerId), eq(boards.boardId, boardId)))
-        .limit(1);
-      return row ?? null;
+      return runSystem(async (tx) => {
+        const [row] = await tx
+          .select()
+          .from(boards)
+          .where(and(eq(boards.userId, ownerId), eq(boards.boardId, boardId)))
+          .limit(1);
+        return row ?? null;
+      });
     },
 
     async findBoardByPublicShareId(publicShareId) {
       if (!isBoardShareId(publicShareId)) return null;
-      const [row] = await database
-        .select()
-        .from(boards)
-        .where(eq(boards.publicShareId, publicShareId))
-        .limit(1);
-      return row ?? null;
+      return runSystem(async (tx) => {
+        const [row] = await tx
+          .select()
+          .from(boards)
+          .where(eq(boards.publicShareId, publicShareId))
+          .limit(1);
+        return row ?? null;
+      });
     },
 
     async findWorkspaceDefaultMemberRole(ownerId, workspaceId) {
-      const [row] = await database
-        .select({ defaultMemberRole: workspaces.defaultMemberRole })
-        .from(workspaces)
-        .where(and(eq(workspaces.userId, ownerId), eq(workspaces.workspaceId, workspaceId)))
-        .limit(1);
-      return coerceBoardRole(row?.defaultMemberRole, 'editor');
+      return runSystem(async (tx) => {
+        const [row] = await tx
+          .select({ defaultMemberRole: workspaces.defaultMemberRole })
+          .from(workspaces)
+          .where(and(eq(workspaces.userId, ownerId), eq(workspaces.workspaceId, workspaceId)))
+          .limit(1);
+        return coerceBoardRole(row?.defaultMemberRole, 'editor');
+      });
     },
 
     async getOwnerPremiumStatus(boardOwnerId) {
-      const [row] = await database
-        .select({ isPremium: userBilling.isPremium })
-        .from(userBilling)
-        .where(eq(userBilling.userId, boardOwnerId))
-        .limit(1);
-      return Boolean(row?.isPremium);
+      return runSystem(async (tx) => {
+        const [row] = await tx
+          .select({ isPremium: userBilling.isPremium })
+          .from(userBilling)
+          .where(eq(userBilling.userId, boardOwnerId))
+          .limit(1);
+        return Boolean(row?.isPremium);
+      });
     },
 
     async findMemberForActor(boardOwnerId, boardId, criteria) {
@@ -421,75 +449,110 @@ export function createDrizzleBoardAccessRepository(database: typeof db = db): Bo
       if (criteria.userId) {
         matchers.push(eq(boardMembers.memberUserId, criteria.userId));
       }
-      if (normalizedEmail) {
-        matchers.push(sql`lower(${boardMembers.invitedEmail}) = ${normalizedEmail}`);
+      // Pending email invitations may ONLY match when the actor's email is verified
+      // AND the row is still unbound (`status = 'pending' AND member_user_id IS NULL`).
+      // Active rows bound to another `member_user_id` MUST NEVER match by email.
+      if (normalizedEmail && criteria.emailVerified === true) {
+        matchers.push(
+          and(
+            eq(boardMembers.status, 'pending'),
+            isNull(boardMembers.memberUserId),
+            sql`lower(${boardMembers.invitedEmail}) = ${normalizedEmail}`,
+          )!,
+        );
       }
       if (matchers.length === 0) return null;
 
-      const rows = await database
-        .select()
-        .from(boardMembers)
-        .where(
-          and(
-            eq(boardMembers.boardOwnerId, boardOwnerId),
-            eq(boardMembers.boardId, boardId),
-            ne(boardMembers.status, 'revoked'),
-            matchers.length === 1 ? matchers[0] : or(...matchers),
-          ),
-        );
+      return runSystem(async (tx) => {
+        const rows = await tx
+          .select()
+          .from(boardMembers)
+          .where(
+            and(
+              eq(boardMembers.boardOwnerId, boardOwnerId),
+              eq(boardMembers.boardId, boardId),
+              ne(boardMembers.status, 'revoked'),
+              matchers.length === 1 ? matchers[0] : or(...matchers),
+            ),
+          );
 
-      if (rows.length === 0) return null;
-      const byUserId = criteria.userId
-        ? rows.find((r) => r.memberUserId === criteria.userId)
-        : undefined;
-      return toBoardMemberRecord(byUserId ?? rows[0]);
+        if (rows.length === 0) return null;
+        const byUserId = criteria.userId
+          ? rows.find((r) => r.memberUserId === criteria.userId)
+          : undefined;
+        return toBoardMemberRecord(byUserId ?? rows[0]);
+      });
     },
 
     async findMemberById(boardOwnerId, boardId, memberId) {
-      const [row] = await database
-        .select()
-        .from(boardMembers)
-        .where(
-          and(
-            eq(boardMembers.boardOwnerId, boardOwnerId),
-            eq(boardMembers.boardId, boardId),
-            eq(boardMembers.memberId, memberId),
-          ),
-        )
-        .limit(1);
-      return row ? toBoardMemberRecord(row) : null;
+      return runSystem(async (tx) => {
+        const [row] = await tx
+          .select()
+          .from(boardMembers)
+          .where(
+            and(
+              eq(boardMembers.boardOwnerId, boardOwnerId),
+              eq(boardMembers.boardId, boardId),
+              eq(boardMembers.memberId, memberId),
+            ),
+          )
+          .limit(1);
+        return row ? toBoardMemberRecord(row) : null;
+      });
     },
 
     async findMemberByEmail(boardOwnerId, boardId, email) {
       const normalizedEmail = email.trim().toLowerCase();
-      const [row] = await database
-        .select()
-        .from(boardMembers)
-        .where(
-          and(
-            eq(boardMembers.boardOwnerId, boardOwnerId),
-            eq(boardMembers.boardId, boardId),
-            sql`lower(${boardMembers.invitedEmail}) = ${normalizedEmail}`,
-          ),
-        )
-        .orderBy(desc(boardMembers.updatedAt))
-        .limit(1);
-      return row ? toBoardMemberRecord(row) : null;
+      return runSystem(async (tx) => {
+        const [row] = await tx
+          .select()
+          .from(boardMembers)
+          .where(
+            and(
+              eq(boardMembers.boardOwnerId, boardOwnerId),
+              eq(boardMembers.boardId, boardId),
+              sql`lower(${boardMembers.invitedEmail}) = ${normalizedEmail}`,
+            ),
+          )
+          .orderBy(desc(boardMembers.updatedAt))
+          .limit(1);
+        return row ? toBoardMemberRecord(row) : null;
+      });
+    },
+
+    async findMemberByUserId(boardOwnerId, boardId, userId) {
+      return runSystem(async (tx) => {
+        const [row] = await tx
+          .select()
+          .from(boardMembers)
+          .where(
+            and(
+              eq(boardMembers.boardOwnerId, boardOwnerId),
+              eq(boardMembers.boardId, boardId),
+              eq(boardMembers.memberUserId, userId),
+            ),
+          )
+          .orderBy(desc(boardMembers.updatedAt))
+          .limit(1);
+        return row ? toBoardMemberRecord(row) : null;
+      });
     },
 
     async listMembersByBoard(boardOwnerId, boardId) {
-      const rows = await database
-        .select()
-        .from(boardMembers)
-        .where(
-          and(
-            eq(boardMembers.boardOwnerId, boardOwnerId),
-            eq(boardMembers.boardId, boardId),
-            ne(boardMembers.status, 'revoked'),
-          ),
-        )
-        .orderBy(desc(boardMembers.createdAt));
-      return rows.map(toBoardMemberRecord);
+      return runSystem(async (tx) => {
+        const rows = await tx
+          .select()
+          .from(boardMembers)
+          .where(
+            and(
+              eq(boardMembers.boardOwnerId, boardOwnerId),
+              eq(boardMembers.boardId, boardId),
+              ne(boardMembers.status, 'revoked'),
+            ),
+          )
+          .orderBy(desc(boardMembers.createdAt));
+        return rows.map(toBoardMemberRecord);
+      });
     },
 
     async listMembersForActor(criteria, boardId) {
@@ -498,8 +561,14 @@ export function createDrizzleBoardAccessRepository(database: typeof db = db): Bo
       if (criteria.userId) {
         matchers.push(eq(boardMembers.memberUserId, criteria.userId));
       }
-      if (normalizedEmail) {
-        matchers.push(sql`lower(${boardMembers.invitedEmail}) = ${normalizedEmail}`);
+      if (normalizedEmail && criteria.emailVerified === true) {
+        matchers.push(
+          and(
+            eq(boardMembers.status, 'pending'),
+            isNull(boardMembers.memberUserId),
+            sql`lower(${boardMembers.invitedEmail}) = ${normalizedEmail}`,
+          )!,
+        );
       }
       if (matchers.length === 0) return [];
 
@@ -511,190 +580,220 @@ export function createDrizzleBoardAccessRepository(database: typeof db = db): Bo
         conditions.push(eq(boardMembers.boardId, boardId));
       }
 
-      const rows = await database
-        .select()
-        .from(boardMembers)
-        .where(and(...conditions))
-        .orderBy(desc(boardMembers.updatedAt));
-      return rows.map(toBoardMemberRecord);
+      return runSystem(async (tx) => {
+        const rows = await tx
+          .select()
+          .from(boardMembers)
+          .where(and(...conditions))
+          .orderBy(desc(boardMembers.updatedAt));
+        return rows.map(toBoardMemberRecord);
+      });
     },
 
     async insertMember(record) {
-      const [inserted] = await database
-        .insert(boardMembers)
-        .values({
-          memberId: record.memberId,
-          boardOwnerId: record.boardOwnerId,
-          boardId: record.boardId,
-          memberUserId: record.memberUserId,
-          invitedEmail: record.invitedEmail,
-          role: record.role,
-          status: record.status,
-          inviteTokenHash: record.inviteTokenHash,
-          invitedBy: record.invitedBy,
-          acceptedAt: record.acceptedAt,
-          createdAt: record.createdAt,
-          updatedAt: record.updatedAt,
-        })
-        .returning();
-      return toBoardMemberRecord(inserted);
+      return runSystem(async (tx) => {
+        const [inserted] = await tx
+          .insert(boardMembers)
+          .values({
+            memberId: record.memberId,
+            boardOwnerId: record.boardOwnerId,
+            boardId: record.boardId,
+            memberUserId: record.memberUserId,
+            invitedEmail: record.invitedEmail,
+            role: record.role,
+            status: record.status,
+            inviteTokenHash: record.inviteTokenHash,
+            invitedBy: record.invitedBy,
+            acceptedAt: record.acceptedAt,
+            createdAt: record.createdAt,
+            updatedAt: record.updatedAt,
+          })
+          .returning();
+        return toBoardMemberRecord(inserted);
+      });
     },
 
     async updateMember(boardOwnerId, boardId, memberId, patch) {
-      const [updated] = await database
-        .update(boardMembers)
-        .set({
-          ...(patch.role !== undefined ? { role: patch.role } : {}),
-          ...(patch.status !== undefined ? { status: patch.status } : {}),
-          ...(patch.memberUserId !== undefined ? { memberUserId: patch.memberUserId } : {}),
-          ...(patch.acceptedAt !== undefined ? { acceptedAt: patch.acceptedAt } : {}),
-          updatedAt: patch.updatedAt ?? new Date(),
-        })
-        .where(
-          and(
-            eq(boardMembers.boardOwnerId, boardOwnerId),
-            eq(boardMembers.boardId, boardId),
-            eq(boardMembers.memberId, memberId),
-          ),
-        )
-        .returning();
-      return updated ? toBoardMemberRecord(updated) : null;
+      return runSystem(async (tx) => {
+        const [updated] = await tx
+          .update(boardMembers)
+          .set({
+            ...(patch.role !== undefined ? { role: patch.role } : {}),
+            ...(patch.status !== undefined ? { status: patch.status } : {}),
+            ...(patch.memberUserId !== undefined ? { memberUserId: patch.memberUserId } : {}),
+            ...(patch.acceptedAt !== undefined ? { acceptedAt: patch.acceptedAt } : {}),
+            updatedAt: patch.updatedAt ?? new Date(),
+          })
+          .where(
+            and(
+              eq(boardMembers.boardOwnerId, boardOwnerId),
+              eq(boardMembers.boardId, boardId),
+              eq(boardMembers.memberId, memberId),
+            ),
+          )
+          .returning();
+        return updated ? toBoardMemberRecord(updated) : null;
+      });
     },
 
     async activateMember(memberId, userId, now) {
-      const [updated] = await database
-        .update(boardMembers)
-        .set({
-          memberUserId: userId,
-          status: 'active',
-          acceptedAt: now,
-          updatedAt: now,
-        })
-        .where(eq(boardMembers.memberId, memberId))
-        .returning();
-      return updated ? toBoardMemberRecord(updated) : null;
+      return runSystem(async (tx) => {
+        const [updated] = await tx
+          .update(boardMembers)
+          .set({
+            memberUserId: userId,
+            status: 'active',
+            acceptedAt: now,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(boardMembers.memberId, memberId),
+              eq(boardMembers.status, 'pending'),
+              isNull(boardMembers.memberUserId),
+            ),
+          )
+          .returning();
+        return updated ? toBoardMemberRecord(updated) : null;
+      });
     },
 
     async revokeMember(boardOwnerId, boardId, memberId, now) {
-      const [updated] = await database
-        .update(boardMembers)
-        .set({
-          status: 'revoked',
-          updatedAt: now,
-        })
-        .where(
-          and(
-            eq(boardMembers.boardOwnerId, boardOwnerId),
-            eq(boardMembers.boardId, boardId),
-            eq(boardMembers.memberId, memberId),
-          ),
-        )
-        .returning();
-      return updated ? toBoardMemberRecord(updated) : null;
+      return runSystem(async (tx) => {
+        const [updated] = await tx
+          .update(boardMembers)
+          .set({
+            status: 'revoked',
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(boardMembers.boardOwnerId, boardOwnerId),
+              eq(boardMembers.boardId, boardId),
+              eq(boardMembers.memberId, memberId),
+            ),
+          )
+          .returning();
+        return updated ? toBoardMemberRecord(updated) : null;
+      });
     },
 
     async findShareLinkByToken(shareToken) {
-      const [row] = await database
-        .select()
-        .from(boardShareLinks)
-        .where(eq(boardShareLinks.shareToken, shareToken))
-        .limit(1);
-      return row ? toBoardShareLinkRecord(row) : null;
+      return runSystem(async (tx) => {
+        const [row] = await tx
+          .select()
+          .from(boardShareLinks)
+          .where(eq(boardShareLinks.shareToken, shareToken))
+          .limit(1);
+        return row ? toBoardShareLinkRecord(row) : null;
+      });
     },
 
     async listShareLinksByBoard(boardOwnerId, boardId) {
-      const rows = await database
-        .select()
-        .from(boardShareLinks)
-        .where(
-          and(
-            eq(boardShareLinks.boardOwnerId, boardOwnerId),
-            eq(boardShareLinks.boardId, boardId),
-            isNull(boardShareLinks.revokedAt),
-          ),
-        )
-        .orderBy(desc(boardShareLinks.createdAt));
-      return rows.map(toBoardShareLinkRecord);
+      return runSystem(async (tx) => {
+        const rows = await tx
+          .select()
+          .from(boardShareLinks)
+          .where(
+            and(
+              eq(boardShareLinks.boardOwnerId, boardOwnerId),
+              eq(boardShareLinks.boardId, boardId),
+              isNull(boardShareLinks.revokedAt),
+            ),
+          )
+          .orderBy(desc(boardShareLinks.createdAt));
+        return rows.map(toBoardShareLinkRecord);
+      });
     },
 
     async findActiveShareLinkByRole(boardOwnerId, boardId, role) {
-      const [row] = await database
-        .select()
-        .from(boardShareLinks)
-        .where(
-          and(
-            eq(boardShareLinks.boardOwnerId, boardOwnerId),
-            eq(boardShareLinks.boardId, boardId),
-            eq(boardShareLinks.role, role),
-            isNull(boardShareLinks.revokedAt),
-          ),
-        )
-        .orderBy(desc(boardShareLinks.createdAt))
-        .limit(1);
-      return row ? toBoardShareLinkRecord(row) : null;
+      return runSystem(async (tx) => {
+        const [row] = await tx
+          .select()
+          .from(boardShareLinks)
+          .where(
+            and(
+              eq(boardShareLinks.boardOwnerId, boardOwnerId),
+              eq(boardShareLinks.boardId, boardId),
+              eq(boardShareLinks.role, role),
+              isNull(boardShareLinks.revokedAt),
+            ),
+          )
+          .orderBy(desc(boardShareLinks.createdAt))
+          .limit(1);
+        return row ? toBoardShareLinkRecord(row) : null;
+      });
     },
 
     async insertShareLink(record) {
-      const [inserted] = await database
-        .insert(boardShareLinks)
-        .values({
-          linkId: record.linkId,
-          boardOwnerId: record.boardOwnerId,
-          boardId: record.boardId,
-          shareToken: record.shareToken,
-          role: record.role,
-          requireAuth: record.requireAuth,
-          includeArticles: record.includeArticles,
-          expiresAt: record.expiresAt,
-          revokedAt: record.revokedAt,
-          createdBy: record.createdBy,
-          createdAt: record.createdAt,
-        })
-        .returning();
-      return toBoardShareLinkRecord(inserted);
+      return runSystem(async (tx) => {
+        const [inserted] = await tx
+          .insert(boardShareLinks)
+          .values({
+            linkId: record.linkId,
+            boardOwnerId: record.boardOwnerId,
+            boardId: record.boardId,
+            shareToken: record.shareToken,
+            role: record.role,
+            requireAuth: record.requireAuth,
+            includeArticles: record.includeArticles,
+            expiresAt: record.expiresAt,
+            revokedAt: record.revokedAt,
+            createdBy: record.createdBy,
+            createdAt: record.createdAt,
+          })
+          .returning();
+        return toBoardShareLinkRecord(inserted);
+      });
     },
 
     async updateShareLink(linkId, patch) {
-      const [updated] = await database
-        .update(boardShareLinks)
-        .set({
-          ...(patch.requireAuth !== undefined ? { requireAuth: patch.requireAuth } : {}),
-          ...(patch.includeArticles !== undefined ? { includeArticles: patch.includeArticles } : {}),
-          ...(patch.expiresAt !== undefined ? { expiresAt: patch.expiresAt } : {}),
-          ...(patch.revokedAt !== undefined ? { revokedAt: patch.revokedAt } : {}),
-        })
-        .where(eq(boardShareLinks.linkId, linkId))
-        .returning();
-      return updated ? toBoardShareLinkRecord(updated) : null;
+      return runSystem(async (tx) => {
+        const [updated] = await tx
+          .update(boardShareLinks)
+          .set({
+            ...(patch.requireAuth !== undefined ? { requireAuth: patch.requireAuth } : {}),
+            ...(patch.includeArticles !== undefined ? { includeArticles: patch.includeArticles } : {}),
+            ...(patch.expiresAt !== undefined ? { expiresAt: patch.expiresAt } : {}),
+            ...(patch.revokedAt !== undefined ? { revokedAt: patch.revokedAt } : {}),
+          })
+          .where(eq(boardShareLinks.linkId, linkId))
+          .returning();
+        return updated ? toBoardShareLinkRecord(updated) : null;
+      });
     },
 
     async revokeShareLinksByRole(boardOwnerId, boardId, role, revokedAt) {
-      const updated = await database
-        .update(boardShareLinks)
-        .set({ revokedAt })
-        .where(
-          and(
-            eq(boardShareLinks.boardOwnerId, boardOwnerId),
-            eq(boardShareLinks.boardId, boardId),
-            eq(boardShareLinks.role, role),
-            isNull(boardShareLinks.revokedAt),
-          ),
-        )
-        .returning();
-      return updated.map(toBoardShareLinkRecord);
+      return runSystem(async (tx) => {
+        const updated = await tx
+          .update(boardShareLinks)
+          .set({ revokedAt })
+          .where(
+            and(
+              eq(boardShareLinks.boardOwnerId, boardOwnerId),
+              eq(boardShareLinks.boardId, boardId),
+              eq(boardShareLinks.role, role),
+              isNull(boardShareLinks.revokedAt),
+            ),
+          )
+          .returning();
+        return updated.map(toBoardShareLinkRecord);
+      });
     },
 
     async findArticleLinkTarget(ownerId, articleId) {
-      const [row] = await database
-        .select({
-          userId: articles.userId,
-          articleId: articles.articleId,
-          boardId: articles.boardId,
-        })
-        .from(articles)
-        .where(and(eq(articles.userId, ownerId), eq(articles.articleId, articleId)))
-        .limit(1);
-      return row ?? null;
+      return runSystem(async (tx) => {
+        const [row] = await tx
+          .select({
+            userId: articles.userId,
+            articleId: articles.articleId,
+            boardId: articles.boardId,
+          })
+          .from(articles)
+          .where(and(eq(articles.userId, ownerId), eq(articles.articleId, articleId)))
+          .limit(1);
+        return row ?? null;
+      });
     },
   };
 }
@@ -781,7 +880,11 @@ export function createInMemoryBoardAccessRepository(seed: InMemoryBoardAccessSee
           m.boardId === boardId &&
           m.status !== 'revoked' &&
           ((criteria.userId && m.memberUserId === criteria.userId) ||
-            (email && m.invitedEmail?.toLowerCase() === email)),
+            (email &&
+              criteria.emailVerified === true &&
+              m.status === 'pending' &&
+              m.memberUserId === null &&
+              m.invitedEmail?.toLowerCase() === email)),
       );
       if (candidates.length === 0) return null;
       const byUserId = criteria.userId
@@ -809,6 +912,18 @@ export function createInMemoryBoardAccessRepository(seed: InMemoryBoardAccessSee
       return matches[0] ? { ...matches[0] } : null;
     },
 
+    async findMemberByUserId(boardOwnerId, boardId, userId) {
+      const matches = Array.from(memberMap.values())
+        .filter(
+          (m) =>
+            m.boardOwnerId === boardOwnerId &&
+            m.boardId === boardId &&
+            m.memberUserId === userId,
+        )
+        .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+      return matches[0] ? { ...matches[0] } : null;
+    },
+
     async listMembersByBoard(boardOwnerId, boardId) {
       return Array.from(memberMap.values())
         .filter((m) => m.boardOwnerId === boardOwnerId && m.boardId === boardId && m.status !== 'revoked')
@@ -824,7 +939,11 @@ export function createInMemoryBoardAccessRepository(seed: InMemoryBoardAccessSee
             m.status !== 'revoked' &&
             (!boardId || m.boardId === boardId) &&
             ((criteria.userId && m.memberUserId === criteria.userId) ||
-              (email && m.invitedEmail?.toLowerCase() === email)),
+              (email &&
+                criteria.emailVerified === true &&
+                m.status === 'pending' &&
+                m.memberUserId === null &&
+                m.invitedEmail?.toLowerCase() === email)),
         )
         .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
         .map((m) => ({ ...m }));
@@ -853,7 +972,7 @@ export function createInMemoryBoardAccessRepository(seed: InMemoryBoardAccessSee
 
     async activateMember(memberId, userId, now) {
       const found = memberMap.get(memberId);
-      if (!found) return null;
+      if (!found || found.status !== 'pending' || found.memberUserId !== null) return null;
       const updated: BoardMemberRecord = {
         ...found,
         memberUserId: userId,
@@ -957,6 +1076,7 @@ export function createInMemoryBoardAccessRepository(seed: InMemoryBoardAccessSee
 export type BoardAccessActor = {
   actorUserId?: string | null;
   actorEmail?: string | null;
+  actorEmailVerified?: boolean;
   actorName?: string | null;
   actorAvatarUrl?: string | null;
   dataOwnerId?: string | null;
@@ -964,6 +1084,7 @@ export type BoardAccessActor = {
   orgId?: string | null;
   orgRole?: string | null;
   authType?: 'clerk' | 'api_token';
+  apiTokenAllowDirectWrite?: boolean;
   claims?: Record<string, unknown>;
 };
 
@@ -990,6 +1111,8 @@ export type ResolvedBoardAccess = {
   role: BoardRole;
   via: BoardAccessVia;
   shareLinkId: string | null;
+  shareLinkExpiresAt?: Date | null;
+  shareIncludeArticles?: boolean;
   capabilities: BoardRoleCapabilities;
   entitlements: CollaborationEntitlements;
   isOwnerWorkspacePremium: boolean;
@@ -1005,6 +1128,7 @@ export type ResolvedBoardAccess = {
 export type BoardAccessDeniedCode =
   | 'login_required'
   | 'board_not_found'
+  | 'ambiguous_board_owner'
   | 'forbidden'
   | 'share_link_invalid'
   | 'share_link_expired'
@@ -1012,7 +1136,7 @@ export type BoardAccessDeniedCode =
 
 export type BoardAccessDenied = {
   ok: false;
-  status: 401 | 403 | 404;
+  status: 400 | 401 | 403 | 404;
   code: BoardAccessDeniedCode;
   error: string;
   boardId?: string;
@@ -1034,13 +1158,16 @@ export type SharedBoardEntry = {
   updatedAt: string;
 };
 
-function extractEmailFromActor(actor?: BoardAccessActor | AuthScope | null): string | undefined {
-  if (!actor) return undefined;
-  if (typeof actor.actorEmail === 'string' && actor.actorEmail.trim()) {
-    return actor.actorEmail.trim().toLowerCase();
-  }
+function extractVerifiedEmailFromActor(actor?: BoardAccessActor | AuthScope | null): {
+  email?: string;
+  emailVerified: boolean;
+} {
+  if (!actor) return { emailVerified: false };
   const claims = actor.claims;
-  if (claims) {
+  let email: string | undefined;
+  if (typeof actor.actorEmail === 'string' && actor.actorEmail.trim()) {
+    email = actor.actorEmail.trim().toLowerCase();
+  } else if (claims) {
     const candidate =
       typeof claims.email === 'string'
         ? claims.email
@@ -1048,10 +1175,14 @@ function extractEmailFromActor(actor?: BoardAccessActor | AuthScope | null): str
           ? claims.primary_email_address
           : undefined;
     if (candidate && candidate.trim()) {
-      return candidate.trim().toLowerCase();
+      email = candidate.trim().toLowerCase();
     }
   }
-  return undefined;
+  const emailVerified = Boolean(
+    email &&
+      (actor.actorEmailVerified === true || claims?.email_verified === true),
+  );
+  return { email, emailVerified };
 }
 
 export function extractActorDisplayName(
@@ -1114,7 +1245,7 @@ export function createBoardAccessService(
     const boardId = input.boardId.trim();
     const actor = input.actor ?? null;
     const actorUserId = actor?.actorUserId?.trim() || undefined;
-    const actorEmail = extractEmailFromActor(actor);
+    const { email: actorEmail, emailVerified: actorEmailVerified } = extractVerifiedEmailFromActor(actor);
     const actorDataOwnerId = actor?.dataOwnerId?.trim() || undefined;
     const isAuthenticated = Boolean(actorUserId);
     const requestedOwnerId = input.requestedOwnerId?.trim() || undefined;
@@ -1169,21 +1300,36 @@ export function createBoardAccessService(
         board = shared;
       }
     } else if (actorDataOwnerId) {
-      // First look in the caller's own workspace/org.
+      // First look in the caller's own workspace/org (actor.orgId ?? actor.userId).
       board = await repo.findBoard(actorDataOwnerId, boardId);
 
       // Cross-org fallback: look up explicit membership in `board_members` for this boardId.
-      if (!board && (actorUserId || actorEmail)) {
+      // Never pick an arbitrary tenant when multiple distinct owners match (e.g. `default`).
+      if (!board && (actorUserId || (actorEmail && actorEmailVerified))) {
         const memberships = await repo.listMembersForActor(
-          { userId: actorUserId, email: actorEmail },
+          { userId: actorUserId, email: actorEmail, emailVerified: actorEmailVerified },
           boardId,
         );
+        const matchedBoards: BoardAccessBoardRecord[] = [];
+        const seenOwners = new Set<string>();
         for (const membership of memberships) {
+          if (seenOwners.has(membership.boardOwnerId)) continue;
+          seenOwners.add(membership.boardOwnerId);
           const candidate = await repo.findBoard(membership.boardOwnerId, boardId);
           if (candidate) {
-            board = candidate;
-            break;
+            matchedBoards.push(candidate);
           }
+        }
+        if (matchedBoards.length === 1) {
+          board = matchedBoards[0];
+        } else if (matchedBoards.length > 1) {
+          return {
+            ok: false,
+            status: 400,
+            code: 'ambiguous_board_owner',
+            error: 'Multiple shared boards match this boardId; specify boardOwnerId',
+            boardId,
+          };
         }
       }
     }
@@ -1205,13 +1351,20 @@ export function createBoardAccessService(
       role: BoardRole,
       via: BoardAccessVia,
       shareLinkId: string | null,
+      extra: { shareLinkExpiresAt?: Date | null; shareIncludeArticles?: boolean } = {},
     ): Promise<ResolvedBoardAccess> => {
       const hasClerkPremium = Boolean(
-        actorDataOwnerId === boardOwnerId && actor?.claims && hasPremiumPlan(actor.claims),
+        actorDataOwnerId === boardOwnerId &&
+          actor?.claims &&
+          hasPremiumPlan(actor.claims, { boardOwnerId }),
       );
-      const ownerDbPremium = hasClerkPremium
-        ? true
-        : await repo.getOwnerPremiumStatus(boardOwnerId);
+      if (hasClerkPremium) {
+        recordClerkWorkspacePremium(boardOwnerId);
+      }
+      const ownerDbPremium =
+        hasClerkPremium || hasCachedClerkWorkspacePremium(boardOwnerId)
+          ? true
+          : await repo.getOwnerPremiumStatus(boardOwnerId);
       const isOwnerWorkspacePremium = hasClerkPremium || ownerDbPremium;
       const entitlements = buildCollaborationEntitlements(isOwnerWorkspacePremium);
       const capabilities = getBoardRoleCapabilities(role);
@@ -1225,6 +1378,8 @@ export function createBoardAccessService(
         role,
         via,
         shareLinkId,
+        ...(extra.shareLinkExpiresAt !== undefined ? { shareLinkExpiresAt: extra.shareLinkExpiresAt } : {}),
+        shareIncludeArticles: extra.shareIncludeArticles ?? true,
         capabilities,
         entitlements,
         isOwnerWorkspacePremium,
@@ -1243,12 +1398,16 @@ export function createBoardAccessService(
       let explicitMember = await repo.findMemberForActor(boardOwnerId, board.boardId, {
         userId: actorUserId,
         email: actorEmail,
+        emailVerified: actorEmailVerified,
       });
 
-      // Auto-bind pending email invite on first authenticated access.
+      // Auto-bind ONLY unbound pending email invites (`status === 'pending' && memberUserId === null`)
+      // when the actor's email is verified. Never overwrite an existing `memberUserId`.
       if (
         explicitMember &&
-        (explicitMember.memberUserId !== actorUserId || explicitMember.status === 'pending')
+        explicitMember.status === 'pending' &&
+        explicitMember.memberUserId === null &&
+        actorEmailVerified
       ) {
         const activated = await repo.activateMember(explicitMember.memberId, actorUserId, now);
         if (activated) explicitMember = activated;
@@ -1259,9 +1418,14 @@ export function createBoardAccessService(
       );
 
       if (isInternalWorkspaceMember) {
-        // Explicit per-board role override takes precedence for human members (PRD §4.2).
-        if (explicitMember && actor?.authType !== 'api_token') {
-          return buildSuccess(explicitMember.role, 'explicit_member', null);
+        // Explicit per-board role override takes precedence (including for API tokens created by
+        // a downgraded user, so an API token cannot bypass a board_members downgrade).
+        if (explicitMember) {
+          const effectiveRole: BoardRole =
+            actor?.authType === 'api_token' && explicitMember.role === 'owner'
+              ? 'editor'
+              : explicitMember.role;
+          return buildSuccess(effectiveRole, 'explicit_member', null);
         }
 
         const defaultMemberRole = await repo.findWorkspaceDefaultMemberRole(
@@ -1308,7 +1472,10 @@ export function createBoardAccessService(
         };
       }
 
-      return buildSuccess(shareLinkRecord.role, 'share_link', shareLinkRecord.linkId);
+      return buildSuccess(shareLinkRecord.role, 'share_link', shareLinkRecord.linkId, {
+        shareLinkExpiresAt: shareLinkRecord.expiresAt,
+        shareIncludeArticles: shareLinkRecord.includeArticles,
+      });
     }
 
     // Step 5: Priority 4 — Legacy public read-only share (`boards.public_share_id`).
@@ -1317,7 +1484,9 @@ export function createBoardAccessService(
       board.publicShareId === publicShareId &&
       isBoardShared(board)
     ) {
-      return buildSuccess('viewer', 'public_share', null);
+      return buildSuccess('viewer', 'public_share', null, {
+        shareIncludeArticles: board.shareIncludesArticles,
+      });
     }
 
     if (shareLinkError) {
@@ -1335,8 +1504,9 @@ export function createBoardAccessService(
   };
 
   /**
-   * Resolves access to a board-associated article (e.g. split-screen article
-   * referenced by a board snapshot or linked via `articles.board_id`).
+   * Resolves access to a board-associated article.
+   * Strictly enforces `articles.board_id === boardId` and share-link `includeArticles`
+   * (never trusting untrusted `board.snapshot` article cards, preventing cross-board IDOR).
    */
   const resolveArticleBoardAccess = async (input: {
     articleId: string;
@@ -1370,25 +1540,66 @@ export function createBoardAccessService(
     });
     if (!access.ok) return access;
 
-    // When accessing cross-org or via share link, ensure the article actually belongs to this board.
-    const isInternal = access.via === 'owner_workspace';
-    if (!isInternal) {
-      const articleMeta = await repo.findArticleLinkTarget(access.boardOwnerId, input.articleId);
-      const referencedInSnapshot = extractArticleIds(access.board.snapshot).has(input.articleId);
-      const linkedDirectly = articleMeta?.boardId === access.boardId;
-      if (!linkedDirectly && !referencedInSnapshot) {
-        // Allow creating a new article linked to the board if actor has edit permission.
-        if (articleMeta || !access.canEdit) {
-          return {
-            ok: false,
-            status: 403,
-            code: 'forbidden',
-            error: 'Article is not associated with this board',
-            boardId: access.boardId,
-            boardOwnerId: access.boardOwnerId,
-          };
-        }
+    // Share links and legacy public shares MUST explicitly enable `includeArticles`.
+    if (
+      (access.via === 'share_link' || access.via === 'public_share') &&
+      !access.shareIncludeArticles
+    ) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'forbidden',
+        error: 'Articles are not shared by this link',
+        boardId: access.boardId,
+        boardOwnerId: access.boardOwnerId,
+      };
+    }
+
+    const articleMeta = await repo.findArticleLinkTarget(access.boardOwnerId, input.articleId);
+
+    if (articleMeta) {
+      if (articleMeta.boardId === access.boardId) {
+        return access;
       }
+
+      // Article exists but belongs to a DIFFERENT board (or is standalone with boardId === null).
+      // Single-board guests and share-link users MUST NOT access it via this board context!
+      if (access.via !== 'owner_workspace') {
+        return {
+          ok: false,
+          status: 403,
+          code: 'forbidden',
+          error: 'Article is not associated with this board',
+          boardId: access.boardId,
+          boardOwnerId: access.boardOwnerId,
+        };
+      }
+
+      // Full workspace member: if the article belongs to another board, verify their direct
+      // access on THAT board so per-board downgrades cannot be bypassed via `?boardId=other`.
+      if (articleMeta.boardId) {
+        return resolveBoardAccess({
+          boardId: articleMeta.boardId,
+          actor: input.actor,
+          requestedOwnerId: access.boardOwnerId,
+        });
+      }
+
+      // Standalone workspace article (`boardId === null`) accessed by workspace member.
+      return access;
+    }
+
+    // Brand-new article not yet in `articles` table: only allow if actor has edit permission
+    // (or internal workspace member doing a lookup that will 404).
+    if (access.via !== 'owner_workspace' && !access.canEdit) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'forbidden',
+        error: 'Article is not associated with this board',
+        boardId: access.boardId,
+        boardOwnerId: access.boardOwnerId,
+      };
     }
 
     return access;
@@ -1396,16 +1607,17 @@ export function createBoardAccessService(
 
   /**
    * Lists boards explicitly shared with the authenticated user across workspaces,
-   * activating any pending email invitations along the way.
+   * activating any pending verified-email invitations along the way.
    */
   const listSharedBoardsWithActor = async (
-    actor: Pick<AuthScope, 'actorUserId' | 'actorEmail' | 'dataOwnerId' | 'claims'>,
+    actor: Pick<AuthScope, 'actorUserId' | 'actorEmail' | 'actorEmailVerified' | 'dataOwnerId' | 'claims'>,
   ): Promise<SharedBoardEntry[]> => {
     const now = getNow();
-    const email = extractEmailFromActor(actor);
+    const { email, emailVerified } = extractVerifiedEmailFromActor(actor);
     const memberships = await repo.listMembersForActor({
       userId: actor.actorUserId,
       email,
+      emailVerified,
     });
 
     const results: SharedBoardEntry[] = [];
@@ -1417,7 +1629,7 @@ export function createBoardAccessService(
       seen.add(key);
 
       let member = rawMember;
-      if (member.memberUserId !== actor.actorUserId || member.status === 'pending') {
+      if (member.status === 'pending' && member.memberUserId === null && emailVerified) {
         const activated = await repo.activateMember(member.memberId, actor.actorUserId, now);
         if (activated) member = activated;
       }

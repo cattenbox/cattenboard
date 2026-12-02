@@ -9,7 +9,7 @@ import { renderPublicArticleHtml, renderPublicBoardHtml } from './seo';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { logger } from './logger';
-import { rateLimit } from './rateLimit';
+import { rateLimit, readTrustedProxyHops } from './rateLimit';
 import { requestBodyLimit } from './bodyLimits';
 import { securityHeaders } from './securityHeaders';
 import { aiUsageRefund } from './lib/services';
@@ -84,11 +84,54 @@ export function buildAllowedOrigins(env: Record<string, string | undefined> = pr
   if (env.RAILWAY_PUBLIC_DOMAIN) {
     configuredOrigins.add(`https://${env.RAILWAY_PUBLIC_DOMAIN.trim()}`);
   }
+  if (env.PUBLIC_APP_URL) {
+    try {
+      configuredOrigins.add(new URL(env.PUBLIC_APP_URL.trim()).origin);
+    } catch {
+      // Ignore malformed PUBLIC_APP_URL
+    }
+  }
   return configuredOrigins;
+}
+
+function readHeaderValue(headers: Headers | Record<string, string | undefined> | undefined, name: string): string | null {
+  if (!headers) return null;
+  if (typeof (headers as Headers).get === 'function') {
+    return (headers as Headers).get(name);
+  }
+  const lower = name.toLowerCase();
+  for (const [key, val] of Object.entries(headers as Record<string, string | undefined>)) {
+    if (key.toLowerCase() === lower && typeof val === 'string') return val;
+  }
+  return null;
+}
+
+function resolveForwardedOrigin(
+  reqUrl: string,
+  reqHeaders: Headers | Record<string, string | undefined> | undefined,
+  env: Record<string, string | undefined>,
+): string | null {
+  if (readTrustedProxyHops(env.TRUSTED_PROXY_HOPS) <= 0) return null;
+  const rawProto = readHeaderValue(reqHeaders, 'x-forwarded-proto');
+  const rawHost = readHeaderValue(reqHeaders, 'x-forwarded-host');
+  if (!rawProto && !rawHost) return null;
+
+  try {
+    const parsed = new URL(reqUrl);
+    const proto = (rawProto?.split(',')[0]?.trim().toLowerCase() || parsed.protocol.replace(':', ''));
+    if (proto !== 'http' && proto !== 'https') return null;
+    const host = rawHost?.split(',')[0]?.trim() || parsed.host;
+    if (!host || /[\s/@\\]/.test(host)) return null;
+    return new URL(`${proto}://${host}`).origin;
+  } catch {
+    return null;
+  }
 }
 
 /**
  * Validates WebSocket upgrade `Origin` header consistently with HTTP CORS policy.
+ * Honors `X-Forwarded-Proto` and `X-Forwarded-Host` when `TRUSTED_PROXY_HOPS > 0`
+ * so TLS-terminating reverse proxies (Railway, Cloudflare, Traefik) upgrade cleanly.
  * Non-browser clients without an `Origin` header are allowed (they still must present
  * a valid one-time WS ticket).
  */
@@ -96,6 +139,7 @@ export function isAllowedWsOrigin(
   origin: string | null,
   reqUrl: string,
   env: Record<string, string | undefined> = process.env,
+  reqHeaders?: Headers | Record<string, string | undefined>,
 ): boolean {
   if (!origin) return true;
   const configuredOrigins = buildAllowedOrigins(env);
@@ -105,6 +149,8 @@ export function isAllowedWsOrigin(
   } catch {
     // Ignore malformed URLs
   }
+  const forwardedOrigin = resolveForwardedOrigin(reqUrl, reqHeaders, env);
+  if (forwardedOrigin && origin === forwardedOrigin) return true;
   return false;
 }
 
@@ -173,10 +219,20 @@ export function createApp(options: CreateAppOptions = {}) {
         } catch {
           // Ignore malformed request URLs
         }
+        const forwardedOrigin = resolveForwardedOrigin(c.req.url, c.req.raw.headers, process.env);
+        if (forwardedOrigin && origin === forwardedOrigin) return origin;
         return undefined;
       },
       credentials: true,
-      allowHeaders: ['Content-Type', 'Authorization', 'baggage', 'sentry-trace'],
+      allowHeaders: [
+        'Content-Type',
+        'Authorization',
+        'X-Share-Token',
+        'X-Board-Owner-Id',
+        'X-Workspace-Id',
+        'baggage',
+        'sentry-trace',
+      ],
       allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     }),
   );

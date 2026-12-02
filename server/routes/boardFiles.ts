@@ -9,6 +9,7 @@ import {
   type ResolveBoardAccessResult,
 } from '../boardAccess';
 import { db } from '../db/client';
+import { withSystemRlsContext } from '../db/rls';
 import { boardFiles } from '../db/schema';
 import { logger } from '../logger';
 import { getAuthScope } from '../lib/auth';
@@ -68,7 +69,12 @@ export function createBoardFilesRoutes(deps: BoardFilesRoutesDeps = {}) {
           ? body.boardOwnerId.trim()
           : typeof body.ownerId === 'string' && body.ownerId.trim()
             ? body.ownerId.trim()
-            : (context.req.query('owner') ?? context.req.query('boardOwnerId') ?? '').trim() || undefined;
+            : (
+                context.req.query('owner') ??
+                context.req.query('boardOwnerId') ??
+                context.req.header('x-board-owner-id') ??
+                ''
+              ).trim() || undefined;
       const shareToken =
         typeof body.shareToken === 'string' && body.shareToken.trim()
           ? body.shareToken.trim()
@@ -114,10 +120,12 @@ export function createBoardFilesRoutes(deps: BoardFilesRoutesDeps = {}) {
       const storageKey = isStorageEnabled() ? boardFileStorageKey(ownerId, fileId, extension) : null;
       if (storageKey) await uploadAsset(storageKey, Buffer.from(bytes), mimeType, BOARD_FILE_IMMUTABLE_CACHE);
 
+      const normalizedBoardId = rawBoardId ? normalizeBoardId(rawBoardId) : null;
       const inserted = await db
         .insert(boardFiles)
         .values({
           ownerId,
+          boardId: normalizedBoardId,
           fileId,
           mimeType,
           byteSize: bytes.length,
@@ -151,11 +159,18 @@ export function createBoardFilesRoutes(deps: BoardFilesRoutesDeps = {}) {
       const fileId = context.req.param('fileId');
       if (!isBoardFileOwnerId(ownerId) || !isBoardFileId(fileId)) return notFound(context);
 
-      const [record] = await db
-        .select({ mimeType: boardFiles.mimeType, storageKey: boardFiles.storageKey, data: boardFiles.data })
-        .from(boardFiles)
-        .where(and(eq(boardFiles.ownerId, ownerId), eq(boardFiles.fileId, fileId)))
-        .limit(1);
+      const loadFile = async (database: typeof db) => {
+        const [row] = await database
+          .select({ mimeType: boardFiles.mimeType, storageKey: boardFiles.storageKey, data: boardFiles.data })
+          .from(boardFiles)
+          .where(and(eq(boardFiles.ownerId, ownerId), eq(boardFiles.fileId, fileId)))
+          .limit(1);
+        return row;
+      };
+      const record =
+        typeof (db as { transaction?: unknown }).transaction === 'function'
+          ? await withSystemRlsContext((tx) => loadFile(tx as unknown as typeof db), db)
+          : await loadFile(db);
       if (!record) return notFound(context);
 
       if (record.storageKey) {

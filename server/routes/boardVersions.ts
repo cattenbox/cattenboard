@@ -10,7 +10,10 @@ import {
 } from '../boardAccess';
 import { parseBaseRevision, type SaveBoardInput, type SaveBoardResult } from '../boardSave';
 import { defaultBoardVersionService, type BoardVersionService } from '../boardVersions';
-import { defaultCollaborationRoomManager } from '../collaboration/roomManager';
+import {
+  defaultCollaborationRoomManager,
+  type CollaborationRoomManager,
+} from '../collaboration/roomManager';
 import { getAuthScope, resolveScopeDefaultBoardRole, type AuthScope } from '../lib/auth';
 import { saveBoardSnapshot } from '../lib/services';
 import { normalizeBoardId } from '../lib/validation';
@@ -21,6 +24,7 @@ export type BoardSnapshotRoomSyncFn = (params: {
   boardId: string;
   snapshot: unknown;
   actorUserId?: string;
+  revision?: number;
 }) => Promise<void> | void;
 
 export type BoardVersionsRoutesDeps = {
@@ -28,6 +32,7 @@ export type BoardVersionsRoutesDeps = {
   authenticate?: typeof getAuthScope;
   saveBoard?: (input: SaveBoardInput) => Promise<SaveBoardResult>;
   resolveAccess?: (input: ResolveBoardAccessInput) => Promise<ResolveBoardAccessResult>;
+  roomManager?: CollaborationRoomManager;
   onBoardSnapshotSynced?: BoardSnapshotRoomSyncFn;
 };
 
@@ -40,7 +45,9 @@ function readRequestedOwnerId(context: Context, body?: Record<string, unknown>):
         : '';
   if (fromBody) return fromBody;
   const fromQuery = (context.req.query('owner') ?? context.req.query('boardOwnerId') ?? '').trim();
-  return fromQuery || undefined;
+  if (fromQuery) return fromQuery;
+  const fromHeader = (context.req.header('x-board-owner-id') ?? '').trim();
+  return fromHeader || undefined;
 }
 
 function readShareToken(context: Context, body?: Record<string, unknown>): string | undefined {
@@ -104,20 +111,21 @@ export function createBoardVersionsRoutes(deps: BoardVersionsRoutesDeps = {}) {
   const service = deps.service ?? defaultBoardVersionService;
   const authenticate = deps.authenticate ?? getAuthScope;
   const saveBoard = deps.saveBoard ?? saveBoardSnapshot;
+  const roomManager = deps.roomManager ?? defaultCollaborationRoomManager;
   const resolveAccess =
     deps.resolveAccess ??
     (deps.service ? createScopeFallbackResolver() : defaultBoardAccessService.resolveBoardAccess);
   const syncRestoredSnapshot: BoardSnapshotRoomSyncFn =
     deps.onBoardSnapshotSynced ??
-    (async ({ boardOwnerId, boardId, snapshot, actorUserId }) => {
-      if (deps.service && !defaultCollaborationRoomManager.hasActiveRoom(boardOwnerId, boardId)) {
+    (async ({ boardOwnerId, boardId, snapshot, actorUserId, revision }) => {
+      if (deps.service && !roomManager.hasActiveRoom(boardOwnerId, boardId)) {
         return;
       }
-      await defaultCollaborationRoomManager.applyServerSnapshotToRoom(
+      await roomManager.applyServerSnapshotToRoom(
         boardOwnerId,
         boardId,
         snapshot,
-        { actorUserId },
+        { actorUserId, revision },
       );
     });
   const router = new Hono();
@@ -125,14 +133,22 @@ export function createBoardVersionsRoutes(deps: BoardVersionsRoutesDeps = {}) {
   router.get('/boards/:boardId/versions', async (context) => {
     try {
       const authHeader = context.req.header('authorization');
+      const requestedOwnerId = readRequestedOwnerId(context);
       const shareToken = readShareToken(context);
+      const isCrossTarget = Boolean(requestedOwnerId || shareToken);
       let scope: AuthScope | null = null;
       if (authHeader?.trim()) {
-        const auth = await authenticate(authHeader, context.req.query('workspaceId'));
+        const auth = await authenticate(
+          authHeader,
+          !isCrossTarget ? context.req.query('workspaceId') : undefined,
+        );
         if (!auth.ok) return context.json({ error: auth.error }, auth.status);
         scope = auth.scope;
       } else if (!shareToken) {
-        const auth = await authenticate(authHeader, context.req.query('workspaceId'));
+        const auth = await authenticate(
+          authHeader,
+          !isCrossTarget ? context.req.query('workspaceId') : undefined,
+        );
         if (!auth.ok) return context.json({ error: auth.error }, auth.status);
         scope = auth.scope;
       }
@@ -141,7 +157,7 @@ export function createBoardVersionsRoutes(deps: BoardVersionsRoutesDeps = {}) {
       const access = await resolveAccess({
         boardId,
         actor: scope,
-        requestedOwnerId: readRequestedOwnerId(context),
+        requestedOwnerId,
         shareToken,
       });
       if (!access.ok) {
@@ -168,10 +184,15 @@ export function createBoardVersionsRoutes(deps: BoardVersionsRoutesDeps = {}) {
   router.get('/boards/:boardId/versions/:versionId', async (context) => {
     try {
       const authHeader = context.req.header('authorization');
+      const requestedOwnerId = readRequestedOwnerId(context);
       const shareToken = readShareToken(context);
+      const isCrossTarget = Boolean(requestedOwnerId || shareToken);
       let scope: AuthScope | null = null;
       if (authHeader?.trim() || !shareToken) {
-        const auth = await authenticate(authHeader, context.req.query('workspaceId'));
+        const auth = await authenticate(
+          authHeader,
+          !isCrossTarget ? context.req.query('workspaceId') : undefined,
+        );
         if (!auth.ok) return context.json({ error: auth.error }, auth.status);
         scope = auth.scope;
       }
@@ -181,7 +202,7 @@ export function createBoardVersionsRoutes(deps: BoardVersionsRoutesDeps = {}) {
       const access = await resolveAccess({
         boardId,
         actor: scope,
-        requestedOwnerId: readRequestedOwnerId(context),
+        requestedOwnerId,
         shareToken,
       });
       if (!access.ok) {
@@ -231,9 +252,12 @@ export function createBoardVersionsRoutes(deps: BoardVersionsRoutesDeps = {}) {
         ownerId?: unknown;
         shareToken?: unknown;
       };
+      const requestedOwnerId = readRequestedOwnerId(context, body);
+      const shareToken = readShareToken(context, body);
+      const isCrossTarget = Boolean(requestedOwnerId || shareToken);
       const auth = await authenticate(
         context.req.header('authorization'),
-        typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
+        !isCrossTarget && typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
@@ -241,8 +265,8 @@ export function createBoardVersionsRoutes(deps: BoardVersionsRoutesDeps = {}) {
       const access = await resolveAccess({
         boardId,
         actor: auth.scope,
-        requestedOwnerId: readRequestedOwnerId(context, body),
-        shareToken: readShareToken(context, body),
+        requestedOwnerId,
+        shareToken,
       });
       if (!access.ok) {
         return context.json({ error: access.error, code: access.code }, access.status);
@@ -280,9 +304,13 @@ export function createBoardVersionsRoutes(deps: BoardVersionsRoutesDeps = {}) {
         return context.json({ error: 'Invalid base revision' }, 400);
       }
 
+      const requestedOwnerId = readRequestedOwnerId(context, body);
+      const shareToken = readShareToken(context, body);
+      const isCrossTarget = Boolean(requestedOwnerId || shareToken);
+
       const auth = await authenticate(
         context.req.header('authorization'),
-        typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
+        !isCrossTarget && typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
@@ -291,14 +319,34 @@ export function createBoardVersionsRoutes(deps: BoardVersionsRoutesDeps = {}) {
       const access = await resolveAccess({
         boardId,
         actor: auth.scope,
-        requestedOwnerId: readRequestedOwnerId(context, body),
-        shareToken: readShareToken(context, body),
+        requestedOwnerId,
+        shareToken,
       });
       if (!access.ok) {
         return context.json({ error: access.error, code: access.code }, access.status);
       }
       if (!canPerformBoardAction(access.role, 'restore_version')) {
         return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+      }
+      if (auth.scope.authType === 'api_token' && auth.scope.apiTokenAllowDirectWrite === false) {
+        return context.json(
+          { error: 'Direct write is disabled for this API token', code: 'direct_write_disabled' },
+          403,
+        );
+      }
+
+      // Enforce active room concurrent editor seat limit so overflow viewers cannot bypass
+      // the 3-editor cap via REST version restore.
+      const seatCheck = roomManager.canActorEditInActiveRoom(
+        access.boardOwnerId,
+        boardId,
+        auth.scope.actorUserId,
+      );
+      if (!seatCheck.allowed) {
+        return context.json(
+          { error: 'seat_limit_exceeded', code: 'seat_limit_exceeded' },
+          409,
+        );
       }
 
       const visibility = await service.checkVersionVisibility(
@@ -348,6 +396,7 @@ export function createBoardVersionsRoutes(deps: BoardVersionsRoutesDeps = {}) {
           boardId,
           snapshot: restored.snapshot,
           actorUserId: auth.scope.actorUserId,
+          revision: restored.revision,
         });
       } catch (syncErr) {
         logger.warn({ err: syncErr, boardId }, 'Failed to sync restored board snapshot to active collaboration room');

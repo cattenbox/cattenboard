@@ -5,6 +5,7 @@ import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
 import * as Y from 'yjs';
 import { recordBoardVersionForDatabase } from '../boardVersions';
 import { db } from '../db/client';
+import { withSystemRlsContext } from '../db/rls';
 import { articles, boards, boardYjsDocs, boardYjsUpdates } from '../db/schema';
 import { textToArticleContent, type ArticleContentNode } from '../lib/articleContent';
 import { makeExcerpt } from '../lib/validation';
@@ -1114,6 +1115,68 @@ export function hydrateArticleYDocFromRecord(
   return true;
 }
 
+/**
+ * Applies an external article update (e.g. REST PUT /articles/:id or MCP upsert_article)
+ * onto a live article `Y.Doc` in a single transaction, returning the resulting Yjs binary update.
+ */
+export function applyArticleContentToYDoc(
+  doc: Y.Doc,
+  article: {
+    articleId: string;
+    title?: string;
+    content?: unknown;
+    html?: string;
+    boardId?: string | null;
+  },
+  origin: unknown = SERVER_SNAPSHOT_SYNC_ORIGIN,
+): Uint8Array | null {
+  const normalized = normalizeLegacyArticleJson(
+    article.content !== undefined && article.content !== null ? article.content : article.html,
+  );
+  const yNodes = jsonChildrenToYXmlNodes(normalized.content ?? []);
+
+  const updates: Uint8Array[] = [];
+  const capture = (u: Uint8Array) => updates.push(u);
+  doc.on('update', capture);
+
+  try {
+    doc.transact(() => {
+      const fragment = doc.getXmlFragment(ARTICLE_XML_FRAGMENT_KEY);
+      if (fragment.length > 0) {
+        fragment.delete(0, fragment.length);
+      }
+      if (yNodes.length > 0) {
+        fragment.insert(0, yNodes);
+      }
+
+      if (typeof article.title === 'string') {
+        const titleText = doc.getText(ARTICLE_TITLE_KEY);
+        if (titleText.toString() !== article.title) {
+          if (titleText.length > 0) {
+            titleText.delete(0, titleText.length);
+          }
+          if (article.title.length > 0) {
+            titleText.insert(0, article.title);
+          }
+        }
+      }
+
+      const meta = doc.getMap<unknown>(ARTICLE_META_KEY);
+      meta.set('articleId', article.articleId);
+      if (article.boardId !== undefined) {
+        if (article.boardId) meta.set('boardId', article.boardId);
+        else meta.delete('boardId');
+      }
+      meta.set('hydrated', true);
+    }, origin);
+  } finally {
+    doc.off('update', capture);
+  }
+
+  if (updates.length === 0) return null;
+  return updates.length === 1 ? updates[0] : Y.mergeUpdates(updates);
+}
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -1354,6 +1417,9 @@ export interface YjsPersistenceRepository {
     excerpt: string;
     content: unknown;
     html: string;
+    boardId?: string | null;
+    workspaceId?: string;
+    projectId?: string;
     updatedAt: Date;
   }): Promise<{ revision: number } | null>;
 }
@@ -1369,91 +1435,102 @@ function createUpdateId(): string {
 export function createDrizzleYjsPersistenceRepository(
   database: typeof db = db,
 ): YjsPersistenceRepository {
+  const runSystem = <T>(fn: (tx: typeof db) => Promise<T>): Promise<T> =>
+    withSystemRlsContext((tx) => fn(tx as unknown as typeof db), database as never);
+
   return {
     async loadDocState(boardOwnerId, docType, docId) {
-      const [row] = await database
-        .select()
-        .from(boardYjsDocs)
-        .where(
-          and(
-            eq(boardYjsDocs.boardOwnerId, boardOwnerId),
-            eq(boardYjsDocs.docType, docType),
-            eq(boardYjsDocs.docId, docId),
-          ),
-        )
-        .limit(1);
-      if (!row) return null;
-      return {
-        boardOwnerId: row.boardOwnerId,
-        docType: row.docType as YjsDocType,
-        docId: row.docId,
-        stateData: toUint8Array(row.stateData),
-        stateVector: toUint8Array(row.stateVector),
-        compactedSeq: row.compactedSeq,
-        schemaVersion: row.schemaVersion,
-        updatedAt: row.updatedAt,
-      };
+      return runSystem(async (tx) => {
+        const [row] = await tx
+          .select()
+          .from(boardYjsDocs)
+          .where(
+            and(
+              eq(boardYjsDocs.boardOwnerId, boardOwnerId),
+              eq(boardYjsDocs.docType, docType),
+              eq(boardYjsDocs.docId, docId),
+            ),
+          )
+          .limit(1);
+        if (!row) return null;
+        return {
+          boardOwnerId: row.boardOwnerId,
+          docType: row.docType as YjsDocType,
+          docId: row.docId,
+          stateData: toUint8Array(row.stateData),
+          stateVector: toUint8Array(row.stateVector),
+          compactedSeq: row.compactedSeq,
+          schemaVersion: row.schemaVersion,
+          updatedAt: row.updatedAt,
+        };
+      });
     },
 
     async listUpdatesAfterSeq(boardOwnerId, docType, docId, afterSeq) {
-      const rows = await database
-        .select()
-        .from(boardYjsUpdates)
-        .where(
-          and(
-            eq(boardYjsUpdates.boardOwnerId, boardOwnerId),
-            eq(boardYjsUpdates.docType, docType),
-            eq(boardYjsUpdates.docId, docId),
-            gt(boardYjsUpdates.seq, afterSeq),
-          ),
-        )
-        .orderBy(asc(boardYjsUpdates.seq));
+      return runSystem(async (tx) => {
+        const rows = await tx
+          .select()
+          .from(boardYjsUpdates)
+          .where(
+            and(
+              eq(boardYjsUpdates.boardOwnerId, boardOwnerId),
+              eq(boardYjsUpdates.docType, docType),
+              eq(boardYjsUpdates.docId, docId),
+              gt(boardYjsUpdates.seq, afterSeq),
+            ),
+          )
+          .orderBy(asc(boardYjsUpdates.seq));
 
-      return rows.map((row) => ({
-        updateId: row.updateId,
-        boardOwnerId: row.boardOwnerId,
-        docType: row.docType as YjsDocType,
-        docId: row.docId,
-        seq: row.seq,
-        updateData: toUint8Array(row.updateData),
-        actorUserId: row.actorUserId,
-        createdAt: row.createdAt,
-      }));
+        return rows.map((row) => ({
+          updateId: row.updateId,
+          boardOwnerId: row.boardOwnerId,
+          docType: row.docType as YjsDocType,
+          docId: row.docId,
+          seq: row.seq,
+          updateData: toUint8Array(row.updateData),
+          actorUserId: row.actorUserId,
+          createdAt: row.createdAt,
+        }));
+      });
     },
 
     async insertInitialDocState(row) {
-      const [inserted] = await database
-        .insert(boardYjsDocs)
-        .values({
-          boardOwnerId: row.boardOwnerId,
-          docType: row.docType,
-          docId: row.docId,
-          stateData: Buffer.from(row.stateData),
-          stateVector: Buffer.from(row.stateVector),
-          compactedSeq: row.compactedSeq,
-          schemaVersion: row.schemaVersion,
-          updatedAt: row.updatedAt ?? new Date(),
-        })
-        .onConflictDoNothing()
-        .returning({ docId: boardYjsDocs.docId });
-      return Boolean(inserted);
+      return runSystem(async (tx) => {
+        const [inserted] = await tx
+          .insert(boardYjsDocs)
+          .values({
+            boardOwnerId: row.boardOwnerId,
+            docType: row.docType,
+            docId: row.docId,
+            stateData: Buffer.from(row.stateData),
+            stateVector: Buffer.from(row.stateVector),
+            compactedSeq: row.compactedSeq,
+            schemaVersion: row.schemaVersion,
+            updatedAt: row.updatedAt ?? new Date(),
+          })
+          .onConflictDoNothing()
+          .returning({ docId: boardYjsDocs.docId });
+        return Boolean(inserted);
+      });
     },
 
     async appendUpdate(row) {
-      await database.insert(boardYjsUpdates).values({
-        updateId: row.updateId,
-        boardOwnerId: row.boardOwnerId,
-        docType: row.docType,
-        docId: row.docId,
-        seq: row.seq,
-        updateData: Buffer.from(row.updateData),
-        actorUserId: row.actorUserId,
-        createdAt: row.createdAt ?? new Date(),
+      await runSystem(async (tx) => {
+        await tx.insert(boardYjsUpdates).values({
+          updateId: row.updateId,
+          boardOwnerId: row.boardOwnerId,
+          docType: row.docType,
+          docId: row.docId,
+          seq: row.seq,
+          updateData: Buffer.from(row.updateData),
+          actorUserId: row.actorUserId,
+          createdAt: row.createdAt ?? new Date(),
+        });
       });
     },
 
     async compactDocState(params) {
-      return database.transaction(async (tx) => {
+      return runSystem(async (tx) => {
         await tx
           .insert(boardYjsDocs)
           .values({
@@ -1493,82 +1570,109 @@ export function createDrizzleYjsPersistenceRepository(
     },
 
     async loadLegacyBoard(boardOwnerId, boardId) {
-      const [row] = await database
-        .select({
-          userId: boards.userId,
-          workspaceId: boards.workspaceId,
-          projectId: boards.projectId,
-          boardId: boards.boardId,
-          name: boards.name,
-          revision: boards.revision,
-          snapshot: boards.snapshot,
-          updatedAt: boards.updatedAt,
-        })
-        .from(boards)
-        .where(and(eq(boards.userId, boardOwnerId), eq(boards.boardId, boardId)))
-        .limit(1);
-      return row ?? null;
+      return runSystem(async (tx) => {
+        const [row] = await tx
+          .select({
+            userId: boards.userId,
+            workspaceId: boards.workspaceId,
+            projectId: boards.projectId,
+            boardId: boards.boardId,
+            name: boards.name,
+            revision: boards.revision,
+            snapshot: boards.snapshot,
+            updatedAt: boards.updatedAt,
+          })
+          .from(boards)
+          .where(and(eq(boards.userId, boardOwnerId), eq(boards.boardId, boardId)))
+          .limit(1);
+        return row ?? null;
+      });
     },
 
     async projectBoardSnapshot(params) {
-      const [updated] = await database
-        .update(boards)
-        .set({
-          name: params.name,
-          snapshot: params.snapshot,
-          revision: sql`${boards.revision} + 1`,
-          updatedAt: params.updatedAt,
-        })
-        .where(and(eq(boards.userId, params.boardOwnerId), eq(boards.boardId, params.boardId)))
-        .returning({ revision: boards.revision });
-      return updated ?? null;
+      return runSystem(async (tx) => {
+        const [updated] = await tx
+          .update(boards)
+          .set({
+            name: params.name,
+            snapshot: params.snapshot,
+            revision: sql`${boards.revision} + 1`,
+            updatedAt: params.updatedAt,
+          })
+          .where(and(eq(boards.userId, params.boardOwnerId), eq(boards.boardId, params.boardId)))
+          .returning({ revision: boards.revision });
+        return updated ?? null;
+      });
     },
 
     async recordBoardCheckpoint(params) {
-      await recordBoardVersionForDatabase(database, {
-        userId: params.boardOwnerId,
-        boardId: params.boardId,
-        revision: params.revision,
-        snapshot: params.snapshot,
-        now: params.now,
+      await runSystem(async (tx) => {
+        await recordBoardVersionForDatabase(tx, {
+          userId: params.boardOwnerId,
+          boardId: params.boardId,
+          revision: params.revision,
+          snapshot: params.snapshot,
+          now: params.now,
+        });
       });
     },
 
     async loadLegacyArticle(boardOwnerId, articleId) {
-      const [row] = await database
-        .select({
-          userId: articles.userId,
-          workspaceId: articles.workspaceId,
-          projectId: articles.projectId,
-          articleId: articles.articleId,
-          title: articles.title,
-          excerpt: articles.excerpt,
-          content: articles.content,
-          html: articles.html,
-          revision: articles.revision,
-          boardId: articles.boardId,
-          updatedAt: articles.updatedAt,
-        })
-        .from(articles)
-        .where(and(eq(articles.userId, boardOwnerId), eq(articles.articleId, articleId)))
-        .limit(1);
-      return row ?? null;
+      return runSystem(async (tx) => {
+        const [row] = await tx
+          .select({
+            userId: articles.userId,
+            workspaceId: articles.workspaceId,
+            projectId: articles.projectId,
+            articleId: articles.articleId,
+            title: articles.title,
+            excerpt: articles.excerpt,
+            content: articles.content,
+            html: articles.html,
+            revision: articles.revision,
+            boardId: articles.boardId,
+            updatedAt: articles.updatedAt,
+          })
+          .from(articles)
+          .where(and(eq(articles.userId, boardOwnerId), eq(articles.articleId, articleId)))
+          .limit(1);
+        return row ?? null;
+      });
     },
 
     async projectArticleContent(params) {
-      const [updated] = await database
-        .update(articles)
-        .set({
-          title: params.title,
-          excerpt: params.excerpt,
-          content: params.content,
-          html: params.html,
-          revision: sql`${articles.revision} + 1`,
-          updatedAt: params.updatedAt,
-        })
-        .where(and(eq(articles.userId, params.boardOwnerId), eq(articles.articleId, params.articleId)))
-        .returning({ revision: articles.revision });
-      return updated ?? null;
+      return runSystem(async (tx) => {
+        const workspaceId = params.workspaceId ?? 'default';
+        const projectId = params.projectId ?? 'default';
+        const [upserted] = await tx
+          .insert(articles)
+          .values({
+            userId: params.boardOwnerId,
+            workspaceId,
+            projectId,
+            articleId: params.articleId,
+            title: params.title,
+            excerpt: params.excerpt,
+            content: params.content,
+            html: params.html,
+            boardId: params.boardId ?? null,
+            revision: 1,
+            updatedAt: params.updatedAt,
+          })
+          .onConflictDoUpdate({
+            target: [articles.userId, articles.articleId],
+            set: {
+              title: params.title,
+              excerpt: params.excerpt,
+              content: params.content,
+              html: params.html,
+              revision: sql`${articles.revision} + 1`,
+              updatedAt: params.updatedAt,
+            },
+          })
+          .returning({ revision: articles.revision });
+        return upserted ?? null;
+      });
     },
   };
 }
@@ -1738,7 +1842,22 @@ export function createInMemoryYjsPersistenceRepository(seed: InMemoryYjsPersiste
     async projectArticleContent(params) {
       const key = `${params.boardOwnerId}:${params.articleId}`;
       const existing = articlesMap.get(key);
-      if (!existing) return null;
+      if (!existing) {
+        articlesMap.set(key, {
+          userId: params.boardOwnerId,
+          workspaceId: params.workspaceId ?? 'default',
+          projectId: params.projectId ?? 'default',
+          articleId: params.articleId,
+          title: params.title,
+          excerpt: params.excerpt,
+          content: params.content,
+          html: params.html,
+          revision: 1,
+          boardId: params.boardId ?? null,
+          updatedAt: params.updatedAt,
+        });
+        return { revision: 1 };
+      }
       const nextRev = existing.revision + 1;
       articlesMap.set(key, {
         ...existing,
@@ -1768,6 +1887,17 @@ export type YjsPersistenceServiceOptions = {
   projectionDebounceMs?: number;
   /** Auto-compact `board_yjs_updates` into `board_yjs_docs` once uncompacted update count reaches this threshold (default: 100). */
   compactionUpdateThreshold?: number;
+  /** Base backoff delay in ms when retrying transient DB failures (default: 1000ms). */
+  retryBaseDelayMs?: number;
+  /** Maximum automatic retry attempts after a transient DB error (default: 5). */
+  maxRetries?: number;
+  /** Optional callback invoked when a board projection finishes (for broadcasting updated revision). */
+  onBoardProjected?: (info: {
+    boardOwnerId: string;
+    boardId: string;
+    revision: number;
+    updatedAt: Date;
+  }) => void;
   /** Optional callback invoked when an article projection finishes (for updating canvas article cards & pushing control frames). */
   onArticleProjected?: (info: {
     boardOwnerId: string;
@@ -1790,12 +1920,18 @@ type TrackedDocState = {
   pendingUpdates: Uint8Array[];
   lastActorUserId: string;
   dirtyProjection: boolean;
+  projectionGeneration: number;
   updateFlushTimer: ReturnType<typeof setTimeout> | null;
+  updateRetryTimer: ReturnType<typeof setTimeout> | null;
+  updateRetryCount: number;
   firstPendingAt: number | null;
   projectionTimer: ReturnType<typeof setTimeout> | null;
+  projectionRetryTimer: ReturnType<typeof setTimeout> | null;
+  projectionRetryCount: number;
   legacyMeta: {
     workspaceId?: string;
     projectId?: string;
+    boardId?: string | null;
     name?: string;
     viewport?: { scale: number; position: { x: number; y: number } };
     articleTitle?: string;
@@ -1807,6 +1943,9 @@ export type LoadedYjsDocResult = {
   migrated: boolean;
   lastSeq: number;
   compactedSeq: number;
+  revision?: number;
+  workspaceId?: string;
+  projectId?: string;
 };
 
 export class YjsPersistenceService {
@@ -1816,6 +1955,9 @@ export class YjsPersistenceService {
   private readonly updateFlushMaxWaitMs: number;
   private readonly projectionDebounceMs: number;
   private readonly compactionUpdateThreshold: number;
+  private readonly retryBaseDelayMs: number;
+  private readonly maxRetries: number;
+  private readonly onBoardProjected?: YjsPersistenceServiceOptions['onBoardProjected'];
   private readonly onArticleProjected?: YjsPersistenceServiceOptions['onArticleProjected'];
   private readonly getNow: () => Date;
 
@@ -1828,6 +1970,9 @@ export class YjsPersistenceService {
     this.updateFlushMaxWaitMs = Math.max(this.updateFlushDebounceMs, options.updateFlushMaxWaitMs ?? 10_000);
     this.projectionDebounceMs = Math.max(0, options.projectionDebounceMs ?? 3_000);
     this.compactionUpdateThreshold = Math.max(1, options.compactionUpdateThreshold ?? 100);
+    this.retryBaseDelayMs = Math.max(1, options.retryBaseDelayMs ?? 1_000);
+    this.maxRetries = Math.max(0, options.maxRetries ?? 5);
+    this.onBoardProjected = options.onBoardProjected;
     this.onArticleProjected = options.onArticleProjected;
     this.getNow = options.now ?? (() => new Date());
   }
@@ -1849,11 +1994,12 @@ export class YjsPersistenceService {
       () => undefined,
     );
     this.docLocks.set(key, tail);
-    void tail.finally(() => {
+    const cleanup = () => {
       if (this.docLocks.get(key) === tail) {
         this.docLocks.delete(key);
       }
-    });
+    };
+    tail.then(cleanup, cleanup);
     return next;
   }
 
@@ -1871,6 +2017,8 @@ export class YjsPersistenceService {
           migrated: false,
           lastSeq: existingTracked.lastSeq,
           compactedSeq: existingTracked.compactedSeq,
+          workspaceId: existingTracked.legacyMeta.workspaceId,
+          projectId: existingTracked.legacyMeta.projectId,
         };
       }
 
@@ -1955,7 +2103,15 @@ export class YjsPersistenceService {
                 viewport: extractSnapshotViewport(legacyBoard?.snapshot),
               },
             });
-            return { doc: freshDoc, migrated: false, lastSeq, compactedSeq };
+            return {
+              doc: freshDoc,
+              migrated: false,
+              lastSeq,
+              compactedSeq,
+              revision: legacyBoard?.revision,
+              workspaceId: legacyBoard?.workspaceId,
+              projectId: legacyBoard?.projectId,
+            };
           }
         }
       }
@@ -1977,7 +2133,15 @@ export class YjsPersistenceService {
         },
       });
 
-      return { doc, migrated, lastSeq, compactedSeq };
+      return {
+        doc,
+        migrated,
+        lastSeq,
+        compactedSeq,
+        revision: legacyBoard?.revision,
+        workspaceId: legacyBoard?.workspaceId,
+        projectId: legacyBoard?.projectId,
+      };
     });
   }
 
@@ -1985,11 +2149,18 @@ export class YjsPersistenceService {
    * Loads an article `Y.Doc` from `board_yjs_docs` + `board_yjs_updates`, or performs a
    * single-shot server-side lazy migration from `articles.content` (AC-02).
    */
-  async loadOrMigrateArticleDoc(boardOwnerId: string, articleId: string): Promise<LoadedYjsDocResult> {
+  async loadOrMigrateArticleDoc(
+    boardOwnerId: string,
+    articleId: string,
+    defaults: { boardId?: string | null; workspaceId?: string; projectId?: string; title?: string } = {},
+  ): Promise<LoadedYjsDocResult> {
     return this.withDocLock(boardOwnerId, 'article', articleId, async () => {
       const key = this.docKey(boardOwnerId, 'article', articleId);
       const existingTracked = this.trackedDocs.get(key);
       if (existingTracked) {
+        if (!existingTracked.legacyMeta.boardId && defaults.boardId) {
+          existingTracked.legacyMeta.boardId = defaults.boardId;
+        }
         return {
           doc: existingTracked.doc,
           migrated: false,
@@ -2001,6 +2172,10 @@ export class YjsPersistenceService {
       const doc = new Y.Doc();
       const legacyArticle = await this.repo.loadLegacyArticle(boardOwnerId, articleId);
       const existingRow = await this.repo.loadDocState(boardOwnerId, 'article', articleId);
+
+      const resolvedBoardId = legacyArticle?.boardId ?? defaults.boardId ?? null;
+      const resolvedWorkspaceId = legacyArticle?.workspaceId ?? defaults.workspaceId ?? 'default';
+      const resolvedProjectId = legacyArticle?.projectId ?? defaults.projectId ?? 'default';
 
       let migrated = false;
       let compactedSeq = 0;
@@ -2026,10 +2201,10 @@ export class YjsPersistenceService {
           doc,
           {
             articleId,
-            title: legacyArticle?.title ?? '',
+            title: legacyArticle?.title ?? defaults.title ?? '',
             content: legacyArticle?.content,
             html: legacyArticle?.html,
-            boardId: legacyArticle?.boardId ?? null,
+            boardId: resolvedBoardId,
           },
           SERVER_MIGRATION_ORIGIN,
         );
@@ -2075,7 +2250,12 @@ export class YjsPersistenceService {
               lastSeq,
               compactedSeq,
               uncompactedCount,
-              legacyMeta: { articleTitle: legacyArticle?.title },
+              legacyMeta: {
+                articleTitle: legacyArticle?.title ?? defaults.title,
+                boardId: resolvedBoardId,
+                workspaceId: resolvedWorkspaceId,
+                projectId: resolvedProjectId,
+              },
             });
             return { doc: freshDoc, migrated: false, lastSeq, compactedSeq };
           }
@@ -2091,7 +2271,12 @@ export class YjsPersistenceService {
         lastSeq,
         compactedSeq,
         uncompactedCount,
-        legacyMeta: { articleTitle: legacyArticle?.title },
+        legacyMeta: {
+          articleTitle: legacyArticle?.title ?? defaults.title,
+          boardId: resolvedBoardId,
+          workspaceId: resolvedWorkspaceId,
+          projectId: resolvedProjectId,
+        },
       });
 
       return { doc, migrated, lastSeq, compactedSeq };
@@ -2114,17 +2299,89 @@ export class YjsPersistenceService {
       pendingUpdates: [],
       lastActorUserId: 'system',
       dirtyProjection: false,
+      projectionGeneration: 0,
       updateFlushTimer: null,
+      updateRetryTimer: null,
+      updateRetryCount: 0,
       firstPendingAt: null,
       projectionTimer: null,
+      projectionRetryTimer: null,
+      projectionRetryCount: 0,
     };
     this.trackedDocs.set(init.key, state);
     return state;
   }
 
+  private clearAllTimers(state: TrackedDocState): void {
+    if (state.updateFlushTimer !== null) {
+      clearTimeout(state.updateFlushTimer);
+      state.updateFlushTimer = null;
+    }
+    if (state.updateRetryTimer !== null) {
+      clearTimeout(state.updateRetryTimer);
+      state.updateRetryTimer = null;
+    }
+    if (state.projectionTimer !== null) {
+      clearTimeout(state.projectionTimer);
+      state.projectionTimer = null;
+    }
+    if (state.projectionRetryTimer !== null) {
+      clearTimeout(state.projectionRetryTimer);
+      state.projectionRetryTimer = null;
+    }
+  }
+
+  private scheduleUpdateRetry(state: TrackedDocState): void {
+    if (state.updateRetryTimer !== null) return;
+    if (state.updateRetryCount >= this.maxRetries) {
+      logger.error(
+        { key: state.key, retries: state.updateRetryCount },
+        'Exhausted Yjs update persistence retries; pending updates retained for next flush',
+      );
+      return;
+    }
+    const delay = Math.min(this.retryBaseDelayMs * 2 ** state.updateRetryCount, 30_000);
+    state.updateRetryCount += 1;
+    state.updateRetryTimer = setTimeout(() => {
+      state.updateRetryTimer = null;
+      if (this.trackedDocs.get(state.key) !== state) return;
+      void this.flushPendingUpdates(state).catch((err) => {
+        logger.error({ err, key: state.key }, 'Retry flush of Yjs updates failed');
+      });
+    }, delay);
+    if (typeof state.updateRetryTimer === 'object' && 'unref' in state.updateRetryTimer) {
+      (state.updateRetryTimer as NodeJS.Timeout).unref();
+    }
+  }
+
+  private scheduleProjectionRetry(state: TrackedDocState): void {
+    if (state.projectionRetryTimer !== null) return;
+    if (state.projectionRetryCount >= this.maxRetries) {
+      logger.error(
+        { key: state.key, retries: state.projectionRetryCount },
+        'Exhausted Yjs projection retries; dirtyProjection retained for next flush',
+      );
+      return;
+    }
+    const delay = Math.min(this.retryBaseDelayMs * 2 ** state.projectionRetryCount, 30_000);
+    state.projectionRetryCount += 1;
+    state.projectionRetryTimer = setTimeout(() => {
+      state.projectionRetryTimer = null;
+      if (this.trackedDocs.get(state.key) !== state) return;
+      void this.flushProjection(state).catch((err) => {
+        logger.error({ err, key: state.key }, 'Retry projection of Yjs doc failed');
+      });
+    }, delay);
+    if (typeof state.projectionRetryTimer === 'object' && 'unref' in state.projectionRetryTimer) {
+      (state.projectionRetryTimer as NodeJS.Timeout).unref();
+    }
+  }
+
   /**
    * Queues a validated binary Yjs update for batched write to `board_yjs_updates` and
    * schedules a 3-second debounced legacy table projection (`boards.snapshot` / `articles.content`).
+   * Pass `skipProjection: true` when synchronizing an authoritative server REST/MCP write that
+   * has ALREADY persisted the legacy row (prevents redundant double revision bumps).
    */
   recordUpdate(params: {
     boardOwnerId: string;
@@ -2133,6 +2390,8 @@ export class YjsPersistenceService {
     doc: Y.Doc;
     update: Uint8Array;
     actorUserId: string;
+    skipProjection?: boolean;
+    metaPatch?: Partial<TrackedDocState['legacyMeta']>;
   }): void {
     if (params.update.byteLength === 0) return;
 
@@ -2153,9 +2412,11 @@ export class YjsPersistenceService {
     }
 
     state.doc = params.doc;
+    if (params.metaPatch) {
+      state.legacyMeta = { ...state.legacyMeta, ...params.metaPatch };
+    }
     state.pendingUpdates.push(new Uint8Array(params.update));
     state.lastActorUserId = params.actorUserId;
-    state.dirtyProjection = true;
 
     const nowMs = this.getNow().getTime();
     if (state.firstPendingAt === null) {
@@ -2184,6 +2445,24 @@ export class YjsPersistenceService {
       }, delay);
     }
 
+    if (params.skipProjection) {
+      // Authoritative REST/MCP save already wrote the legacy table and bumped revision.
+      if (state.projectionTimer !== null) {
+        clearTimeout(state.projectionTimer);
+        state.projectionTimer = null;
+      }
+      if (state.projectionRetryTimer !== null) {
+        clearTimeout(state.projectionRetryTimer);
+        state.projectionRetryTimer = null;
+      }
+      state.dirtyProjection = false;
+      state.projectionGeneration += 1;
+      return;
+    }
+
+    state.dirtyProjection = true;
+    state.projectionGeneration += 1;
+
     // Schedule 3-second debounced legacy projection write-back.
     if (state.projectionTimer !== null) {
       clearTimeout(state.projectionTimer);
@@ -2203,23 +2482,19 @@ export class YjsPersistenceService {
     }
   }
 
-  private async flushPendingUpdates(state: TrackedDocState): Promise<void> {
+  private async flushPendingUpdatesLocked(state: TrackedDocState): Promise<void> {
     if (state.updateFlushTimer !== null) {
       clearTimeout(state.updateFlushTimer);
       state.updateFlushTimer = null;
     }
     if (state.pendingUpdates.length === 0) return;
 
-    await this.withDocLock(state.boardOwnerId, state.docType, state.docId, async () => {
-      if (state.pendingUpdates.length === 0) return;
-      const batch = state.pendingUpdates.splice(0, state.pendingUpdates.length);
-      state.firstPendingAt = null;
+    // Snapshot prefix BEFORE awaiting DB so a transient failure NEVER discards updates.
+    const batch = state.pendingUpdates.slice();
+    const merged = batch.length === 1 ? batch[0] : Y.mergeUpdates(batch);
+    const nextSeq = state.lastSeq + 1;
 
-      const merged = batch.length === 1 ? batch[0] : Y.mergeUpdates(batch);
-      const nextSeq = state.lastSeq + 1;
-      state.lastSeq = nextSeq;
-      state.uncompactedCount += 1;
-
+    try {
       await this.repo.appendUpdate({
         updateId: createUpdateId(),
         boardOwnerId: state.boardOwnerId,
@@ -2230,10 +2505,31 @@ export class YjsPersistenceService {
         actorUserId: state.lastActorUserId,
         createdAt: this.getNow(),
       });
+    } catch (err) {
+      this.scheduleUpdateRetry(state);
+      throw err;
+    }
 
-      if (state.uncompactedCount >= this.compactionUpdateThreshold) {
-        await this.compactStateLocked(state);
-      }
+    // Remove only the persisted prefix; preserve any updates pushed while awaiting DB.
+    state.pendingUpdates.splice(0, batch.length);
+    state.lastSeq = nextSeq;
+    state.uncompactedCount += 1;
+    state.updateRetryCount = 0;
+    if (state.pendingUpdates.length === 0) {
+      state.firstPendingAt = null;
+    } else {
+      state.firstPendingAt = this.getNow().getTime();
+    }
+
+    if (state.uncompactedCount >= this.compactionUpdateThreshold) {
+      await this.compactStateLocked(state);
+    }
+  }
+
+  private async flushPendingUpdates(state: TrackedDocState): Promise<void> {
+    if (state.pendingUpdates.length === 0) return;
+    await this.withDocLock(state.boardOwnerId, state.docType, state.docId, async () => {
+      await this.flushPendingUpdatesLocked(state);
     });
   }
 
@@ -2254,18 +2550,17 @@ export class YjsPersistenceService {
     return deleted;
   }
 
-  private async flushProjection(state: TrackedDocState): Promise<void> {
+  private async flushProjectionLocked(state: TrackedDocState): Promise<void> {
     if (state.projectionTimer !== null) {
       clearTimeout(state.projectionTimer);
       state.projectionTimer = null;
     }
     if (!state.dirtyProjection) return;
 
-    await this.withDocLock(state.boardOwnerId, state.docType, state.docId, async () => {
-      if (!state.dirtyProjection) return;
-      state.dirtyProjection = false;
-      const now = this.getNow();
+    const generationAtStart = state.projectionGeneration;
+    const now = this.getNow();
 
+    try {
       if (state.docType === 'board') {
         const snapshot = exportBoardSnapshotFromYDoc(state.doc, {
           boardId: state.docId,
@@ -2282,24 +2577,35 @@ export class YjsPersistenceService {
           snapshot,
           updatedAt: now,
         });
-        if (projected && this.repo.recordBoardCheckpoint) {
-          try {
-            await this.repo.recordBoardCheckpoint({
-              boardOwnerId: state.boardOwnerId,
-              boardId: state.docId,
-              revision: projected.revision,
-              snapshot,
-              now,
-            });
-          } catch (err) {
-            logger.error({ err, boardId: state.docId }, 'Board projection auto-checkpoint failed');
+        if (projected) {
+          this.onBoardProjected?.({
+            boardOwnerId: state.boardOwnerId,
+            boardId: state.docId,
+            revision: projected.revision,
+            updatedAt: now,
+          });
+          if (this.repo.recordBoardCheckpoint) {
+            try {
+              await this.repo.recordBoardCheckpoint({
+                boardOwnerId: state.boardOwnerId,
+                boardId: state.docId,
+                revision: projected.revision,
+                snapshot,
+                now,
+              });
+            } catch (err) {
+              logger.error({ err, boardId: state.docId }, 'Board projection auto-checkpoint failed');
+            }
           }
         }
       } else {
         const exported = exportArticleFromYDoc(state.doc, {
           title: state.legacyMeta.articleTitle,
         });
-        state.legacyMeta.articleTitle = exported.title;
+        const docBoardId = state.doc.getMap<unknown>(ARTICLE_META_KEY).get('boardId');
+        const resolvedBoardId =
+          state.legacyMeta.boardId ??
+          (typeof docBoardId === 'string' && docBoardId ? docBoardId : null);
         await this.repo.projectArticleContent({
           boardOwnerId: state.boardOwnerId,
           articleId: state.docId,
@@ -2307,8 +2613,12 @@ export class YjsPersistenceService {
           excerpt: exported.excerpt,
           content: exported.content,
           html: exported.html,
+          boardId: resolvedBoardId,
+          workspaceId: state.legacyMeta.workspaceId,
+          projectId: state.legacyMeta.projectId,
           updatedAt: now,
         });
+        state.legacyMeta.articleTitle = exported.title;
         this.onArticleProjected?.({
           boardOwnerId: state.boardOwnerId,
           articleId: state.docId,
@@ -2316,13 +2626,40 @@ export class YjsPersistenceService {
           excerpt: exported.excerpt,
         });
       }
+    } catch (err) {
+      // Keep `dirtyProjection = true` so no edit is silently lost after a transient DB error.
+      this.scheduleProjectionRetry(state);
+      throw err;
+    }
+
+    state.projectionRetryCount = 0;
+    if (state.projectionGeneration === generationAtStart) {
+      state.dirtyProjection = false;
+    } else {
+      // Newer edits arrived while projecting; keep dirtyProjection true and re-project.
+      state.dirtyProjection = true;
+      if (state.projectionTimer === null) {
+        state.projectionTimer = setTimeout(() => {
+          state.projectionTimer = null;
+          void this.flushProjection(state).catch((err) => {
+            logger.error({ err, key: state.key }, 'Follow-up projection of Yjs doc failed');
+          });
+        }, this.projectionDebounceMs);
+      }
+    }
+  }
+
+  private async flushProjection(state: TrackedDocState): Promise<void> {
+    if (!state.dirtyProjection) return;
+    await this.withDocLock(state.boardOwnerId, state.docType, state.docId, async () => {
+      await this.flushProjectionLocked(state);
     });
   }
 
   /**
-   * Immediately flushes buffered updates and pending legacy projections for a document.
-   * When `compact: true` (e.g. room unload or explicit compaction), also folds all
-   * `board_yjs_updates` into `board_yjs_docs`.
+   * Immediately flushes buffered updates and pending legacy projections for a document
+   * inside a SINGLE per-doc mutex acquisition (preventing race conditions with concurrent
+   * room reload / `releaseTracked`).
    */
   async flushDoc(
     boardOwnerId: string,
@@ -2331,25 +2668,48 @@ export class YjsPersistenceService {
     options: { compact?: boolean; releaseTracked?: boolean } = {},
   ): Promise<void> {
     const key = this.docKey(boardOwnerId, docType, docId);
-    const state = this.trackedDocs.get(key);
-    if (!state) return;
+    await this.withDocLock(boardOwnerId, docType, docId, async () => {
+      const state = this.trackedDocs.get(key);
+      if (!state) return;
 
-    await this.flushPendingUpdates(state);
-    await this.flushProjection(state);
+      // Drain all buffered updates (including any arriving mid-flush).
+      while (state.pendingUpdates.length > 0) {
+        await this.flushPendingUpdatesLocked(state);
+      }
 
-    if (options.compact) {
-      await this.withDocLock(boardOwnerId, docType, docId, async () => {
+      if (state.dirtyProjection) {
+        await this.flushProjectionLocked(state);
+      }
+
+      if (options.compact) {
         if (state.uncompactedCount > 0 || state.lastSeq > state.compactedSeq) {
           await this.compactStateLocked(state);
         }
-      });
-    }
+      }
 
-    if (options.releaseTracked) {
-      if (state.updateFlushTimer !== null) clearTimeout(state.updateFlushTimer);
-      if (state.projectionTimer !== null) clearTimeout(state.projectionTimer);
+      if (options.releaseTracked) {
+        if (state.pendingUpdates.length === 0 && !state.dirtyProjection) {
+          this.clearAllTimers(state);
+          this.trackedDocs.delete(key);
+        }
+      }
+    });
+  }
+
+  /**
+   * Cancels pending timers and drops tracked state for a deleted board/article without
+   * projecting back to the legacy table (prevents resurrecting a deleted board).
+   */
+  async discardDoc(boardOwnerId: string, docType: YjsDocType, docId: string): Promise<void> {
+    const key = this.docKey(boardOwnerId, docType, docId);
+    await this.withDocLock(boardOwnerId, docType, docId, async () => {
+      const state = this.trackedDocs.get(key);
+      if (!state) return;
+      this.clearAllTimers(state);
+      state.pendingUpdates.length = 0;
+      state.dirtyProjection = false;
       this.trackedDocs.delete(key);
-    }
+    });
   }
 
   /**
@@ -2398,6 +2758,68 @@ export class YjsPersistenceService {
         boardOwnerId,
         docType: 'board',
         docId: boardId,
+        stateData: Y.encodeStateAsUpdate(doc),
+        stateVector: Y.encodeStateVector(doc),
+        compactedSeq: maxSeq + 1,
+        updatedAt: this.getNow(),
+      });
+      doc.destroy();
+    });
+  }
+
+  /**
+   * Synchronizes an external article update (REST PUT / MCP upsert) into persisted
+   * Yjs state when no room currently holds the article in memory.
+   */
+  async syncExternalArticleContent(
+    boardOwnerId: string,
+    articleId: string,
+    article: {
+      title?: string;
+      content?: unknown;
+      html?: string;
+      boardId?: string | null;
+    },
+  ): Promise<void> {
+    await this.withDocLock(boardOwnerId, 'article', articleId, async () => {
+      const existingRow = await this.repo.loadDocState(boardOwnerId, 'article', articleId);
+      if (!existingRow) {
+        return;
+      }
+      const doc = new Y.Doc();
+      if (existingRow.stateData.byteLength > 0) {
+        Y.applyUpdate(doc, existingRow.stateData, SERVER_MIGRATION_ORIGIN);
+      }
+      const deltas = await this.repo.listUpdatesAfterSeq(
+        boardOwnerId,
+        'article',
+        articleId,
+        existingRow.compactedSeq,
+      );
+      let maxSeq = existingRow.compactedSeq;
+      for (const delta of deltas) {
+        if (delta.updateData.byteLength > 0) {
+          Y.applyUpdate(doc, delta.updateData, SERVER_MIGRATION_ORIGIN);
+        }
+        if (delta.seq > maxSeq) maxSeq = delta.seq;
+      }
+
+      applyArticleContentToYDoc(
+        doc,
+        {
+          articleId,
+          title: article.title,
+          content: article.content,
+          html: article.html,
+          boardId: article.boardId,
+        },
+        SERVER_SNAPSHOT_SYNC_ORIGIN,
+      );
+
+      await this.repo.compactDocState({
+        boardOwnerId,
+        docType: 'article',
+        docId: articleId,
         stateData: Y.encodeStateAsUpdate(doc),
         stateVector: Y.encodeStateVector(doc),
         compactedSeq: maxSeq + 1,

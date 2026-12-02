@@ -13,6 +13,10 @@ import {
   defaultBoardAccessService,
   type BoardAccessService,
 } from '../boardAccess';
+import {
+  defaultCollaborationRoomManager,
+  type CollaborationRoomManager,
+} from '../collaboration/roomManager';
 import { moderatePrompt } from '../creem';
 import { logger } from '../logger';
 import {
@@ -55,6 +59,7 @@ export type StoredArticleRow = {
 export type ArticlesRoutesDeps = {
   authenticate?: typeof getAuthScope;
   accessService?: BoardAccessService;
+  roomManager?: CollaborationRoomManager;
   loadArticle?: (ownerId: string, articleId: string) => Promise<StoredArticleRow | null>;
   upsertArticle?: (row: StoredArticleRow) => Promise<void>;
   deleteArticle?: (ownerId: string, articleId: string) => Promise<void>;
@@ -70,7 +75,9 @@ function readRequestedOwnerId(context: Context, body?: Record<string, unknown>):
         : '';
   if (fromBody) return fromBody;
   const fromQuery = (context.req.query('owner') ?? context.req.query('boardOwnerId') ?? '').trim();
-  return fromQuery || undefined;
+  if (fromQuery) return fromQuery;
+  const fromHeader = (context.req.header('x-board-owner-id') ?? '').trim();
+  return fromHeader || undefined;
 }
 
 function readShareToken(context: Context, body?: Record<string, unknown>): string | undefined {
@@ -142,6 +149,7 @@ async function defaultDeleteArticle(ownerId: string, articleId: string): Promise
 export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
   const authenticate = deps.authenticate ?? getAuthScope;
   const accessService = deps.accessService ?? defaultBoardAccessService;
+  const roomManager = deps.roomManager ?? defaultCollaborationRoomManager;
   const loadArticle = deps.loadArticle ?? defaultLoadArticle;
   const upsertArticle = deps.upsertArticle ?? defaultUpsertArticle;
   const deleteArticle = deps.deleteArticle ?? defaultDeleteArticle;
@@ -218,6 +226,7 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
 
       const articleId = normalizeArticleId(context.req.param('articleId'));
       let targetOwnerId = scope?.dataOwnerId ?? '';
+      let resolvedViaBoard = false;
 
       if (boardIdHint || shareToken || (requestedOwnerId && requestedOwnerId !== scope?.dataOwnerId)) {
         const boardAccess = await accessService.resolveArticleBoardAccess({
@@ -234,6 +243,7 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
           return context.json({ error: boardAccess.error, code: boardAccess.code }, boardAccess.status);
         }
         targetOwnerId = boardAccess.boardOwnerId;
+        resolvedViaBoard = true;
       }
 
       if (!targetOwnerId) {
@@ -243,6 +253,19 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
       const article = await loadArticle(targetOwnerId, articleId);
       if (!article) {
         return context.json({ error: 'No saved article' }, 404);
+      }
+
+      // Even when `?boardId=` was omitted, if the article belongs to a board, enforce board access
+      // so revoked/downgraded users cannot bypass per-board access control.
+      if (!resolvedViaBoard && article.boardId) {
+        const boardAccess = await accessService.resolveBoardAccess({
+          boardId: article.boardId,
+          actor: scope,
+          requestedOwnerId: targetOwnerId,
+        });
+        if (!boardAccess.ok && boardAccess.code !== 'board_not_found') {
+          return context.json({ error: boardAccess.error, code: boardAccess.code }, boardAccess.status);
+        }
       }
 
       return context.json({ article, boardOwnerId: targetOwnerId });
@@ -276,8 +299,20 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
+      if (auth.scope.authType === 'api_token' && auth.scope.apiTokenAllowDirectWrite === false) {
+        return context.json(
+          { error: 'Direct write is disabled for this API token', code: 'direct_write_disabled' },
+          403,
+        );
+      }
+
       const articleId = normalizeArticleId(context.req.param('articleId'));
-      const boardIdHint = readBoardIdHint(context, body, body.article.boardId);
+      const explicitBoardIdHint = readBoardIdHint(context, body, body.article.boardId);
+
+      // Load existing article first so omitting `?boardId=` cannot bypass a per-board `viewer` downgrade!
+      const lookupOwnerId = requestedOwnerId ?? auth.scope.dataOwnerId;
+      const existingArticle = lookupOwnerId ? await loadArticle(lookupOwnerId, articleId) : null;
+      const boardIdHint = explicitBoardIdHint ?? (existingArticle?.boardId ? normalizeBoardId(existingArticle.boardId) : undefined);
 
       let targetOwnerId = auth.scope.dataOwnerId;
       let targetWorkspaceId = auth.scope.workspaceId;
@@ -306,14 +341,24 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
           boardAccess.boardOwnerId === auth.scope.dataOwnerId
             ? targetProjectId
             : boardAccess.projectId;
-      } else if (!canEditBoard(resolveScopeDefaultBoardRole(auth.scope))) {
-        return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+      } else {
+        const defaultMemberRole = auth.scope.orgId
+          ? await accessService.repo.findWorkspaceDefaultMemberRole(
+              auth.scope.dataOwnerId,
+              auth.scope.workspaceId,
+            )
+          : 'owner';
+        if (!canEditBoard(resolveScopeDefaultBoardRole(auth.scope, defaultMemberRole))) {
+          return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+        }
       }
 
       const now = new Date();
       const title = body.article.title.trim();
       const excerpt = body.article.excerpt?.trim().slice(0, 240) || '';
-      const boardId = body.article.boardId ? normalizeBoardId(body.article.boardId) : (boardIdHint ?? null);
+      const boardId = body.article.boardId
+        ? normalizeBoardId(body.article.boardId)
+        : (boardIdHint ?? null);
 
       await upsertArticle({
         userId: targetOwnerId,
@@ -327,6 +372,23 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
         boardId,
         updatedAt: now,
       });
+
+      // Keep any live article Y.Doc in memory synchronized with REST PUT without triggering
+      // a redundant 3-second re-projection overwrite.
+      if (!deps.upsertArticle || deps.roomManager) {
+        try {
+          await roomManager.applyExternalArticleUpdate(targetOwnerId, articleId, {
+            title,
+            excerpt,
+            content: body.article.content,
+            html: body.article.html || '',
+            boardId,
+            actorUserId: auth.scope.actorUserId,
+          });
+        } catch (syncErr) {
+          logger.warn({ err: syncErr, articleId }, 'Failed to sync REST article save to active collaboration room');
+        }
+      }
 
       return context.json({ ok: true, articleId, boardOwnerId: targetOwnerId });
     } catch (error) {
@@ -351,7 +413,8 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
       const articleId = normalizeArticleId(context.req.param('articleId'));
-      const boardIdHint = readBoardIdHint(context, body);
+      const existingArticle = await loadArticle(requestedOwnerId ?? auth.scope.dataOwnerId, articleId);
+      const boardIdHint = readBoardIdHint(context, body, existingArticle?.boardId);
 
       let userId = auth.scope.dataOwnerId;
       let workspaceId = auth.scope.workspaceId;
@@ -374,8 +437,16 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
         }
         userId = boardAccess.boardOwnerId;
         workspaceId = boardAccess.workspaceId;
-      } else if (!canPerformBoardAction(resolveScopeDefaultBoardRole(auth.scope), 'manage_sharing')) {
-        return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+      } else {
+        const defaultMemberRole = auth.scope.orgId
+          ? await accessService.repo.findWorkspaceDefaultMemberRole(
+              auth.scope.dataOwnerId,
+              auth.scope.workspaceId,
+            )
+          : 'owner';
+        if (!canPerformBoardAction(resolveScopeDefaultBoardRole(auth.scope, defaultMemberRole), 'manage_sharing')) {
+          return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+        }
       }
 
       const [article] = await db
@@ -419,10 +490,18 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
       const auth = await authenticate(context.req.header('authorization'));
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
+      if (auth.scope.authType === 'api_token' && auth.scope.apiTokenAllowDirectWrite === false) {
+        return context.json(
+          { error: 'Direct write is disabled for this API token', code: 'direct_write_disabled' },
+          403,
+        );
+      }
+
       const articleId = normalizeArticleId(context.req.param('articleId'));
       const requestedOwnerId = readRequestedOwnerId(context);
-      const boardIdHint = readBoardIdHint(context);
       const shareToken = readShareToken(context);
+      const existingArticle = await loadArticle(requestedOwnerId ?? auth.scope.dataOwnerId, articleId);
+      const boardIdHint = readBoardIdHint(context, undefined, existingArticle?.boardId);
 
       let targetOwnerId = auth.scope.dataOwnerId;
       if (boardIdHint || shareToken || (requestedOwnerId && requestedOwnerId !== auth.scope.dataOwnerId)) {
@@ -443,8 +522,16 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
           return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
         }
         targetOwnerId = boardAccess.boardOwnerId;
-      } else if (!canPerformBoardAction(resolveScopeDefaultBoardRole(auth.scope), 'edit')) {
-        return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+      } else {
+        const defaultMemberRole = auth.scope.orgId
+          ? await accessService.repo.findWorkspaceDefaultMemberRole(
+              auth.scope.dataOwnerId,
+              auth.scope.workspaceId,
+            )
+          : 'owner';
+        if (!canPerformBoardAction(resolveScopeDefaultBoardRole(auth.scope, defaultMemberRole), 'edit')) {
+          return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+        }
       }
 
       await deleteArticle(targetOwnerId, articleId);

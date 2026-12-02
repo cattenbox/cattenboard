@@ -55,6 +55,7 @@ const ACTORS: Record<string, AuthScope> = {
   'owner-token': {
     actorUserId: 'user_alice',
     actorEmail: 'alice@org-a.com',
+    actorEmailVerified: true,
     actorName: 'Alice Admin',
     dataOwnerId: 'org_a',
     workspaceId: 'org_a',
@@ -65,6 +66,7 @@ const ACTORS: Record<string, AuthScope> = {
     claims: {
       sub: 'user_alice',
       email: 'alice@org-a.com',
+      email_verified: true,
       name: 'Alice Admin',
       image_url: 'https://img.example.com/alice.png',
       org_id: 'org_a',
@@ -74,6 +76,7 @@ const ACTORS: Record<string, AuthScope> = {
   'org-member-token': {
     actorUserId: 'user_member',
     actorEmail: 'member@org-a.com',
+    actorEmailVerified: true,
     actorName: 'Mike Member',
     dataOwnerId: 'org_a',
     workspaceId: 'org_a',
@@ -84,6 +87,7 @@ const ACTORS: Record<string, AuthScope> = {
     claims: {
       sub: 'user_member',
       email: 'member@org-a.com',
+      email_verified: true,
       name: 'Mike Member',
       org_id: 'org_a',
       org_role: 'org:member',
@@ -103,6 +107,7 @@ const ACTORS: Record<string, AuthScope> = {
   'ext-editor-token': {
     actorUserId: 'user_bob',
     actorEmail: 'bob@org-b.com',
+    actorEmailVerified: true,
     actorName: 'Bob External Editor',
     dataOwnerId: 'org_b',
     workspaceId: 'org_b',
@@ -113,6 +118,7 @@ const ACTORS: Record<string, AuthScope> = {
     claims: {
       sub: 'user_bob',
       email: 'bob@org-b.com',
+      email_verified: true,
       name: 'Bob External Editor',
       org_id: 'org_b',
       org_role: 'org:admin',
@@ -121,6 +127,7 @@ const ACTORS: Record<string, AuthScope> = {
   'ext-commenter-token': {
     actorUserId: 'user_carol',
     actorEmail: 'carol@org-c.com',
+    actorEmailVerified: true,
     actorName: 'Carol Commenter',
     dataOwnerId: 'user_carol',
     workspaceId: 'default',
@@ -128,12 +135,14 @@ const ACTORS: Record<string, AuthScope> = {
     claims: {
       sub: 'user_carol',
       email: 'carol@org-c.com',
+      email_verified: true,
       name: 'Carol Commenter',
     },
   },
   'ext-viewer-token': {
     actorUserId: 'user_dave',
     actorEmail: 'dave@org-d.com',
+    actorEmailVerified: true,
     actorName: 'Dave Viewer',
     dataOwnerId: 'user_dave',
     workspaceId: 'default',
@@ -141,12 +150,14 @@ const ACTORS: Record<string, AuthScope> = {
     claims: {
       sub: 'user_dave',
       email: 'dave@org-d.com',
+      email_verified: true,
       name: 'Dave Viewer',
     },
   },
   'outsider-token': {
     actorUserId: 'user_eve',
     actorEmail: 'eve@other.io',
+    actorEmailVerified: true,
     actorName: 'Eve Outsider',
     dataOwnerId: 'user_eve',
     workspaceId: 'default',
@@ -154,6 +165,7 @@ const ACTORS: Record<string, AuthScope> = {
     claims: {
       sub: 'user_eve',
       email: 'eve@other.io',
+      email_verified: true,
       name: 'Eve Outsider',
     },
   },
@@ -1201,17 +1213,20 @@ describe('Collaborator lifecycle, share-link reset/redeem, and permission-change
       };
       expect(editorLink.requireAuth).toBe(true);
 
-      // Resolve metadata anonymously tells frontend requiresAuth: true
+      // Resolve metadata anonymously tells frontend requiresAuth: true while redacting sensitive board metadata
       const resolveMeta = await app.request(`/api/share-links/${editorLink.shareToken}`);
       expect(resolveMeta.status).toBe(200);
-      expect(await resolveMeta.json()).toMatchObject({
-        boardId: 'board-alpha',
-        boardOwnerId: 'org_a',
+      const resolveMetaBody = (await resolveMeta.json()) as Record<string, unknown>;
+      expect(resolveMetaBody).toMatchObject({
         role: 'editor',
         requiresAuth: true,
         authenticated: false,
         canAccess: false,
       });
+      expect(resolveMetaBody.boardId).toBeUndefined();
+      expect(resolveMetaBody.boardOwnerId).toBeUndefined();
+      expect(resolveMetaBody.boardName).toBeUndefined();
+      expect(resolveMetaBody.redirectPath).toBeUndefined();
 
       // Anonymous redeem MUST return 401 login_required
       const anonRedeem = await app.request(`/api/share-links/${editorLink.shareToken}/redeem`, {

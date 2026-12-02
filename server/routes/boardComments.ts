@@ -40,7 +40,9 @@ function readRequestedOwnerId(context: Context, body?: Record<string, unknown>):
         : '';
   if (fromBody) return fromBody;
   const fromQuery = (context.req.query('owner') ?? context.req.query('boardOwnerId') ?? '').trim();
-  return fromQuery || undefined;
+  if (fromQuery) return fromQuery;
+  const fromHeader = (context.req.header('x-board-owner-id') ?? '').trim();
+  return fromHeader || undefined;
 }
 
 function readShareToken(context: Context, body?: Record<string, unknown>): string | undefined {
@@ -116,10 +118,15 @@ export function createBoardCommentsRoutes(deps: BoardCommentsRoutesDeps = {}) {
   router.get('/boards/:boardId/comments', async (context) => {
     try {
       const authHeader = context.req.header('authorization');
+      const requestedOwnerId = readRequestedOwnerId(context);
       const shareToken = readShareToken(context);
+      const isCrossTarget = Boolean(requestedOwnerId || shareToken);
       let scope: AuthScope | null = null;
       if (authHeader?.trim() || !shareToken) {
-        const auth = await authenticate(authHeader, context.req.query('workspaceId'));
+        const auth = await authenticate(
+          authHeader,
+          !isCrossTarget ? context.req.query('workspaceId') : undefined,
+        );
         if (!auth.ok) return context.json({ error: auth.error }, auth.status);
         scope = auth.scope;
       }
@@ -128,7 +135,7 @@ export function createBoardCommentsRoutes(deps: BoardCommentsRoutesDeps = {}) {
       const access = await resolveAccess({
         boardId,
         actor: scope,
-        requestedOwnerId: readRequestedOwnerId(context),
+        requestedOwnerId,
         shareToken,
       });
       if (!access.ok) {
@@ -152,9 +159,12 @@ export function createBoardCommentsRoutes(deps: BoardCommentsRoutesDeps = {}) {
         ownerId?: unknown;
         shareToken?: unknown;
       };
+      const requestedOwnerId = readRequestedOwnerId(context, body);
+      const shareToken = readShareToken(context, body);
+      const isCrossTarget = Boolean(requestedOwnerId || shareToken);
       const auth = await authenticate(
         context.req.header('authorization'),
-        typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
+        !isCrossTarget && typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
@@ -162,8 +172,8 @@ export function createBoardCommentsRoutes(deps: BoardCommentsRoutesDeps = {}) {
       const access = await resolveAccess({
         boardId,
         actor: auth.scope,
-        requestedOwnerId: readRequestedOwnerId(context, body),
-        shareToken: readShareToken(context, body),
+        requestedOwnerId,
+        shareToken,
       });
       if (!access.ok) {
         return context.json({ error: access.error, code: access.code }, access.status);
@@ -212,9 +222,12 @@ export function createBoardCommentsRoutes(deps: BoardCommentsRoutesDeps = {}) {
         ownerId?: unknown;
         shareToken?: unknown;
       };
+      const requestedOwnerId = readRequestedOwnerId(context, body);
+      const shareToken = readShareToken(context, body);
+      const isCrossTarget = Boolean(requestedOwnerId || shareToken);
       const auth = await authenticate(
         context.req.header('authorization'),
-        typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
+        !isCrossTarget && typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
@@ -223,8 +236,8 @@ export function createBoardCommentsRoutes(deps: BoardCommentsRoutesDeps = {}) {
       const access = await resolveAccess({
         boardId,
         actor: auth.scope,
-        requestedOwnerId: readRequestedOwnerId(context, body),
-        shareToken: readShareToken(context, body),
+        requestedOwnerId,
+        shareToken,
       });
       if (!access.ok) {
         return context.json({ error: access.error, code: access.code }, access.status);
@@ -267,7 +280,13 @@ export function createBoardCommentsRoutes(deps: BoardCommentsRoutesDeps = {}) {
 
   router.delete('/boards/:boardId/comments/:commentId', async (context) => {
     try {
-      const auth = await authenticate(context.req.header('authorization'), context.req.query('workspaceId'));
+      const requestedOwnerId = readRequestedOwnerId(context);
+      const shareToken = readShareToken(context);
+      const isCrossTarget = Boolean(requestedOwnerId || shareToken);
+      const auth = await authenticate(
+        context.req.header('authorization'),
+        !isCrossTarget ? context.req.query('workspaceId') : undefined,
+      );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
       const boardId = normalizeBoardId(context.req.param('boardId') ?? '');
@@ -275,8 +294,8 @@ export function createBoardCommentsRoutes(deps: BoardCommentsRoutesDeps = {}) {
       const access = await resolveAccess({
         boardId,
         actor: auth.scope,
-        requestedOwnerId: readRequestedOwnerId(context),
-        shareToken: readShareToken(context),
+        requestedOwnerId,
+        shareToken,
       });
       if (!access.ok) {
         return context.json({ error: access.error, code: access.code }, access.status);

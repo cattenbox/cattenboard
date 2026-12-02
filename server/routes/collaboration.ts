@@ -24,6 +24,11 @@ import {
   type BoardMemberRecord,
   type SerializedBoardShareLink,
 } from '../boardAccess';
+import { verifyClerkOrgMembership, type ClerkOrgMembershipVerifier } from '../clerkAuth';
+import {
+  defaultCollaborationRoomManager,
+  type CollaborationRoomManager,
+} from '../collaboration/roomManager';
 import { getAuthScope, type AuthScope } from '../lib/auth';
 import { normalizeBoardId } from '../lib/validation';
 import { logger } from '../logger';
@@ -33,6 +38,8 @@ export type CollaborationRoutesDeps = {
   accessService?: BoardAccessService;
   authenticate?: typeof getAuthScope;
   ticketStore?: WsTicketStore;
+  roomManager?: CollaborationRoomManager;
+  verifyOrgMembership?: ClerkOrgMembershipVerifier;
   now?: () => Date;
 };
 
@@ -46,7 +53,10 @@ function readRequestedOwnerId(context: Context, body?: Record<string, unknown>):
   if (fromBody) return fromBody;
 
   const fromQuery = (context.req.query('owner') ?? context.req.query('boardOwnerId') ?? '').trim();
-  return fromQuery || undefined;
+  if (fromQuery) return fromQuery;
+
+  const fromHeader = (context.req.header('x-board-owner-id') ?? '').trim();
+  return fromHeader || undefined;
 }
 
 function readShareToken(context: Context, body?: Record<string, unknown>): string | undefined {
@@ -80,6 +90,8 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
   const accessService = deps.accessService ?? defaultBoardAccessService;
   const authenticate = deps.authenticate ?? getAuthScope;
   const ticketStore = deps.ticketStore ?? defaultWsTicketStore;
+  const roomManager = deps.roomManager ?? defaultCollaborationRoomManager;
+  const verifyOrgMembership = deps.verifyOrgMembership ?? verifyClerkOrgMembership;
   const getNow = deps.now ?? (() => new Date());
   const router = new Hono();
 
@@ -97,6 +109,62 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
     }
     return { ok: true, scope: auth.scope };
   };
+
+  // ── Immediate Room Flush Endpoint (prevents 409 conflict & stale revision before sharing/export) ──
+  router.post('/boards/:boardId/flush', async (context) => {
+    try {
+      const body = (await context.req.json().catch(() => ({}))) as {
+        boardOwnerId?: unknown;
+        ownerId?: unknown;
+        shareToken?: unknown;
+        workspaceId?: unknown;
+      };
+      const requestedOwnerId = readRequestedOwnerId(context, body);
+      const shareToken = readShareToken(context, body);
+      const isCrossTarget = Boolean(requestedOwnerId || shareToken);
+
+      const optionalAuth = await readOptionalAuth(
+        context,
+        !isCrossTarget && typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
+      );
+      if (!optionalAuth.ok) {
+        return context.json({ error: optionalAuth.error }, optionalAuth.status);
+      }
+      if (!optionalAuth.scope && !shareToken) {
+        return context.json({ error: 'Unauthorized' }, 401);
+      }
+
+      const boardId = normalizeBoardId(context.req.param('boardId'));
+      const access = await accessService.resolveBoardAccess({
+        boardId,
+        actor: optionalAuth.scope,
+        requestedOwnerId,
+        shareToken,
+      });
+      if (!access.ok) {
+        return context.json({ error: access.error, code: access.code }, access.status);
+      }
+
+      if (roomManager.hasActiveRoom(access.boardOwnerId, boardId)) {
+        await roomManager.flushRoomById(access.boardOwnerId, boardId);
+      }
+
+      const latest = await accessService.repo.findBoard(access.boardOwnerId, boardId);
+      const roomRevision = roomManager.getRoomRevision(access.boardOwnerId, boardId);
+      const revision = Math.max(
+        latest?.revision ?? access.board.revision,
+        roomRevision ?? 0,
+      );
+      return context.json({
+        ok: true,
+        revision,
+      });
+    } catch (error) {
+      logger.error(error);
+      Sentry.captureException(error);
+      return context.json({ error: 'Failed to flush board room' }, 500);
+    }
+  });
 
   // ── Cross-workspace "Shared with me" board listing ──
   router.get('/boards/shared-with-me', async (context) => {
@@ -120,14 +188,14 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
 
   router.get('/boards/:boardId/collaborators', async (context) => {
     try {
+      const requestedOwnerId = readRequestedOwnerId(context);
       const auth = await authenticate(
         context.req.header('authorization'),
-        context.req.query('workspaceId'),
+        !requestedOwnerId ? context.req.query('workspaceId') : undefined,
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
       const boardId = normalizeBoardId(context.req.param('boardId'));
-      const requestedOwnerId = readRequestedOwnerId(context);
       const access = await accessService.resolveBoardAccess({
         boardId,
         actor: auth.scope,
@@ -187,14 +255,14 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
         ownerId?: unknown;
       };
 
+      const requestedOwnerId = readRequestedOwnerId(context, body);
       const auth = await authenticate(
         context.req.header('authorization'),
-        typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
+        !requestedOwnerId && typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
       const boardId = normalizeBoardId(context.req.param('boardId'));
-      const requestedOwnerId = readRequestedOwnerId(context, body);
       const access = await accessService.resolveBoardAccess({
         boardId,
         actor: auth.scope,
@@ -206,6 +274,11 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
       }
       if (!canPerformBoardAction(access.role, 'manage_sharing')) {
         return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+      }
+
+      // Flush active room first so sharing always sees latest persisted board metadata.
+      if (roomManager.hasActiveRoom(access.boardOwnerId, boardId)) {
+        await roomManager.flushRoomById(access.boardOwnerId, boardId);
       }
 
       if (!isBoardRole(body.role)) {
@@ -225,8 +298,12 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
         return context.json({ error: 'Valid email is required', code: 'invalid_email' }, 400);
       }
 
-      const isInternalOverride = Boolean(body.workspaceMember === true && explicitUserId);
-      if (!isInternalOverride && !access.entitlements.canInviteExternalCollaborators) {
+      // NEVER trust client-supplied `body.workspaceMember`: verify server-side org membership.
+      const isVerifiedWorkspaceMember = await verifyOrgMembership(access.boardOwnerId, {
+        userId: explicitUserId,
+        email,
+      });
+      if (!isVerifiedWorkspaceMember && !access.entitlements.canInviteExternalCollaborators) {
         return context.json(
           {
             error: 'Upgrade to Premium to invite external collaborators',
@@ -244,9 +321,11 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
         existing = await accessService.repo.findMemberByEmail(access.boardOwnerId, boardId, email);
       }
       if (!existing && explicitUserId) {
-        existing = await accessService.repo.findMemberForActor(access.boardOwnerId, boardId, {
-          userId: explicitUserId,
-        });
+        existing = accessService.repo.findMemberByUserId
+          ? await accessService.repo.findMemberByUserId(access.boardOwnerId, boardId, explicitUserId)
+          : await accessService.repo.findMemberForActor(access.boardOwnerId, boardId, {
+              userId: explicitUserId,
+            });
       }
 
       let saved: BoardMemberRecord;
@@ -312,15 +391,15 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
         ownerId?: unknown;
       };
 
+      const requestedOwnerId = readRequestedOwnerId(context, body);
       const auth = await authenticate(
         context.req.header('authorization'),
-        typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
+        !requestedOwnerId && typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
       const boardId = normalizeBoardId(context.req.param('boardId'));
       const memberId = context.req.param('memberId').trim();
-      const requestedOwnerId = readRequestedOwnerId(context, body);
       const access = await accessService.resolveBoardAccess({
         boardId,
         actor: auth.scope,
@@ -393,15 +472,15 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
 
   router.delete('/boards/:boardId/collaborators/:memberId', async (context) => {
     try {
+      const requestedOwnerId = readRequestedOwnerId(context);
       const auth = await authenticate(
         context.req.header('authorization'),
-        context.req.query('workspaceId'),
+        !requestedOwnerId ? context.req.query('workspaceId') : undefined,
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
       const boardId = normalizeBoardId(context.req.param('boardId'));
       const memberId = context.req.param('memberId').trim();
-      const requestedOwnerId = readRequestedOwnerId(context);
       const access = await accessService.resolveBoardAccess({
         boardId,
         actor: auth.scope,
@@ -473,14 +552,14 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
         ownerId?: unknown;
       };
 
+      const requestedOwnerId = readRequestedOwnerId(context, body);
       const auth = await authenticate(
         context.req.header('authorization'),
-        typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
+        !requestedOwnerId && typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
       const boardId = normalizeBoardId(context.req.param('boardId'));
-      const requestedOwnerId = readRequestedOwnerId(context, body);
       const access = await accessService.resolveBoardAccess({
         boardId,
         actor: auth.scope,
@@ -492,6 +571,11 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
       }
       if (!canPerformBoardAction(access.role, 'manage_sharing')) {
         return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+      }
+
+      // Flush active room first so share link operations always see persisted board metadata.
+      if (roomManager.hasActiveRoom(access.boardOwnerId, boardId)) {
+        await roomManager.flushRoomById(access.boardOwnerId, boardId);
       }
 
       const rawRole = body.role ?? body.level;
@@ -599,13 +683,19 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
         );
       }
 
-      // Commenter & editor share links ALWAYS enforce Clerk authentication (AC-08 / AC-09).
-      const effectiveRequireAuth = rawRole === 'viewer' ? Boolean(body.requireAuth ?? false) : true;
       const existing = await accessService.repo.findActiveShareLinkByRole(
         access.boardOwnerId,
         boardId,
         rawRole,
       );
+      // Commenter & editor share links ALWAYS enforce Clerk authentication (AC-08 / AC-09).
+      // When updating an existing viewer link without passing `requireAuth`, preserve its existing setting.
+      const effectiveRequireAuth =
+        rawRole === 'viewer'
+          ? body.requireAuth !== undefined
+            ? body.requireAuth
+            : Boolean(existing?.requireAuth ?? false)
+          : true;
 
       let saved;
       if (existing && isShareLinkActive(existing, now)) {
@@ -641,6 +731,8 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
         reason: 'link_updated',
         shareLinkId: saved.linkId,
         shareLinkRole: rawRole,
+        requireAuth: saved.requireAuth,
+        expiresAt: saved.expiresAt,
         newRole: rawRole,
         actorUserId: auth.scope.actorUserId,
         timestamp: now,
@@ -662,9 +754,10 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
         ownerId?: unknown;
       };
 
+      const requestedOwnerId = readRequestedOwnerId(context, body);
       const auth = await authenticate(
         context.req.header('authorization'),
-        typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
+        !requestedOwnerId && typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
@@ -677,7 +770,6 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
         );
       }
 
-      const requestedOwnerId = readRequestedOwnerId(context, body);
       const access = await accessService.resolveBoardAccess({
         boardId,
         actor: auth.scope,
@@ -815,18 +907,27 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
       const isAuthenticated = Boolean(optionalAuth.scope?.actorUserId);
       const requiresAuth = link.role !== 'viewer' || link.requireAuth;
 
-      if (enforceAuthForRedeem && requiresAuth && !isAuthenticated) {
-        return context.json(
-          {
-            error: 'Sign in required to access this share link',
-            code: 'login_required',
-            requiresAuth: true,
-            role: link.role,
-            boardId: link.boardId,
-            boardOwnerId: link.boardOwnerId,
-          },
-          401,
-        );
+      if (requiresAuth && !isAuthenticated) {
+        // Redact private boardTitle/boardName, boardId, and boardOwnerId before login!
+        if (enforceAuthForRedeem) {
+          return context.json(
+            {
+              error: 'Sign in required to access this share link',
+              code: 'login_required',
+              requiresAuth: true,
+              role: link.role,
+            },
+            401,
+          );
+        }
+
+        return context.json({
+          ok: true,
+          role: link.role,
+          requiresAuth: true,
+          authenticated: false,
+          canAccess: false,
+        });
       }
 
       const redirectPath = `/boards/${encodeURIComponent(link.boardId)}?owner=${encodeURIComponent(link.boardOwnerId)}&share=${encodeURIComponent(link.shareToken)}`;
@@ -870,14 +971,6 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
         workspaceId?: unknown;
       };
 
-      const optionalAuth = await readOptionalAuth(
-        context,
-        typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
-      );
-      if (!optionalAuth.ok) {
-        return context.json({ error: optionalAuth.error }, optionalAuth.status);
-      }
-
       const boardId = normalizeBoardId(context.req.param('boardId'));
       const requestedOwnerId = readRequestedOwnerId(context, body);
       const shareToken = readShareToken(context, body);
@@ -885,6 +978,15 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
         typeof body.publicShareId === 'string' && body.publicShareId.trim()
           ? body.publicShareId.trim()
           : (context.req.query('publicShareId') ?? '').trim() || undefined;
+      const isCrossTarget = Boolean(requestedOwnerId || shareToken || publicShareId);
+
+      const optionalAuth = await readOptionalAuth(
+        context,
+        !isCrossTarget && typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
+      );
+      if (!optionalAuth.ok) {
+        return context.json({ error: optionalAuth.error }, optionalAuth.status);
+      }
 
       if (!optionalAuth.scope && !shareToken && !publicShareId) {
         return context.json({ error: 'Unauthorized', code: 'login_required' }, 401);
@@ -928,6 +1030,8 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
         avatarUrl,
         role: access.role,
         shareLinkId: access.shareLinkId,
+        shareLinkExpiresAt: access.shareLinkExpiresAt ? access.shareLinkExpiresAt.getTime() : null,
+        shareIncludeArticles: access.shareIncludeArticles,
         isAuthenticated: access.isAuthenticated,
         via: access.via,
         isOwnerWorkspacePremium: access.isOwnerWorkspacePremium,

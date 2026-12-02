@@ -223,6 +223,7 @@ export type CreateApiTokenInput = {
   workspaceId?: string | null;
   name: string;
   expiresInDays?: number | null;
+  allowDirectWrite?: boolean;
 };
 
 export type ApiTokenService = ReturnType<typeof createApiTokenService>;
@@ -253,6 +254,7 @@ export function createApiTokenService(
       name: trimmedName,
       tokenPrefix: extractApiTokenPrefix(rawToken),
       tokenHash: hashApiToken(rawToken),
+      allowDirectWrite: Boolean(input.allowDirectWrite),
       lastUsedAt: null,
       expiresAt,
       revokedAt: null,
