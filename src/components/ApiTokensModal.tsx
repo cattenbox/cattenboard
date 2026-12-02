@@ -1,4 +1,4 @@
-import { Check, Copy, KeyRound, Plus, Trash2, X } from 'lucide-react';
+import { Check, Copy, KeyRound, Plus, ShieldCheck, Trash2, X, Zap } from 'lucide-react';
 import { Dialog } from 'radix-ui';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -50,6 +50,49 @@ export function buildMcpConfigJson(mcpUrl: string, bearerToken: string): string 
   );
 }
 
+export function buildCreateApiTokenPayload(input: {
+  name: string;
+  workspaceId: string;
+  allowDirectWrite: boolean;
+}) {
+  return {
+    name: input.name.trim() || 'MCP Client',
+    workspaceId: input.workspaceId,
+    allowDirectWrite: Boolean(input.allowDirectWrite),
+  };
+}
+
+export function ApiTokenPolicyBadge({
+  allowDirectWrite,
+  t,
+}: {
+  allowDirectWrite?: boolean;
+  t: Messages;
+}) {
+  if (allowDirectWrite) {
+    return (
+      <span
+        data-slot="token-policy-badge"
+        data-policy="direct-write"
+        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-600/25 bg-amber-500/12 px-2 py-0.5 text-[10px] font-bold leading-none text-amber-800 dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-200"
+      >
+        <Zap size={10} className="shrink-0" />
+        {t.tokenBadgeDirectWriteSolo}
+      </span>
+    );
+  }
+  return (
+    <span
+      data-slot="token-policy-badge"
+      data-policy="draft-protected"
+      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-600/25 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-bold leading-none text-emerald-800 dark:border-emerald-400/30 dark:bg-emerald-500/15 dark:text-emerald-200"
+    >
+      <ShieldCheck size={10} className="shrink-0" />
+      {t.tokenBadgeDraftProtected}
+    </span>
+  );
+}
+
 export function ApiTokensModal({
   open = true,
   apiEndpoint,
@@ -67,6 +110,7 @@ export function ApiTokensModal({
   const [creating, setCreating] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [name, setName] = useState('');
+  const [allowDirectWrite, setAllowDirectWrite] = useState(false);
   const [createdRawToken, setCreatedRawToken] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<'token' | 'mcp' | null>(null);
 
@@ -107,7 +151,11 @@ export function ApiTokensModal({
   const handleCreateToken = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!endpoint || !isSignedIn || creating) return;
-    const trimmedName = name.trim() || 'MCP Client';
+    const payload = buildCreateApiTokenPayload({
+      name,
+      workspaceId,
+      allowDirectWrite,
+    });
 
     setCreating(true);
     try {
@@ -118,7 +166,7 @@ export function ApiTokensModal({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${jwt}`,
         },
-        body: JSON.stringify({ name: trimmedName, workspaceId }),
+        body: JSON.stringify(payload),
       });
       if (!response.ok) throw new Error('Failed to create token');
 
@@ -141,8 +189,9 @@ export function ApiTokensModal({
           ? {
               tokenId: data.tokenId,
               workspaceId: data.workspaceId ?? workspaceId,
-              name: data.name ?? trimmedName,
+              name: data.name ?? payload.name,
               tokenPrefix: data.tokenPrefix,
+              allowDirectWrite: data.allowDirectWrite ?? payload.allowDirectWrite,
               lastUsedAt: data.lastUsedAt ?? null,
               expiresAt: data.expiresAt ?? null,
               revokedAt: null,
@@ -151,11 +200,18 @@ export function ApiTokensModal({
           : undefined);
 
       if (summaryCandidate) {
-        setTokens((prev) => [summaryCandidate, ...prev.filter((item) => item.tokenId !== summaryCandidate.tokenId)]);
+        setTokens((prev) => [
+          {
+            ...summaryCandidate,
+            allowDirectWrite: summaryCandidate.allowDirectWrite ?? payload.allowDirectWrite,
+          },
+          ...prev.filter((item) => item.tokenId !== summaryCandidate.tokenId),
+        ]);
       } else {
         await loadTokens();
       }
       setName('');
+      setAllowDirectWrite(false);
     } catch {
       showToast(t.saveFailed, 'error');
     } finally {
@@ -231,17 +287,37 @@ export function ApiTokensModal({
             </div>
           ) : (
             <>
-              <form onSubmit={(event) => void handleCreateToken(event)} className="flex items-center gap-2">
-                <Input
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
-                  placeholder={t.tokenNamePlaceholder}
-                  disabled={creating}
-                />
-                <Button type="submit" disabled={creating}>
-                  <Plus size={14} />
-                  {t.createToken}
-                </Button>
+              <form onSubmit={(event) => void handleCreateToken(event)} className="grid gap-2.5">
+                <div className="flex items-center gap-2">
+                  <Input
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                    placeholder={t.tokenNamePlaceholder}
+                    disabled={creating}
+                  />
+                  <Button type="submit" disabled={creating}>
+                    <Plus size={14} />
+                    {t.createToken}
+                  </Button>
+                </div>
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[color:var(--line)] bg-white/75 px-3 py-2 text-left dark:bg-slate-900/65">
+                  <input
+                    type="checkbox"
+                    data-slot="token-allow-direct-write-checkbox"
+                    checked={allowDirectWrite}
+                    disabled={creating}
+                    onChange={(event) => setAllowDirectWrite(event.target.checked)}
+                    className="mt-0.5 size-4 shrink-0 cursor-pointer accent-[color:var(--theme)]"
+                  />
+                  <span className="grid gap-0.5">
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                      {t.tokenAllowDirectWriteLabel}
+                    </span>
+                    <span className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                      {t.tokenAllowDirectWriteHint}
+                    </span>
+                  </span>
+                </label>
               </form>
 
               {createdRawToken ? (
@@ -307,13 +383,14 @@ export function ApiTokensModal({
                       className="flex items-center justify-between gap-3 rounded-xl border border-[color:var(--line)] bg-white/90 px-3.5 py-2.5 dark:bg-slate-900/80"
                     >
                       <div className="grid min-w-0 gap-0.5">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">
                             {token.name}
                           </span>
                           <code className="rounded bg-slate-900/5 px-1.5 py-0.5 font-mono text-xs text-slate-600 dark:bg-white/10 dark:text-slate-300">
                             {token.tokenPrefix}…
                           </code>
+                          <ApiTokenPolicyBadge allowDirectWrite={token.allowDirectWrite} t={t} />
                         </div>
                         <span className="text-xs text-slate-500 dark:text-slate-400">
                           {new Date(token.createdAt).toLocaleDateString()}
