@@ -1,6 +1,18 @@
 import type { JSONContent } from '@tiptap/core';
 import { createContext, useContext } from 'react';
 import type { BoardShape, BoardSnapshot, BoardStyle, Language, Point, Tool } from './types';
+import type {
+  BoardRole,
+  CollaboratorPresence,
+  CommentControlEvent,
+  EffectiveMode,
+  SeatMode,
+} from './types/collaboration';
+import type { BoardCollaborationStore, BunWebSocketProvider } from '@/features/collaboration';
+import type {
+  CollaborationConnectionStatus,
+  FollowedCollaboratorInfo,
+} from '@/components/collaboration';
 import type { Messages } from './i18n';
 import type { ToastKind } from '@/lib/notifications';
 import type { PngExportResult } from '@/features/board/pngExport';
@@ -11,6 +23,35 @@ export type AppContextValue = {
   apiEndpoint?: string;
   language: Language;
   t: Messages;
+
+  // Collaboration store & real-time room state
+  collaborationStore: BoardCollaborationStore;
+  collabProvider: BunWebSocketProvider | null;
+  remoteSyncActive: boolean;
+  collabReadOnly: boolean;
+  collabCanComment: boolean;
+  collabRole: BoardRole;
+  collabSeatMode: SeatMode;
+  collabEffectiveMode: EffectiveMode;
+  collabStatus: CollaborationConnectionStatus;
+  collabShowSyncedFlash: boolean;
+  collabCanClaimSeat: boolean;
+  collabClaimingSeat: boolean;
+  collabSeatLimit: number | null;
+  collabUserId: string | null;
+  collabColor: string | null;
+  collabDisplayName: string;
+  collabRemotePresences: CollaboratorPresence[];
+  collabOnlineCollaborators: CollaboratorPresence[];
+  followingUserId: string | null;
+  followedCollaborator: FollowedCollaboratorInfo | null;
+  activeBoardOwnerId?: string;
+  activeShareToken?: string;
+  onToggleFollowCollaborator: (userId: string) => void;
+  onStopFollowingCollaborator: () => void;
+  onClaimEditSeat: () => void;
+  onCursorWorldMove: (point: Point | null) => void;
+  subscribeCommentEvent: (listener: (event: CommentControlEvent) => void) => () => void;
 
   // Workspace scope
   workspaceId: string;
@@ -29,7 +70,10 @@ export type AppContextValue = {
   /** The first selected shape. */
   selectedShape?: BoardShape;
   selectedShapes: BoardShape[];
+  /** Canonical Y.Doc shapes (never polluted by remoteDrags). */
   shapes: BoardShape[];
+  /** Canvas display shapes (canonical shapes + local drag preview + remoteDrags). */
+  renderedShapes: BoardShape[];
   snapshot: BoardSnapshot;
   style: BoardStyle;
 
@@ -82,7 +126,8 @@ export type AppContextValue = {
 
   // Board actions
   /** Load the board named by the URL when it differs from the one in state. */
-  onOpenBoardById: (boardId: string) => void;
+  onOpenBoardById: (boardId: string, scope?: { boardOwnerId?: string; shareToken?: string }) => void;
+  onLeaveBoardRoute: () => void;
   onBoardNameChange: (name: string) => void;
   onBoardSave: () => void | Promise<void>;
   onOpenShare: () => void;
@@ -106,6 +151,14 @@ export type AppContextValue = {
   onSelectionChange: (ids: string[]) => void;
   onShapesChange: (shapes: BoardShape[]) => void;
   onShapesPreview: (shapes: BoardShape[]) => void;
+  onShapesPreviewPatches: (
+    patches: ReadonlyArray<{ id: string; patch: Partial<BoardShape> }>,
+    additions?: readonly BoardShape[],
+  ) => void;
+  onShapesCommitPatches: (
+    patches: ReadonlyArray<{ id: string; patch: Partial<BoardShape> }>,
+    options?: { additions?: readonly BoardShape[]; deleteIds?: readonly string[] },
+  ) => void;
   /** Applies the changed settings to the selection and makes them the default for new shapes. */
   onStyleChange: (patch: Partial<BoardStyle>) => void;
   onTextChange: (text: string) => void;

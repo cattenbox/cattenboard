@@ -77,6 +77,7 @@ describe('POST /mcp Streamable HTTP JSON-RPC 2.0 server', () => {
       actorUserId: 'user_mcp',
       workspaceId: 'default',
       name: 'Cursor MCP',
+      allowDirectWrite: true,
     });
 
     const backend = createInMemoryMcpWorkspaceBackend();

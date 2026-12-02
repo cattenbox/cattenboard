@@ -14,6 +14,12 @@ export type SaveBoardRequest = {
   getToken: () => Promise<string | null>;
   /** Overwrite whatever the server has, skipping the revision check. */
   force?: boolean;
+  /** Optional board owner tenant ID for shared/cross-org boards. */
+  boardOwnerId?: string;
+  /** Optional share link token for shared board saves. */
+  shareToken?: string;
+  /** Optional explicit caller workspaceId override (pass `null` to omit workspaceId, e.g. personal copy). */
+  workspaceId?: string | null;
 };
 
 /**
@@ -38,19 +44,38 @@ export function createBoardSaveClient(fetchImpl: typeof fetch = (...args) => fet
 
   const getRevision = (boardId: string) => revisions.get(boardId);
 
-  const send = async ({ endpoint, snapshot, getToken, force }: SaveBoardRequest) => {
+  const send = async ({
+    endpoint,
+    snapshot,
+    getToken,
+    force,
+    boardOwnerId,
+    shareToken,
+    workspaceId,
+  }: SaveBoardRequest) => {
     const boardId = snapshot.boardId;
     const token = await getToken();
-    const response = await fetchImpl(`${endpoint}/boards/${encodeURIComponent(boardId)}`, {
+    const params = new URLSearchParams();
+    if (boardOwnerId) params.set('owner', boardOwnerId);
+    const query = params.toString() ? `?${params.toString()}` : '';
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    };
+    if (shareToken) {
+      headers['X-Share-Token'] = shareToken;
+    }
+    const resolvedWorkspaceId =
+      workspaceId === null ? undefined : workspaceId !== undefined ? workspaceId : snapshot.workspaceId;
+    const response = await fetchImpl(`${endpoint}/boards/${encodeURIComponent(boardId)}${query}`, {
       method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      headers,
       body: JSON.stringify({
         snapshot,
-        workspaceId: snapshot.workspaceId,
+        ...(resolvedWorkspaceId !== undefined ? { workspaceId: resolvedWorkspaceId } : {}),
         projectId: snapshot.projectId,
+        ...(boardOwnerId ? { boardOwnerId } : {}),
+        ...(shareToken ? { shareToken } : {}),
         // 0 = "this tab believes the board is not stored yet".
         ...(force ? {} : { baseRevision: revisions.get(boardId) ?? 0 }),
       }),

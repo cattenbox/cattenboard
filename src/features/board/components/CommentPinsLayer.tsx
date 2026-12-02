@@ -6,13 +6,20 @@ import type { Messages } from '@/i18n';
 import { useAppAuth } from '@/lib/appAuth';
 import { showToast } from '@/lib/notifications';
 import type { BoardCommentItem, BoardShape, Point } from '@/types';
+import type { BoardRole, CommentControlEvent } from '@/types/collaboration';
 import { getShapeBounds, hasBounds } from '../canvasGeometry';
 
 export type CommentPinsLayerProps = {
   apiEndpoint?: string;
   boardId?: string;
+  boardOwnerId?: string;
   shareId?: string;
+  shareToken?: string;
   workspaceId?: string;
+  boardRole?: BoardRole;
+  canComment?: boolean;
+  canDeleteAnyComment?: boolean;
+  subscribeCommentEvent?: (listener: (event: CommentControlEvent) => void) => () => void;
   shapes: BoardShape[];
   scale: number;
   position: Point;
@@ -21,6 +28,53 @@ export type CommentPinsLayerProps = {
   placingComment?: boolean;
   onPlacingCommentChange?: (placing: boolean) => void;
 };
+
+/**
+ * Determines whether the current user may delete a comment or reply.
+ * Requires `canComment` AND either `isOwnComment` or `canDeleteAnyComment` (`owner` / `editor`).
+ */
+export function canDeleteCommentItem(params: {
+  isSignedIn: boolean | undefined;
+  canComment: boolean;
+  canDeleteAnyComment: boolean;
+  userId: string | null | undefined;
+  authorUserId: string;
+}): boolean {
+  if (!params.isSignedIn || !params.canComment) return false;
+  if (params.canDeleteAnyComment) return true;
+  return Boolean(params.userId && params.authorUserId === params.userId);
+}
+
+/**
+ * Merges a fetched comments list with live state while filtering out any comments
+ * (or replies whose parent thread was deleted) recorded in `deletedIds` tombstones.
+ */
+export function mergeFetchedCommentsWithLiveState(
+  fetched: readonly BoardCommentItem[],
+  prev: readonly BoardCommentItem[],
+  deletedIds: ReadonlySet<string>,
+  hadLiveEvents: boolean,
+): BoardCommentItem[] {
+  const isDeleted = (item: BoardCommentItem) =>
+    deletedIds.has(item.commentId) ||
+    Boolean(item.parentCommentId && deletedIds.has(item.parentCommentId));
+
+  const cleanFetched = fetched.filter((item) => !isDeleted(item));
+  if (!hadLiveEvents) {
+    return cleanFetched;
+  }
+
+  const byId = new Map<string, BoardCommentItem>();
+  for (const item of cleanFetched) {
+    byId.set(item.commentId, item);
+  }
+  for (const item of prev) {
+    if (!isDeleted(item)) {
+      byId.set(item.commentId, item);
+    }
+  }
+  return Array.from(byId.values());
+}
 
 const REACTIONS = ['👍', '🎯', '💡', '❤️'] as const;
 
@@ -71,8 +125,14 @@ function getInitials(name: string): string {
 export function CommentPinsLayer({
   apiEndpoint,
   boardId,
+  boardOwnerId,
   shareId,
+  shareToken,
   workspaceId,
+  boardRole,
+  canComment,
+  canDeleteAnyComment,
+  subscribeCommentEvent,
   shapes,
   scale,
   position,
@@ -81,8 +141,24 @@ export function CommentPinsLayer({
   placingComment = false,
   onPlacingCommentChange,
 }: CommentPinsLayerProps) {
-  const { getToken, isSignedIn, userId } = useAppAuth();
+  const { getToken, isSignedIn, userId, orgId } = useAppAuth();
   const endpoint = apiEndpoint?.replace(/\/$/, '');
+  const effectiveCanComment = canComment ?? Boolean(isSignedIn && boardId && !shareId);
+  const effectiveCanDeleteAny =
+    canDeleteAnyComment ??
+    (boardRole !== undefined
+      ? boardRole === 'owner' || boardRole === 'editor'
+      : Boolean(boardId && !shareId && !boardOwnerId));
+  const safeCallerWorkspaceId =
+    isSignedIn && orgId ? orgId : workspaceId === 'default' ? 'default' : undefined;
+
+  const resolveToken = useCallback(
+    () =>
+      orgId && orgId !== 'default'
+        ? getToken({ organizationId: orgId, skipCache: true })
+        : getToken(),
+    [getToken, orgId],
+  );
 
   const commentsBaseUrl = useMemo(() => {
     if (!endpoint) return '';
@@ -90,6 +166,16 @@ export function CommentPinsLayer({
     if (boardId) return `${endpoint}/boards/${encodeURIComponent(boardId)}/comments`;
     return '';
   }, [boardId, endpoint, shareId]);
+
+  const buildScopeQuery = useCallback(() => {
+    if (shareId) return '';
+    const params = new URLSearchParams();
+    if (safeCallerWorkspaceId) params.set('workspaceId', safeCallerWorkspaceId);
+    if (boardOwnerId) params.set('owner', boardOwnerId);
+    if (shareToken) params.set('share', shareToken);
+    const serialized = params.toString();
+    return serialized ? `?${serialized}` : '';
+  }, [boardOwnerId, safeCallerWorkspaceId, shareId, shareToken]);
 
   const [comments, setComments] = useState<BoardCommentItem[]>([]);
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
@@ -101,33 +187,100 @@ export function CommentPinsLayer({
 
   // Preserve relative offset between a comment pin and its target shape so live dragging moves the pin smoothly
   const shapeAnchorOffsetsRef = useRef<Map<string, { dx: number; dy: number }>>(new Map());
+  const liveEventEpochRef = useRef(0);
+  const deletedCommentIdsRef = useRef<Set<string>>(new Set());
   const shapeById = useMemo(() => new Map(shapes.map((s) => [s.id, s])), [shapes]);
+
+  useEffect(() => {
+    deletedCommentIdsRef.current.clear();
+  }, [commentsBaseUrl]);
 
   const loadComments = useCallback(async () => {
     if (!commentsBaseUrl) return;
+    const requestEpoch = liveEventEpochRef.current;
     try {
-      const token = isSignedIn ? await getToken() : null;
-      const query = workspaceId && !shareId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : '';
+      const token = isSignedIn ? await resolveToken() : null;
+      const query = buildScopeQuery();
+      const headers: Record<string, string> = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      if (shareToken && !shareId) headers['X-Share-Token'] = shareToken;
       const response = await fetch(`${commentsBaseUrl}${query}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        headers: Object.keys(headers).length > 0 ? headers : undefined,
       });
       if (response.status === 404) {
-        setComments([]);
+        if (liveEventEpochRef.current === requestEpoch) {
+          setComments([]);
+        }
         return;
       }
       if (!response.ok) return;
       const data = (await response.json()) as { comments?: BoardCommentItem[] } | BoardCommentItem[];
-      setComments(Array.isArray(data) ? data : (data.comments ?? []));
+      const fetched = Array.isArray(data) ? data : (data.comments ?? []);
+      const hadLiveEvents = liveEventEpochRef.current !== requestEpoch;
+      setComments((prev) =>
+        mergeFetchedCommentsWithLiveState(
+          fetched,
+          prev,
+          deletedCommentIdsRef.current,
+          hadLiveEvents,
+        ),
+      );
     } catch {
       // Non-blocking overlay load
     }
-  }, [commentsBaseUrl, getToken, isSignedIn, shareId, workspaceId]);
+  }, [buildScopeQuery, commentsBaseUrl, isSignedIn, resolveToken, shareId, shareToken]);
 
   useEffect(() => {
     if (visible || placingComment) {
       void loadComments();
     }
   }, [visible, placingComment, loadComments]);
+
+  // Real-time comment push via WebSocket control channel (AC-03)
+  useEffect(() => {
+    if (!subscribeCommentEvent) return undefined;
+    return subscribeCommentEvent((event) => {
+      if (boardId && event.boardId && event.boardId !== boardId) return;
+      liveEventEpochRef.current += 1;
+
+      if (event.action === 'deleted') {
+        deletedCommentIdsRef.current.add(event.commentId);
+        setComments((prev) => {
+          for (const item of prev) {
+            if (item.parentCommentId === event.commentId) {
+              deletedCommentIdsRef.current.add(item.commentId);
+            }
+          }
+          return prev.filter(
+            (item) =>
+              item.commentId !== event.commentId && item.parentCommentId !== event.commentId,
+          );
+        });
+        setActiveCommentId((curr) => (curr === event.commentId ? null : curr));
+        return;
+      }
+
+      const incoming = event.comment as BoardCommentItem | undefined;
+      if (incoming && typeof incoming.commentId === 'string') {
+        if (
+          deletedCommentIdsRef.current.has(incoming.commentId) ||
+          (incoming.parentCommentId && deletedCommentIdsRef.current.has(incoming.parentCommentId))
+        ) {
+          return;
+        }
+        setComments((prev) => {
+          const exists = prev.some((item) => item.commentId === incoming.commentId);
+          if (exists) {
+            return prev.map((item) => (item.commentId === incoming.commentId ? incoming : item));
+          }
+          return [...prev, incoming];
+        });
+        return;
+      }
+
+      void loadComments();
+    });
+  }, [boardId, loadComments, subscribeCommentEvent]);
 
   const resolveCommentWorldPosition = useCallback(
     (comment: BoardCommentItem): Point => {
@@ -210,11 +363,11 @@ export function CommentPinsLayer({
 
   const handleCreateComment = async (parentComment?: BoardCommentItem) => {
     const body = (parentComment ? replyBody : draftBody).trim();
-    if (!body || !commentsBaseUrl || !isSignedIn || submitting) return;
+    if (!body || !commentsBaseUrl || !isSignedIn || !effectiveCanComment || submitting) return;
 
     setSubmitting(true);
     try {
-      const token = await getToken();
+      const token = await resolveToken();
       const payload = parentComment
         ? {
             x: parentComment.x,
@@ -222,22 +375,29 @@ export function CommentPinsLayer({
             parentCommentId: parentComment.commentId,
             targetShapeId: parentComment.targetShapeId ?? null,
             body,
-            workspaceId,
+            ...(safeCallerWorkspaceId ? { workspaceId: safeCallerWorkspaceId } : {}),
+            ...(boardOwnerId ? { boardOwnerId } : {}),
+            ...(shareToken ? { shareToken } : {}),
           }
         : {
             x: draftPin?.worldX ?? 0,
             y: draftPin?.worldY ?? 0,
             targetShapeId: draftPin?.targetShapeId ?? null,
             body,
-            workspaceId,
+            ...(safeCallerWorkspaceId ? { workspaceId: safeCallerWorkspaceId } : {}),
+            ...(boardOwnerId ? { boardOwnerId } : {}),
+            ...(shareToken ? { shareToken } : {}),
           };
+
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      };
+      if (shareToken && !shareId) headers['X-Share-Token'] = shareToken;
 
       const response = await fetch(commentsBaseUrl, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
+        headers,
         body: JSON.stringify(payload),
       });
       if (!response.ok) throw new Error('Failed to post comment');
@@ -255,7 +415,11 @@ export function CommentPinsLayer({
             });
           }
         }
-        setComments((prev) => [...prev, created]);
+        setComments((prev) =>
+          prev.some((item) => item.commentId === created.commentId)
+            ? prev.map((item) => (item.commentId === created.commentId ? created : item))
+            : [...prev, created],
+        );
         if (!parentComment) {
           setActiveCommentId(created.commentId);
         }
@@ -281,18 +445,25 @@ export function CommentPinsLayer({
     comment: BoardCommentItem,
     patch: { resolved?: boolean; reaction?: string | null },
   ) => {
-    if (!commentsBaseUrl || !isSignedIn) return;
+    if (!commentsBaseUrl || !isSignedIn || !effectiveCanComment) return;
     try {
-      const token = await getToken();
+      const token = await resolveToken();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      };
+      if (shareToken && !shareId) headers['X-Share-Token'] = shareToken;
       const response = await fetch(
         `${commentsBaseUrl}/${encodeURIComponent(comment.commentId)}`,
         {
           method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ ...patch, workspaceId }),
+          headers,
+          body: JSON.stringify({
+            ...patch,
+            ...(safeCallerWorkspaceId ? { workspaceId: safeCallerWorkspaceId } : {}),
+            ...(boardOwnerId ? { boardOwnerId } : {}),
+            ...(shareToken ? { shareToken } : {}),
+          }),
         },
       );
       if (!response.ok) throw new Error('Failed to update comment');
@@ -316,21 +487,31 @@ export function CommentPinsLayer({
   };
 
   const handleDeleteComment = async (commentId: string) => {
-    if (!commentsBaseUrl || !isSignedIn) return;
+    if (!commentsBaseUrl || !isSignedIn || !effectiveCanComment) return;
     try {
-      const token = await getToken();
-      const query = workspaceId && !shareId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : '';
+      const token = await resolveToken();
+      const query = buildScopeQuery();
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${token}`,
+      };
+      if (shareToken && !shareId) headers['X-Share-Token'] = shareToken;
       const response = await fetch(
         `${commentsBaseUrl}/${encodeURIComponent(commentId)}${query}`,
         {
           method: 'DELETE',
-          headers: { Authorization: `Bearer ${token}` },
+          headers,
         },
       );
       if (!response.ok) throw new Error('Failed to delete comment');
-      setComments((prev) =>
-        prev.filter((item) => item.commentId !== commentId && item.parentCommentId !== commentId),
-      );
+      deletedCommentIdsRef.current.add(commentId);
+      setComments((prev) => {
+        for (const item of prev) {
+          if (item.parentCommentId === commentId) {
+            deletedCommentIdsRef.current.add(item.commentId);
+          }
+        }
+        return prev.filter((item) => item.commentId !== commentId && item.parentCommentId !== commentId);
+      });
       if (activeCommentId === commentId) {
         setActiveCommentId(null);
       }
@@ -398,11 +579,14 @@ export function CommentPinsLayer({
         const screenX = worldPos.x * scale + position.x;
         const screenY = worldPos.y * scale + position.y;
         const isOpen = activeCommentId === root.commentId;
-        const isOwnerMode = Boolean(boardId && !shareId);
-        const canMutatePin = Boolean(isSignedIn && isOwnerMode);
-        const canDeleteRoot = Boolean(
-          isSignedIn && isOwnerMode && (boardId || (userId && root.authorUserId === userId)),
-        );
+        const canMutatePin = Boolean(isSignedIn && effectiveCanComment);
+        const canDeleteRoot = canDeleteCommentItem({
+          isSignedIn,
+          canComment: effectiveCanComment,
+          canDeleteAnyComment: effectiveCanDeleteAny,
+          userId,
+          authorUserId: root.authorUserId,
+        });
 
         return (
           <div
@@ -509,10 +693,13 @@ export function CommentPinsLayer({
                 {replies.length > 0 ? (
                   <div className="grid max-h-40 gap-2 overflow-y-auto border-t border-[color:var(--line)] py-2">
                     {replies.map((reply) => {
-                      const canDeleteReply = Boolean(
-                        isSignedIn &&
-                          ((boardId && !shareId) || (userId && reply.authorUserId === userId)),
-                      );
+                      const canDeleteReply = canDeleteCommentItem({
+                        isSignedIn,
+                        canComment: effectiveCanComment,
+                        canDeleteAnyComment: effectiveCanDeleteAny,
+                        userId,
+                        authorUserId: reply.authorUserId,
+                      });
                       return (
                         <div
                           key={reply.commentId}
@@ -542,6 +729,10 @@ export function CommentPinsLayer({
                   {!isSignedIn ? (
                     <p className="m-0 text-xs font-semibold text-slate-500 dark:text-slate-400">
                       {t.signInToComment}
+                    </p>
+                  ) : !effectiveCanComment ? (
+                    <p className="m-0 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                      {t.collabRoleViewerNotice}
                     </p>
                   ) : (
                     <div className="flex items-end gap-1.5">

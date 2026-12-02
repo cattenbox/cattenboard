@@ -22,6 +22,10 @@ export type UploadBoardFileRequest = {
   /** Stable authenticated user or organisation owner, never the personal 'default' sentinel. */
   ownerId: string;
   getToken: () => Promise<string | null>;
+  /** Optional board scope for cross-org / shared board uploads. */
+  boardId?: string;
+  boardOwnerId?: string;
+  shareToken?: string;
 };
 
 /** The server may return an API-relative URL in database mode. */
@@ -49,10 +53,23 @@ export function createBoardFileClient(fetchImpl: typeof fetch = (...args) => fet
   async function send(request: UploadBoardFileRequest): Promise<UploadedBoardFile> {
     const endpoint = request.endpoint.replace(/\/$/, '');
     const token = await request.getToken();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    };
+    if (request.shareToken) {
+      headers['X-Share-Token'] = request.shareToken;
+    }
     const response = await fetchImpl(`${endpoint}/board-files`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ dataUrl: request.dataUrl, workspaceId: request.workspaceId }),
+      headers,
+      body: JSON.stringify({
+        dataUrl: request.dataUrl,
+        workspaceId: request.workspaceId,
+        ...(request.boardId ? { boardId: request.boardId } : {}),
+        ...(request.boardOwnerId ? { boardOwnerId: request.boardOwnerId } : {}),
+        ...(request.shareToken ? { shareToken: request.shareToken } : {}),
+      }),
     });
     if (!response.ok) throw new BoardFileUploadError('Failed to upload board image', response.status);
 
@@ -65,7 +82,7 @@ export function createBoardFileClient(fetchImpl: typeof fetch = (...args) => fet
 
   async function upload(request: UploadBoardFileRequest): Promise<UploadedBoardFile> {
     const hash = await contentKey(request.dataUrl);
-    const key = `${request.endpoint.replace(/\/$/, '')}\n${request.workspaceId}\n${request.ownerId}\n${hash}`;
+    const key = `${request.endpoint.replace(/\/$/, '')}\n${request.workspaceId}\n${request.ownerId}\n${request.boardId ?? ''}\n${request.boardOwnerId ?? ''}\n${hash}`;
     const cached = inFlight.get(key);
     if (cached) return cached;
 

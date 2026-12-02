@@ -8,6 +8,7 @@ RUN bun install --frozen-lockfile
 
 COPY tsconfig.json tsconfig.node.json vite.config.ts components.json index.html ./
 COPY public ./public
+COPY shared ./shared
 COPY src ./src
 
 # Railway passes service variables as Docker build args when declared here.
@@ -32,6 +33,7 @@ COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --production
 
 COPY --from=build /app/dist ./dist
+COPY --from=build /app/shared ./shared
 COPY server ./server
 COPY scripts ./scripts
 COPY drizzle ./drizzle

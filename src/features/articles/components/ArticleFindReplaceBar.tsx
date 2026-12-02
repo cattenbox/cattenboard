@@ -9,11 +9,19 @@ import { findTextMatchesInDoc, replaceMatchesInTransaction } from '../articleSea
 type ArticleFindReplaceBarProps = {
   editor: Editor;
   docVersion: number;
+  readOnly?: boolean;
   onClose: () => void;
   t: Messages;
 };
 
-export function ArticleFindReplaceBar({ editor, docVersion, onClose, t }: ArticleFindReplaceBarProps) {
+export function ArticleFindReplaceBar({
+  editor,
+  docVersion,
+  readOnly = false,
+  onClose,
+  t,
+}: ArticleFindReplaceBarProps) {
+  const canReplace = !readOnly && editor.isEditable;
   const [query, setQuery] = useState('');
   const [replacement, setReplacement] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -44,6 +52,7 @@ export function ArticleFindReplaceBar({ editor, docVersion, onClose, t }: Articl
   };
 
   const handleReplaceCurrent = () => {
+    if (!canReplace) return;
     const match = matches[clampedIndex];
     if (!match) return;
     const tr = replaceMatchesInTransaction(editor.state.tr, [match], replacement);
@@ -51,6 +60,7 @@ export function ArticleFindReplaceBar({ editor, docVersion, onClose, t }: Articl
   };
 
   const handleReplaceAll = () => {
+    if (!canReplace) return;
     if (matches.length === 0) return;
     const tr = replaceMatchesInTransaction(editor.state.tr, matches, replacement);
     editor.view.dispatch(tr);
@@ -94,30 +104,32 @@ export function ArticleFindReplaceBar({ editor, docVersion, onClose, t }: Articl
         </Button>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <Replace size={14} className="shrink-0 text-slate-400" />
-        <Input
-          value={replacement}
-          placeholder={t.articleReplacePlaceholder}
-          onChange={(event) => setReplacement(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') {
-              event.preventDefault();
-              handleReplaceCurrent();
-            } else if (event.key === 'Escape') {
-              event.preventDefault();
-              onClose();
-            }
-          }}
-          className="h-8 min-w-[160px] flex-1 bg-white text-xs dark:bg-slate-950"
-        />
-        <Button type="button" variant="outline" size="xs" disabled={matches.length === 0} onClick={handleReplaceCurrent}>
-          {t.articleReplaceOne}
-        </Button>
-        <Button type="button" size="xs" disabled={matches.length === 0} onClick={handleReplaceAll}>
-          {t.articleReplaceAll}
-        </Button>
-      </div>
+      {canReplace ? (
+        <div className="flex flex-wrap items-center gap-2" data-slot="article-replace-controls">
+          <Replace size={14} className="shrink-0 text-slate-400" />
+          <Input
+            value={replacement}
+            placeholder={t.articleReplacePlaceholder}
+            onChange={(event) => setReplacement(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                handleReplaceCurrent();
+              } else if (event.key === 'Escape') {
+                event.preventDefault();
+                onClose();
+              }
+            }}
+            className="h-8 min-w-[160px] flex-1 bg-white text-xs dark:bg-slate-950"
+          />
+          <Button type="button" variant="outline" size="xs" disabled={matches.length === 0} onClick={handleReplaceCurrent}>
+            {t.articleReplaceOne}
+          </Button>
+          <Button type="button" size="xs" disabled={matches.length === 0} onClick={handleReplaceAll}>
+            {t.articleReplaceAll}
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }
