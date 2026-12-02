@@ -1,23 +1,37 @@
 import * as Sentry from '@sentry/bun';
 import { Hono } from 'hono';
+import { canEditBoard, type BoardRole } from '../../shared/collaboration';
+import { defaultBoardAccessService } from '../boardAccess';
 import { logger } from '../logger';
 import { defaultApiTokenService, type ApiTokenService } from '../lib/apiTokens';
-import { getAuthScope } from '../lib/auth';
+import { getAuthScope, resolveScopeDefaultBoardRole } from '../lib/auth';
 
 export type ApiTokensRoutesDeps = {
   service?: ApiTokenService;
   authenticate?: typeof getAuthScope;
+  findWorkspaceDefaultMemberRole?: (ownerId: string, workspaceId: string) => Promise<BoardRole>;
 };
 
 export function createApiTokensRoutes(deps: ApiTokensRoutesDeps = {}) {
   const service = deps.service ?? defaultApiTokenService;
   const authenticate = deps.authenticate ?? getAuthScope;
+  const findDefaultRole =
+    deps.findWorkspaceDefaultMemberRole ??
+    (deps.service
+      ? async () => 'editor' as BoardRole
+      : defaultBoardAccessService.repo.findWorkspaceDefaultMemberRole);
   const router = new Hono();
 
   router.get('/api-tokens', async (context) => {
     try {
       const auth = await authenticate(context.req.header('authorization'), context.req.query('workspaceId'));
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
+
+      const defaultRole = await findDefaultRole(auth.scope.dataOwnerId, auth.scope.workspaceId);
+      const effectiveRole = resolveScopeDefaultBoardRole(auth.scope, defaultRole);
+      if (!canEditBoard(effectiveRole)) {
+        return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+      }
 
       const tokens = await service.listTokens(auth.scope.dataOwnerId, auth.scope.workspaceId);
       return context.json({ tokens });
@@ -34,15 +48,31 @@ export function createApiTokensRoutes(deps: ApiTokensRoutesDeps = {}) {
         name?: unknown;
         workspaceId?: unknown;
         expiresInDays?: unknown;
+        allowDirectWrite?: unknown;
       };
 
       const requestedWorkspaceId = typeof body.workspaceId === 'string' ? body.workspaceId : undefined;
       const auth = await authenticate(context.req.header('authorization'), requestedWorkspaceId);
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
+      // API tokens cannot mint additional API tokens.
+      if (auth.scope.authType === 'api_token') {
+        return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+      }
+
+      const defaultRole = await findDefaultRole(auth.scope.dataOwnerId, auth.scope.workspaceId);
+      const effectiveRole = resolveScopeDefaultBoardRole(auth.scope, defaultRole);
+      if (!canEditBoard(effectiveRole)) {
+        return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+      }
+
       const name = typeof body.name === 'string' ? body.name.trim() : '';
       if (!name) {
         return context.json({ error: 'Token name is required' }, 400);
+      }
+
+      if (body.allowDirectWrite !== undefined && typeof body.allowDirectWrite !== 'boolean') {
+        return context.json({ error: 'allowDirectWrite must be a boolean' }, 400);
       }
 
       let expiresInDays: number | null = null;
@@ -64,6 +94,7 @@ export function createApiTokensRoutes(deps: ApiTokensRoutesDeps = {}) {
         workspaceId: auth.scope.workspaceId,
         name,
         expiresInDays,
+        allowDirectWrite: body.allowDirectWrite === true,
       });
 
       return context.json(created);
@@ -78,6 +109,16 @@ export function createApiTokensRoutes(deps: ApiTokensRoutesDeps = {}) {
     try {
       const auth = await authenticate(context.req.header('authorization'), context.req.query('workspaceId'));
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
+
+      if (auth.scope.authType === 'api_token') {
+        return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+      }
+
+      const defaultRole = await findDefaultRole(auth.scope.dataOwnerId, auth.scope.workspaceId);
+      const effectiveRole = resolveScopeDefaultBoardRole(auth.scope, defaultRole);
+      if (!canEditBoard(effectiveRole)) {
+        return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+      }
 
       const tokenId = context.req.param('tokenId').trim();
       if (!tokenId) {

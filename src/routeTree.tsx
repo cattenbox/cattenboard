@@ -23,6 +23,14 @@ import { PresentationOverlay } from '@/features/board/components/PresentationOve
 import { BoardArticleSplitPane } from '@/features/board/components/BoardArticleSplitPane';
 import { CommentPinsLayer } from '@/features/board/components/CommentPinsLayer';
 import { ShortcutsDialog } from '@/features/board/components/ShortcutsDialog';
+import {
+  CollaboratorsAvatarStack,
+  ConnectionStatusPill,
+  ReadonlySeatBanner,
+  RemoteCursorsOverlay,
+  ViewportFollowBanner,
+} from '@/components/collaboration';
+import { ShareLinkRedirectPage } from '@/features/collaboration/ShareLinkRedirectPage';
 import { getFitViewport } from '@/features/board/canvasGeometry';
 import { getOrderedFrames } from '@/features/board/frames';
 import { ZOOM_STEP, zoomAroundPoint } from '@/features/board/viewportMath';
@@ -51,11 +59,15 @@ const rootRoute = createRootRouteWithContext<RouterContext>()({
 const signInRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/sign-in',
+  validateSearch: (search: Record<string, unknown>): { redirect?: string } => ({
+    redirect: typeof search.redirect === 'string' ? search.redirect : undefined,
+  }),
   component: function SignInLayout() {
     const { t } = useAppContext();
+    const { redirect: redirectUrl } = signInRoute.useSearch();
     return (
       <main className={authRoutePageClassName}>
-        <AuthPanel mode="sign-in" routed t={t} />
+        <AuthPanel mode="sign-in" routed redirectUrl={redirectUrl} t={t} />
         <Outlet />
       </main>
     );
@@ -125,6 +137,23 @@ const publicBoardRoute = createRoute({
   },
 });
 
+const shareLinkRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/share/$token',
+  component: function ShareLinkPage() {
+    const { apiEndpoint, authEnabled, t } = useAppContext();
+    const { token } = shareLinkRoute.useParams();
+    return (
+      <ShareLinkRedirectPage
+        token={token}
+        apiEndpoint={apiEndpoint}
+        authEnabled={authEnabled}
+        t={t}
+      />
+    );
+  },
+});
+
 // --- Auth-gated routes ---
 
 function requireAuth(context: RouterContext) {
@@ -159,6 +188,13 @@ const appRoute = createRoute({
           ctx.onOpenBoard(boardId, snapshot, revision);
           void navigate({ to: '/boards/$boardId', params: { boardId } });
         }}
+        onOpenSharedBoard={(boardId, boardOwnerId) =>
+          void navigate({
+            to: '/boards/$boardId',
+            params: { boardId },
+            search: { owner: boardOwnerId },
+          })
+        }
         onImport={ctx.onImport}
         onOpenAssets={() => void navigate({ to: '/assets' })}
         onOpenBilling={ctx.onOpenBilling}
@@ -181,15 +217,20 @@ const appRoute = createRoute({
 const boardRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/boards/$boardId',
-  beforeLoad: ({ context }) => requireAuth(context),
-  validateSearch: (search: Record<string, unknown>): { frame?: string } => ({
+  validateSearch: (search: Record<string, unknown>): { frame?: string; owner?: string; share?: string } => ({
     frame: typeof search.frame === 'string' ? search.frame : undefined,
+    owner: typeof search.owner === 'string' ? search.owner : undefined,
+    share: typeof search.share === 'string' ? search.share : undefined,
   }),
+  beforeLoad: ({ context, search }) => {
+    if (search.share) return;
+    requireAuth(context);
+  },
   component: function EditorPage() {
     const ctx = useAppContext();
     const navigate = useNavigate();
     const { boardId: routeBoardId } = boardRoute.useParams();
-    const { frame: targetFrameId } = boardRoute.useSearch();
+    const { frame: targetFrameId, owner: targetOwner, share: targetShare } = boardRoute.useSearch();
     const [toolLocked, setToolLocked] = useState(false);
     const [shortcutsOpen, setShortcutsOpen] = useState(false);
     const [activeGesture, setActiveGesture] = useState(false);
@@ -209,8 +250,17 @@ const boardRoute = createRoute({
       );
 
     useEffect(() => {
-      ctx.onOpenBoardById(routeBoardId);
-    }, [ctx.onOpenBoardById, routeBoardId]);
+      ctx.onOpenBoardById(routeBoardId, {
+        boardOwnerId: targetOwner,
+        shareToken: targetShare,
+      });
+    }, [ctx.onOpenBoardById, routeBoardId, targetOwner, targetShare]);
+
+    useEffect(() => {
+      return () => {
+        ctx.onLeaveBoardRoute();
+      };
+    }, [ctx.onLeaveBoardRoute]);
 
     useEffect(() => {
       if (!targetFrameId) return;
@@ -274,13 +324,34 @@ const boardRoute = createRoute({
               onNavigateParentBoard={ctx.onNavigateParentBoard}
               canUndo={ctx.canUndo}
               canRedo={ctx.canRedo}
+              readOnly={ctx.collabReadOnly}
+              collabControls={
+                ctx.remoteSyncActive ? (
+                  <>
+                    <ConnectionStatusPill
+                      status={ctx.collabStatus}
+                      showSyncedFlash={ctx.collabShowSyncedFlash}
+                      t={ctx.t}
+                    />
+                    <CollaboratorsAvatarStack
+                      collaborators={ctx.collabOnlineCollaborators}
+                      currentUserId={ctx.collabUserId}
+                      followingUserId={ctx.followingUserId}
+                      onToggleFollow={ctx.onToggleFollowCollaborator}
+                      t={ctx.t}
+                    />
+                  </>
+                ) : null
+              }
               saveStatus={
-                ctx.authEnabled && ctx.apiEndpoint
-                  ? ctx.saveStatus
-                  : ctx.saveStatus || ctx.t.authSetupRequired
+                ctx.remoteSyncActive
+                  ? undefined
+                  : ctx.authEnabled && ctx.apiEndpoint
+                    ? ctx.saveStatus
+                    : ctx.saveStatus || ctx.t.authSetupRequired
               }
               authControls={
-                ctx.authEnabled ? (
+                ctx.authEnabled && !ctx.remoteSyncActive ? (
                   <ClerkSaveControls t={ctx.t} busy={ctx.boardSaving} onSave={ctx.onBoardSave} />
                 ) : null
               }
@@ -294,19 +365,31 @@ const boardRoute = createRoute({
               onToolLockChange={setToolLocked}
               onImageInsert={ctx.onImageInsert}
               onArticleInsert={ctx.onArticleInsert}
+              readOnly={ctx.collabReadOnly}
+              canComment={ctx.collabCanComment}
+              placingComment={ctx.placingComment}
+              onTogglePlacingComment={() => {
+                if (!ctx.placingComment && !ctx.commentsVisible) {
+                  ctx.onToggleComments();
+                }
+                ctx.onPlacingCommentChange(!ctx.placingComment);
+              }}
             />
           </>
         ) : null}
 
         <CanvasBoard
-          readOnly={ctx.presenting}
+          readOnly={ctx.presenting || ctx.collabReadOnly}
           activeTool={ctx.activeTool}
-          shapes={ctx.shapes}
+          shapes={ctx.renderedShapes}
+          canonicalShapes={ctx.shapes}
           selectedIds={ctx.selectedIds}
           style={ctx.style}
           t={ctx.t}
           onShapesChange={ctx.onShapesChange}
           onShapesPreview={ctx.onShapesPreview}
+          onShapesPreviewPatches={ctx.onShapesPreviewPatches}
+          onShapesCommitPatches={ctx.onShapesCommitPatches}
           onSelectionChange={ctx.onSelectionChange}
           scale={ctx.scale}
           position={ctx.position}
@@ -329,7 +412,44 @@ const boardRoute = createRoute({
           onOpenSubBoard={ctx.onOpenSubBoard}
           onOpenPdfPage={ctx.onOpenPdfPage}
           onActiveGestureChange={setActiveGesture}
+          onCursorWorldMove={ctx.remoteSyncActive ? ctx.onCursorWorldMove : undefined}
         />
+
+        {ctx.remoteSyncActive && !ctx.presenting ? (
+          <>
+            <RemoteCursorsOverlay
+              presences={ctx.collabRemotePresences}
+              shapes={ctx.renderedShapes}
+              viewport={{ x: ctx.position.x, y: ctx.position.y, scale: ctx.scale }}
+              currentUserId={ctx.collabUserId}
+            />
+            <ViewportFollowBanner
+              followedCollaborator={ctx.followedCollaborator}
+              onStopFollowing={ctx.onStopFollowingCollaborator}
+              t={ctx.t}
+            />
+            {ctx.collabEffectiveMode !== 'edit' ? (
+              <div
+                className={`pointer-events-none fixed left-1/2 z-[58] -translate-x-1/2 ${
+                  ctx.followedCollaborator ? 'top-[116px]' : 'top-[72px]'
+                }`}
+              >
+                <div className="pointer-events-auto">
+                  <ReadonlySeatBanner
+                    role={ctx.collabRole}
+                    effectiveMode={ctx.collabEffectiveMode}
+                    canClaimSeat={ctx.collabCanClaimSeat}
+                    claimingSeat={ctx.collabClaimingSeat}
+                    seatLimit={ctx.collabSeatLimit}
+                    onClaimEditSeat={ctx.onClaimEditSeat}
+                    onUpgradePremium={ctx.onOpenBilling}
+                    t={ctx.t}
+                  />
+                </div>
+              </div>
+            ) : null}
+          </>
+        ) : null}
 
         {ctx.presenting ? (
           <PresentationOverlay
@@ -342,7 +462,7 @@ const boardRoute = createRoute({
             onViewportChange={ctx.onViewportChange}
             onExit={ctx.onExitPresentation}
           />
-        ) : (
+        ) : !ctx.collabReadOnly ? (
           <SelectionFloatingBar
             selectedShapes={ctx.selectedShapes}
             defaultStyle={ctx.style}
@@ -360,24 +480,29 @@ const boardRoute = createRoute({
             onConvertBookmarkToArticle={ctx.onConvertBookmarkToArticle}
             onOpenMoreStyles={() => setMobileInspectorOpen(true)}
           />
-        )}
+        ) : null}
 
         <CommentPinsLayer
           apiEndpoint={ctx.apiEndpoint}
           boardId={routeBoardId}
+          boardOwnerId={ctx.activeBoardOwnerId}
+          shareToken={ctx.activeShareToken}
           workspaceId={ctx.workspaceId}
-          shapes={ctx.shapes}
+          boardRole={ctx.collabRole}
+          canComment={ctx.collabCanComment}
+          subscribeCommentEvent={ctx.subscribeCommentEvent}
+          shapes={ctx.renderedShapes}
           scale={ctx.scale}
           position={ctx.position}
           t={ctx.t}
           visible={ctx.commentsVisible && !ctx.presenting}
-          placingComment={ctx.placingComment}
+          placingComment={ctx.placingComment && ctx.collabCanComment}
           onPlacingCommentChange={ctx.onPlacingCommentChange}
         />
 
         <ShortcutsDialog open={shortcutsOpen} t={ctx.t} onOpenChange={setShortcutsOpen} />
 
-        {!ctx.presenting && !ctx.splitArticleId ? (
+        {!ctx.presenting && !ctx.splitArticleId && !ctx.collabReadOnly ? (
           <Inspector
             selectedShapes={ctx.selectedShapes}
             style={ctx.style}
@@ -393,6 +518,9 @@ const boardRoute = createRoute({
         {!ctx.presenting && ctx.splitArticleId ? (
           <BoardArticleSplitPane
             articleId={ctx.splitArticleId}
+            boardId={routeBoardId}
+            boardOwnerId={ctx.activeBoardOwnerId}
+            shareToken={ctx.activeShareToken}
             referencedArticles={referencedArticles}
             authEnabled={ctx.authEnabled}
             apiEndpoint={ctx.apiEndpoint}
@@ -404,7 +532,17 @@ const boardRoute = createRoute({
             pendingAppendBlocks={ctx.splitPendingAppend}
             onConsumedAppendBlocks={ctx.onConsumedSplitAppend}
             onSelectArticle={ctx.onSelectSplitArticle}
-            onOpenFullPage={(artId) => void navigate({ to: '/articles/$articleId', params: { articleId: artId } })}
+            onOpenFullPage={(artId) =>
+              void navigate({
+                to: '/articles/$articleId',
+                params: { articleId: artId },
+                search: {
+                  ...(routeBoardId ? { boardId: routeBoardId } : {}),
+                  ...(ctx.activeBoardOwnerId ? { owner: ctx.activeBoardOwnerId } : {}),
+                  ...(ctx.activeShareToken ? { share: ctx.activeShareToken } : {}),
+                },
+              })
+            }
             onClose={ctx.onCloseSplitArticle}
             onNotify={ctx.notify}
             onOpenBoard={(bId) => void navigate({ to: '/boards/$boardId', params: { boardId: bId } })}
@@ -412,6 +550,12 @@ const boardRoute = createRoute({
             onSendSelectionToCanvas={ctx.onSendArticleSelectionToCanvas}
             onConvertSelectionToDiagram={ctx.onConvertArticleSelectionToDiagram}
             onArticleMetaChange={ctx.onSyncArticleMetaToBoard}
+            collabProvider={ctx.collabProvider}
+            collabReadOnly={ctx.collabReadOnly}
+            collabUser={{
+              name: ctx.collabDisplayName,
+              color: ctx.collabColor ?? '#2563EB',
+            }}
           />
         ) : null}
 
@@ -462,11 +606,22 @@ const boardRoute = createRoute({
 const articleRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/articles/$articleId',
-  beforeLoad: ({ context }) => requireAuth(context),
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { boardId?: string; owner?: string; share?: string } => ({
+    boardId: typeof search.boardId === 'string' ? search.boardId : undefined,
+    owner: typeof search.owner === 'string' ? search.owner : undefined,
+    share: typeof search.share === 'string' ? search.share : undefined,
+  }),
+  beforeLoad: ({ context, search }) => {
+    if (search.share) return;
+    requireAuth(context);
+  },
   component: function ArticlePage() {
     const ctx = useAppContext();
     const navigate = useNavigate();
     const { articleId } = articleRoute.useParams();
+    const { boardId, owner, share } = articleRoute.useSearch();
     return (
       <ArticleLibrary
         authEnabled={ctx.authEnabled}
@@ -475,6 +630,9 @@ const articleRoute = createRoute({
         onNotify={ctx.notify}
         t={ctx.t}
         articleId={articleId}
+        boardId={boardId}
+        boardOwnerId={owner}
+        shareToken={share}
         onBack={() => void navigate({ to: '/app', search: { section: 'articles' } })}
         onOpenArticle={(id) => void navigate({ to: '/articles/$articleId', params: { articleId: id } })}
         onOpenBoard={(id) => void navigate({ to: '/boards/$boardId', params: { boardId: id } })}
@@ -567,6 +725,7 @@ const routeTree = rootRoute.addChildren([
   landingRoute,
   publicArticleRoute,
   publicBoardRoute,
+  shareLinkRoute,
   appRoute,
   boardRoute,
   articleRoute,

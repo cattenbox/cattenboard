@@ -51,6 +51,9 @@ describe('API token pure helpers', () => {
       dataOwnerId: 'user_123',
       workspaceId: 'default',
       orgId: undefined,
+      authType: 'api_token',
+      apiTokenId: 'tok_1',
+      apiTokenAllowDirectWrite: false,
       claims: { sub: 'user_123', token_id: 'tok_1' },
     });
 
@@ -60,12 +63,18 @@ describe('API token pure helpers', () => {
         userId: 'org_abc',
         actorUserId: 'user_123',
         workspaceId: 'org_abc',
+        name: 'CI Agent',
+        allowDirectWrite: true,
       }),
     ).toEqual({
       actorUserId: 'user_123',
       dataOwnerId: 'org_abc',
       workspaceId: 'org_abc',
       orgId: 'org_abc',
+      authType: 'api_token',
+      apiTokenId: 'tok_2',
+      apiTokenName: 'CI Agent',
+      apiTokenAllowDirectWrite: true,
       claims: { sub: 'user_123', token_id: 'tok_2' },
     });
   });
@@ -133,6 +142,10 @@ describe('getAuthScope + API token routes integration', () => {
         dataOwnerId: 'org_team1',
         workspaceId: 'org_team1',
         orgId: 'org_team1',
+        authType: 'api_token',
+        apiTokenId: created.token.tokenId,
+        apiTokenName: 'Claude Desktop MCP',
+        apiTokenAllowDirectWrite: false,
         claims: { sub: 'user_alice', token_id: created.token.tokenId },
       },
     });

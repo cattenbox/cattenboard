@@ -303,9 +303,33 @@ export function createBoardVersionService(
     }
   };
 
-  const listVersions = async (userId: string, boardId: string): Promise<BoardVersionSummary[]> => {
+  const listVersions = async (
+    userId: string,
+    boardId: string,
+    options?: { limit?: number },
+  ): Promise<BoardVersionSummary[]> => {
     const rows = await repo.listByBoard(userId, boardId);
-    return rows.map(serializeBoardVersionSummary);
+    const bounded =
+      typeof options?.limit === 'number' && options.limit >= 0
+        ? rows.slice(0, options.limit)
+        : rows;
+    return bounded.map(serializeBoardVersionSummary);
+  };
+
+  /**
+   * Checks whether `versionId` exists and falls within the newest `maxVisibleVersions`
+   * window (10 on Free tier, 50 on Premium tier).
+   */
+  const checkVersionVisibility = async (
+    userId: string,
+    boardId: string,
+    versionId: string,
+    maxVisibleVersions: number,
+  ): Promise<'visible' | 'exceeds_limit' | 'not_found'> => {
+    const rows = await repo.listByBoard(userId, boardId);
+    const index = rows.findIndex((row) => row.versionId === versionId);
+    if (index === -1) return 'not_found';
+    return index < maxVisibleVersions ? 'visible' : 'exceeds_limit';
   };
 
   const getVersion = async (
@@ -413,6 +437,7 @@ export function createBoardVersionService(
     recordCheckpointIfNeeded,
     recordCheckpointSafely,
     listVersions,
+    checkVersionVisibility,
     getVersion,
     createManualCheckpoint,
     restoreVersion,

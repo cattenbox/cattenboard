@@ -14,6 +14,7 @@ export type ApiTokenSummary = {
   workspaceId: string;
   name: string;
   tokenPrefix: string;
+  allowDirectWrite?: boolean;
   lastUsedAt?: string | null;
   expiresAt?: string | null;
   revokedAt?: string | null;
@@ -28,6 +29,7 @@ export type ApiTokenRecord = {
   name: string;
   tokenPrefix: string;
   tokenHash: string;
+  allowDirectWrite?: boolean;
   lastUsedAt: Date | null;
   expiresAt: Date | null;
   revokedAt: Date | null;
@@ -72,7 +74,8 @@ export function isApiTokenActive(
 }
 
 export function resolveApiTokenScope(
-  row: Pick<ApiTokenRecord, 'tokenId' | 'userId' | 'actorUserId' | 'workspaceId'>,
+  row: Pick<ApiTokenRecord, 'tokenId' | 'userId' | 'actorUserId' | 'workspaceId'> &
+    Partial<Pick<ApiTokenRecord, 'name' | 'allowDirectWrite'>>,
 ): AuthScope {
   const workspaceId = normalizeWorkspaceId(row.workspaceId);
   return {
@@ -80,6 +83,10 @@ export function resolveApiTokenScope(
     dataOwnerId: row.userId,
     workspaceId,
     orgId: workspaceId !== 'default' ? workspaceId : undefined,
+    authType: 'api_token',
+    apiTokenId: row.tokenId,
+    ...(row.name ? { apiTokenName: row.name } : {}),
+    apiTokenAllowDirectWrite: Boolean(row.allowDirectWrite),
     claims: {
       sub: row.actorUserId,
       token_id: row.tokenId,
@@ -93,6 +100,7 @@ export function serializeApiToken(row: ApiTokenRecord): ApiTokenSummary {
     workspaceId: row.workspaceId,
     name: row.name,
     tokenPrefix: row.tokenPrefix,
+    allowDirectWrite: Boolean(row.allowDirectWrite),
     lastUsedAt: row.lastUsedAt ? row.lastUsedAt.toISOString() : null,
     expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
     revokedAt: row.revokedAt ? row.revokedAt.toISOString() : null,
@@ -113,6 +121,7 @@ export function createDrizzleApiTokenRepository(database: typeof db = db): ApiTo
           name: record.name,
           tokenPrefix: record.tokenPrefix,
           tokenHash: record.tokenHash,
+          allowDirectWrite: Boolean(record.allowDirectWrite),
           lastUsedAt: record.lastUsedAt,
           expiresAt: record.expiresAt,
           revokedAt: record.revokedAt,
@@ -214,6 +223,7 @@ export type CreateApiTokenInput = {
   workspaceId?: string | null;
   name: string;
   expiresInDays?: number | null;
+  allowDirectWrite?: boolean;
 };
 
 export type ApiTokenService = ReturnType<typeof createApiTokenService>;
@@ -244,6 +254,7 @@ export function createApiTokenService(
       name: trimmedName,
       tokenPrefix: extractApiTokenPrefix(rawToken),
       tokenHash: hashApiToken(rawToken),
+      allowDirectWrite: Boolean(input.allowDirectWrite),
       lastUsedAt: null,
       expiresAt,
       revokedAt: null,

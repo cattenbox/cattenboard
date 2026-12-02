@@ -67,6 +67,7 @@ export type BoardHomeProps = {
   onOpenArticle: (articleId: string) => void;
   /** `revision` is the server revision the snapshot was loaded at, when it came from the server. */
   onOpenBoard: (boardId: string, snapshot: BoardSnapshot, revision?: number) => void;
+  onOpenSharedBoard?: (boardId: string, boardOwnerId: string) => void;
   onOpenBilling: () => void;
   onUsageLimitExceeded: () => void;
 };
