@@ -1,11 +1,20 @@
 import { useAuth } from '@clerk/clerk-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FilePlus2, FileUp, FolderOpen, RefreshCw, Trash2 } from 'lucide-react';
+import { FilePlus2, FileUp, FolderOpen, RefreshCw, Trash2, Users } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useEffect, useState } from 'react';
+import {
+  getBoardRoleLabel,
+  getRoleBadgeClassName,
+} from '@/components/collaboration/collaborationHelpers';
 import { EmptyListState } from '@/components/EmptyListState';
 import { Button } from '@/components/ui/button';
+import {
+  listSharedWithMeBoards,
+  type SharedWithMeBoard,
+} from '@/features/collaboration/collaborationApi';
 import { showToast } from '@/lib/notifications';
+import type { Messages } from '@/i18n';
 import type { BoardSummary } from '@/types';
 import { getWorkspaceToken, isBoardSnapshot } from '../homeUtils';
 import type { BoardHomeProps, HomeViewMode, Scope } from '../types';
@@ -28,11 +37,91 @@ import {
 } from './homeStyles';
 import { BoardCardSkeleton } from './HomeSkeletons';
 
-type SavedBoardListProps = Pick<BoardHomeProps, 'apiEndpoint' | 't' | 'onImport' | 'onNewBoard' | 'onOpenBoard'> & {
+type SavedBoardListProps = Pick<
+  BoardHomeProps,
+  'apiEndpoint' | 't' | 'onImport' | 'onNewBoard' | 'onOpenBoard' | 'onOpenSharedBoard'
+> & {
   viewMode: HomeViewMode;
   viewToggle: ReactNode;
   scope: Scope;
 };
+
+export function SharedWithMeBoardList({
+  boards,
+  viewMode,
+  disabled = false,
+  onOpenSharedBoard,
+  t,
+}: {
+  boards: readonly SharedWithMeBoard[];
+  viewMode: HomeViewMode;
+  disabled?: boolean;
+  onOpenSharedBoard?: (boardId: string, boardOwnerId: string) => void;
+  t: Messages;
+}) {
+  if (boards.length === 0) return null;
+
+  return (
+    <div className="mt-8 grid gap-4" data-slot="shared-with-me-section">
+      <div className={sectionHeaderClassName}>
+        <h3 className="m-0 inline-flex items-center gap-2 text-base font-extrabold tracking-tight text-slate-900 dark:text-slate-100">
+          <Users size={16} className="text-[color:var(--theme)]" />
+          <span>{t.collabSharedWithMe}</span>
+        </h3>
+      </div>
+      <div className={viewMode === 'cards' ? cardsGridClassName : listGridClassName}>
+        {boards.map((board) => (
+          <article
+            key={`${board.boardOwnerId}:${board.boardId}`}
+            data-slot="shared-with-me-card"
+            data-board-id={board.boardId}
+            data-board-owner-id={board.boardOwnerId}
+            className={viewMode === 'cards' ? cardAsTileClassName : cardClassName}
+            role="button"
+            tabIndex={0}
+            onClick={() => {
+              if (!disabled) onOpenSharedBoard?.(board.boardId, board.boardOwnerId);
+            }}
+            onKeyDown={(event) => {
+              if ((event.key === 'Enter' || event.key === ' ') && !disabled) {
+                event.preventDefault();
+                onOpenSharedBoard?.(board.boardId, board.boardOwnerId);
+              }
+            }}
+          >
+            {viewMode === 'cards' ? <BoardPreviewPlaceholder /> : null}
+            <div className={cardContentClassName}>
+              <div className="flex items-center gap-2">
+                <h4 className={cardTitleClassName}>{board.name || t.appTitle}</h4>
+                <span
+                  className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-bold ${getRoleBadgeClassName(board.role)}`}
+                >
+                  {getBoardRoleLabel(board.role, t)}
+                </span>
+              </div>
+              <p className={cardMetaClassName}>
+                {t.updated} {new Date(board.updatedAt).toLocaleString()}
+              </p>
+            </div>
+            <div className={viewMode === 'cards' ? cardActionsClassName : 'flex items-center gap-2'}>
+              <Button
+                type="button"
+                disabled={disabled}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpenSharedBoard?.(board.boardId, board.boardOwnerId);
+                }}
+              >
+                <FolderOpen size={16} />
+                {t.openBoard}
+              </Button>
+            </div>
+          </article>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 export function SavedBoardList({
   apiEndpoint,
@@ -40,6 +129,7 @@ export function SavedBoardList({
   onImport,
   onNewBoard,
   onOpenBoard,
+  onOpenSharedBoard,
   viewMode,
   viewToggle,
   scope,
@@ -67,7 +157,28 @@ export function SavedBoardList({
     },
   });
 
+  const sharedBoardsQuery = useQuery({
+    queryKey: ['shared-with-me-boards', apiEndpoint, scope.workspaceId],
+    enabled: Boolean(apiEndpoint),
+    queryFn: async (): Promise<SharedWithMeBoard[]> => {
+      if (!apiEndpoint) return [];
+      try {
+        const res = await listSharedWithMeBoards(
+          {
+            apiEndpoint,
+            getToken: () => getWorkspaceToken(getToken, scope.workspaceId),
+          },
+          scope.workspaceId,
+        );
+        return res.boards ?? [];
+      } catch {
+        return [];
+      }
+    },
+  });
+
   const boards = boardsQuery.data ?? [];
+  const sharedBoards = sharedBoardsQuery.data ?? [];
   const loading = boardsQuery.isPending || boardsQuery.isFetching;
 
   useEffect(() => {
@@ -81,6 +192,7 @@ export function SavedBoardList({
       return;
     }
     setStatus('');
+    void sharedBoardsQuery.refetch();
     void boardsQuery.refetch().then((result) => {
       if (result.isError) {
         setStatus(t.loadFailed);
@@ -248,6 +360,14 @@ export function SavedBoardList({
           </article>
         ))}
       </div>
+
+      <SharedWithMeBoardList
+        boards={sharedBoards}
+        viewMode={viewMode}
+        disabled={isBusy}
+        onOpenSharedBoard={onOpenSharedBoard}
+        t={t}
+      />
     </section>
   );
 }

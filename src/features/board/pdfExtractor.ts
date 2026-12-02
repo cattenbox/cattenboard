@@ -583,6 +583,7 @@ export function buildPdfPageShapes(
   center: Point,
   dataUrl?: string,
   totalPages?: number,
+  src?: string,
 ): Array<Extract<BoardShape, { type: 'pdfPage' }>> {
   if (!pages.length) return [];
 
@@ -614,6 +615,7 @@ export function buildPdfPageShapes(
       pageNumber: page.pageNumber,
       totalPages: resolvedTotal,
       excerptText: page.excerptText,
+      ...(src ? { src } : {}),
       ...(dataUrl ? { dataUrl } : {}),
     };
   });

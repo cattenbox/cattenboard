@@ -6,6 +6,9 @@ export type ArticleLibraryProps = {
   authEnabled: boolean;
   apiEndpoint?: string;
   articleId?: string;
+  boardId?: string;
+  boardOwnerId?: string;
+  shareToken?: string;
   language: Language;
   t: Messages;
   onBack: () => void;

@@ -2,11 +2,17 @@ import * as Sentry from '@sentry/bun';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq } from 'drizzle-orm';
 import { Hono } from 'hono';
+import { canEditBoard, type BoardRole } from '../../shared/collaboration';
+import {
+  canPerformBoardAction,
+  defaultBoardAccessService,
+  type BoardAccessService,
+} from '../boardAccess';
 import { parseBaseRevision, type BaseRevision } from '../boardSave';
 import { db } from '../db/client';
 import { agents, articles, assets, boards } from '../db/schema';
 import { articleContentToHtml, textToArticleContent } from '../lib/articleContent';
-import { getAuthScope, type AuthScope } from '../lib/auth';
+import { getAuthScope, resolveScopeDefaultBoardRole, type AuthScope } from '../lib/auth';
 import { normalizeGeneratedDiagramContent, type GeneratedMindmapNode } from '../lib/diagram';
 import {
   buildDiagramShapesForBoard,
@@ -14,6 +20,7 @@ import {
   validateAndNormalizeAppendedShapes,
 } from '../lib/mermaidBoard';
 import { saveBoardSnapshot } from '../lib/services';
+import { defaultCollaborationRoomManager } from '../collaboration/roomManager';
 import {
   ensureDefaultProject,
   makeExcerpt,
@@ -405,6 +412,22 @@ export function createDrizzleMcpWorkspaceBackend(): McpWorkspaceBackend {
         baseRevision: input.baseRevision,
       });
       if (!res.ok) return { ok: false, revision: res.revision };
+      try {
+        await defaultCollaborationRoomManager.applyServerSnapshotToRoom(
+          scope.dataOwnerId,
+          input.boardId,
+          input.snapshot,
+          {
+            workspaceId: scope.workspaceId,
+            projectId: input.projectId,
+            name: input.name,
+            actorUserId: scope.actorUserId,
+            revision: res.revision,
+          },
+        );
+      } catch (syncErr) {
+        logger.warn({ err: syncErr, boardId: input.boardId }, 'Failed to sync MCP board save to active collaboration room');
+      }
       return { ok: true, revision: res.revision };
     },
 
@@ -485,6 +508,23 @@ export function createDrizzleMcpWorkspaceBackend(): McpWorkspaceBackend {
             updatedAt: now,
           },
         });
+
+      try {
+        await defaultCollaborationRoomManager.applyExternalArticleUpdate(
+          scope.dataOwnerId,
+          input.articleId,
+          {
+            title: input.title,
+            excerpt: input.excerpt,
+            content: input.content,
+            html: input.html,
+            boardId: input.boardId,
+            actorUserId: scope.actorUserId,
+          },
+        );
+      } catch (syncErr) {
+        logger.warn({ err: syncErr, articleId: input.articleId }, 'Failed to sync MCP article save to active collaboration room');
+      }
 
       return {
         articleId: input.articleId,
@@ -692,11 +732,69 @@ function toolError(message: string) {
   };
 }
 
+type McpRbacContext = {
+  accessService?: BoardAccessService;
+  findWorkspaceDefaultMemberRole?: (ownerId: string, workspaceId: string) => Promise<BoardRole>;
+};
+
+async function checkMcpWorkspaceWrite(
+  scope: AuthScope,
+  rbac: McpRbacContext,
+): Promise<string | null> {
+  if (scope.authType === 'api_token' && scope.apiTokenAllowDirectWrite === false) {
+    return 'Forbidden: direct write is disabled for this API token';
+  }
+  const defaultRole =
+    scope.orgId && rbac.findWorkspaceDefaultMemberRole
+      ? await rbac.findWorkspaceDefaultMemberRole(scope.dataOwnerId, scope.workspaceId)
+      : ('editor' as BoardRole);
+  const effectiveRole = resolveScopeDefaultBoardRole(scope, defaultRole);
+  if (!canEditBoard(effectiveRole)) {
+    return 'Forbidden: write permission required';
+  }
+  return null;
+}
+
+async function checkMcpBoardAction(
+  scope: AuthScope,
+  boardId: string,
+  action: 'view' | 'edit',
+  rbac: McpRbacContext,
+): Promise<string | null> {
+  if (action === 'edit') {
+    if (scope.authType === 'api_token' && scope.apiTokenAllowDirectWrite === false) {
+      return 'Forbidden: direct write is disabled for this API token';
+    }
+  }
+  if (rbac.accessService) {
+    const access = await rbac.accessService.resolveBoardAccess({
+      boardId,
+      actor: scope,
+      requestedOwnerId: scope.dataOwnerId,
+    });
+    if (!access.ok) {
+      if (access.code === 'board_not_found') {
+        return action === 'edit' ? checkMcpWorkspaceWrite(scope, rbac) : null;
+      }
+      return `Forbidden: ${access.error}`;
+    }
+    if (!canPerformBoardAction(access.role, action)) {
+      return `Forbidden: ${action} permission required on board "${boardId}"`;
+    }
+    return null;
+  }
+  if (action === 'edit') {
+    return checkMcpWorkspaceWrite(scope, rbac);
+  }
+  return null;
+}
+
 async function executeMcpTool(
   backend: McpWorkspaceBackend,
   scope: AuthScope,
   toolName: string,
   args: Record<string, unknown>,
+  rbac: McpRbacContext,
 ) {
   switch (toolName) {
     case 'search_workspace': {
@@ -722,7 +820,10 @@ async function executeMcpTool(
     case 'read_board': {
       const rawBoardId = typeof args.boardId === 'string' ? args.boardId.trim() : '';
       if (!rawBoardId) return toolError('boardId is required');
-      const board = await backend.getBoard(scope, normalizeBoardId(rawBoardId));
+      const normalizedBoardId = normalizeBoardId(rawBoardId);
+      const rbacErr = await checkMcpBoardAction(scope, normalizedBoardId, 'view', rbac);
+      if (rbacErr) return toolError(rbacErr);
+      const board = await backend.getBoard(scope, normalizedBoardId);
       if (!board) return toolError(`Board "${rawBoardId}" not found`);
 
       const { summary, mermaid } = serializeBoardToMermaid(board.snapshot);
@@ -739,6 +840,9 @@ async function executeMcpTool(
     }
 
     case 'create_diagram_board': {
+      const rbacErr = await checkMcpWorkspaceWrite(scope, rbac);
+      if (rbacErr) return toolError(rbacErr);
+
       const name = typeof args.name === 'string' ? args.name.trim().slice(0, 120) : '';
       if (!name) return toolError('name is required');
 
@@ -813,6 +917,9 @@ async function executeMcpTool(
       if (!rawBoardId) return toolError('boardId is required');
       const boardId = normalizeBoardId(rawBoardId);
 
+      const rbacErr = await checkMcpBoardAction(scope, boardId, 'edit', rbac);
+      if (rbacErr) return toolError(rbacErr);
+
       const baseCheck = parseBaseRevision(args.baseRevision);
       if (!baseCheck.ok) return toolError('Invalid baseRevision');
 
@@ -881,6 +988,11 @@ async function executeMcpTool(
       const article = await backend.getArticle(scope, normalizeArticleId(rawArticleId));
       if (!article) return toolError(`Article "${rawArticleId}" not found`);
 
+      if (article.boardId) {
+        const rbacErr = await checkMcpBoardAction(scope, article.boardId, 'view', rbac);
+        if (rbacErr) return toolError(rbacErr);
+      }
+
       return toolSuccess({
         articleId: article.articleId,
         title: article.title,
@@ -906,10 +1018,17 @@ async function executeMcpTool(
           ? normalizeArticleId(args.articleId.trim())
           : normalizeArticleId(`article-${randomUUID()}`);
       const projectId = normalizeProjectId(typeof args.projectId === 'string' ? args.projectId : undefined);
-      const boardId =
+      const requestedBoardId =
         typeof args.boardId === 'string' && args.boardId.trim()
           ? normalizeBoardId(args.boardId.trim())
           : null;
+
+      const existingArticle = await backend.getArticle(scope, articleId);
+      const effectiveBoardId = requestedBoardId ?? existingArticle?.boardId ?? null;
+      const rbacErr = effectiveBoardId
+        ? await checkMcpBoardAction(scope, effectiveBoardId, 'edit', rbac)
+        : await checkMcpWorkspaceWrite(scope, rbac);
+      if (rbacErr) return toolError(rbacErr);
 
       const content = textToArticleContent(markdown);
       const html = articleContentToHtml(markdown);
@@ -922,7 +1041,7 @@ async function executeMcpTool(
         excerpt,
         content,
         html,
-        boardId,
+        boardId: effectiveBoardId,
       });
 
       return toolSuccess({ ok: true, ...saved });
@@ -956,6 +1075,7 @@ async function handleSingleRpcMessage(
   msg: unknown,
   scope: AuthScope,
   backend: McpWorkspaceBackend,
+  rbac: McpRbacContext,
 ): Promise<JsonRpcResponse | null> {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
     return {
@@ -1036,7 +1156,7 @@ async function handleSingleRpcMessage(
           ? (params.arguments as Record<string, unknown>)
           : {};
 
-      const toolResult = await executeMcpTool(backend, scope, toolName, toolArgs);
+      const toolResult = await executeMcpTool(backend, scope, toolName, toolArgs, rbac);
       if (toolResult === null) {
         return {
           jsonrpc: '2.0',
@@ -1064,11 +1184,20 @@ async function handleSingleRpcMessage(
 export type McpRoutesDeps = {
   backend?: McpWorkspaceBackend;
   authenticate?: typeof getAuthScope;
+  accessService?: BoardAccessService;
+  findWorkspaceDefaultMemberRole?: (ownerId: string, workspaceId: string) => Promise<BoardRole>;
 };
 
 export function createMcpRoutes(deps: McpRoutesDeps = {}) {
   const backend = deps.backend ?? createDrizzleMcpWorkspaceBackend();
   const authenticate = deps.authenticate ?? getAuthScope;
+  const rbac: McpRbacContext = {
+    accessService: deps.accessService ?? (deps.backend ? undefined : defaultBoardAccessService),
+    findWorkspaceDefaultMemberRole:
+      deps.findWorkspaceDefaultMemberRole ??
+      deps.accessService?.repo.findWorkspaceDefaultMemberRole ??
+      (deps.backend ? undefined : defaultBoardAccessService.repo.findWorkspaceDefaultMemberRole),
+  };
   const router = new Hono();
 
   router.get('/mcp', (context) => {
@@ -1123,7 +1252,7 @@ export function createMcpRoutes(deps: McpRoutesDeps = {}) {
         }
 
         const responses = (
-          await Promise.all(payload.map((item) => handleSingleRpcMessage(item, auth.scope, backend)))
+          await Promise.all(payload.map((item) => handleSingleRpcMessage(item, auth.scope, backend, rbac)))
         ).filter((res): res is JsonRpcResponse => res !== null);
 
         if (responses.length === 0) {
@@ -1132,7 +1261,7 @@ export function createMcpRoutes(deps: McpRoutesDeps = {}) {
         return context.json(responses);
       }
 
-      const response = await handleSingleRpcMessage(payload, auth.scope, backend);
+      const response = await handleSingleRpcMessage(payload, auth.scope, backend, rbac);
       if (response === null) {
         return context.body(null, 202);
       }

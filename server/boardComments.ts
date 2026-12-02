@@ -438,6 +438,15 @@ export function createBoardCommentService(
     return repo.deleteComment(ownerId, boardId, commentId);
   };
 
+  const getOwnerComment = async (
+    ownerId: string,
+    boardId: string,
+    commentId: string,
+  ): Promise<BoardCommentItem | null> => {
+    const row = await repo.findById(ownerId, boardId, commentId);
+    return row ? serializeBoardComment(row) : null;
+  };
+
   const listPublicBoardComments = async (
     shareId: string,
   ): Promise<{ status: 'not_found' } | { status: 'ok'; comments: BoardCommentItem[] }> => {
@@ -497,6 +506,7 @@ export function createBoardCommentService(
 
   return {
     listOwnerComments,
+    getOwnerComment,
     createOwnerComment,
     updateOwnerComment,
     deleteOwnerComment,
