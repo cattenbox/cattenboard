@@ -33,7 +33,7 @@ An open-source infinite canvas and long-form writing workspace. It combines a vi
 
 ## Requirements
 
-- Bun 1.2 or newer
+- Bun 1.4.5 (pinned in package.json)
 - Docker, for the local PostgreSQL database or production deployment
 - Clerk application
 - OpenRouter API key, for AI features
@@ -252,7 +252,7 @@ Useful Dokploy docs:
 ### Neon PostgreSQL connection & scale-to-zero notes
 
 - **Pooled vs Direct URLs**: Set `DATABASE_URL` to Neon's **Pooled** (`-pooler`) connection string for runtime API traffic, and `DIRECT_URL` to Neon's **Direct** (unpooled) connection string for `bun run db:migrate`, `drizzle-kit`, and backups (`.github/workflows/db-backup.yml` and `scripts/db-backup.sh` prefer `DIRECT_URL` and fall back to `DATABASE_URL`).
-- **SSL & channel binding**: Use `sslmode=verify-full` so `pg` (`node-postgres` v8.21+) verifies Neon's TLS certificate without emitting `sslmode=require` deprecation warnings. `channel_binding=require` is verified compatible with Bun `1.2.4` and `pg@8.21.0`.
+- **SSL & channel binding**: Use `sslmode=verify-full` so `pg` (`node-postgres` v8.21+) verifies Neon's TLS certificate without emitting `sslmode=require` deprecation warnings. `channel_binding=require` was verified with Bun `1.2.4` and `pg@8.21.0`.
 - **Table owner role & RLS**: Run migrations and serve traffic as the Neon table owner role (e.g. `neondb_owner`). All application tables have non-`FORCE` Row Level Security enabled as defense-in-depth, which the table owner bypasses while non-owner roles are blocked by default.
 - **Scale-to-zero**: Neon suspends idle compute automatically and resumes on demand (typically within ~1–2s), covered by `DB_CONNECT_TIMEOUT_MS` (default `10000` ms) and `scripts/start.sh` migration retries. Do **not** schedule periodic keepalive queries against Neon, as waking idle compute consumes Neon compute hours unnecessarily.
 
