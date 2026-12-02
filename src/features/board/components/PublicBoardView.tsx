@@ -1,4 +1,4 @@
-import { MessageSquare } from 'lucide-react';
+import { MessageSquare, MessageSquarePlus } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { CanvasBoard } from '@/features/board/components/CanvasBoard';
@@ -7,6 +7,7 @@ import { DEFAULT_BOARD_STYLE } from '@/features/board/defaultStyle';
 import { getFitViewport } from '@/features/board/canvasGeometry';
 import { publicArticleSurfaceClassName } from '@/features/articles/components/PublicArticleView';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
+import { useAppAuth } from '@/lib/appAuth';
 import { showToast } from '@/lib/notifications';
 import { sanitizeArticleHtml } from '@/lib/sanitizeHtml';
 import type { Messages } from '@/i18n';
@@ -31,6 +32,7 @@ const noop = () => {};
 const NO_SELECTION: string[] = [];
 
 export function PublicBoardView({ apiEndpoint, shareId, t }: PublicBoardViewProps) {
+  const { isSignedIn } = useAppAuth();
   const endpoint = apiEndpoint?.replace(/\/$/, '');
   const [board, setBoard] = useState<PublicBoard | null>(null);
   const [loading, setLoading] = useState(Boolean(shareId));
@@ -111,16 +113,33 @@ export function PublicBoardView({ apiEndpoint, shareId, t }: PublicBoardViewProp
         </div>
         <div className="flex shrink-0 items-center gap-2.5">
           {board?.allowPublicComments ? (
-            <Button
-              type="button"
-              variant={commentsOpen ? 'secondary' : 'outline'}
-              size="sm"
-              className="h-7 gap-1 px-2 text-xs font-semibold"
-              onClick={() => setCommentsOpen((prev) => !prev)}
-            >
-              <MessageSquare size={13} />
-              {t.comments}
-            </Button>
+            <>
+              <Button
+                type="button"
+                variant={commentsOpen ? 'secondary' : 'outline'}
+                size="sm"
+                className="h-7 gap-1 px-2 text-xs font-semibold"
+                onClick={() => setCommentsOpen((prev) => !prev)}
+              >
+                <MessageSquare size={13} />
+                {t.comments}
+              </Button>
+              {isSignedIn ? (
+                <Button
+                  type="button"
+                  variant={placingComment ? 'secondary' : 'outline'}
+                  size="sm"
+                  className="h-7 gap-1 px-2 text-xs font-semibold"
+                  onClick={() => {
+                    if (!placingComment) setCommentsOpen(true);
+                    setPlacingComment((prev) => !prev);
+                  }}
+                >
+                  <MessageSquarePlus size={13} />
+                  {t.placeCommentPin}
+                </Button>
+              ) : null}
+            </>
           ) : null}
           <a href="/" className="shrink-0 text-xs font-semibold text-slate-600 underline underline-offset-4">{t.publicBoardCreateYourOwn}</a>
         </div>
@@ -154,12 +173,13 @@ export function PublicBoardView({ apiEndpoint, shareId, t }: PublicBoardViewProp
             <CommentPinsLayer
               apiEndpoint={apiEndpoint}
               shareId={shareId}
+              canComment={Boolean(isSignedIn)}
               shapes={board.snapshot.shapes}
               scale={viewport.scale}
               position={viewport.position}
               t={t}
               visible={commentsOpen}
-              placingComment={placingComment}
+              placingComment={placingComment && Boolean(isSignedIn)}
               onPlacingCommentChange={setPlacingComment}
             />
           ) : null}

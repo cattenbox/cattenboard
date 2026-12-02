@@ -1,5 +1,6 @@
 import { SignInButton, SignUpButton, SignedIn, SignedOut, UserButton } from '@clerk/clerk-react';
 import { Button } from '@/components/ui/button';
+import { readDevE2EAuthBridge } from '@/lib/appAuth';
 import type { Messages } from '../i18n';
 
 type ClerkSaveControlsProps = {
@@ -18,6 +19,10 @@ function OnlineSaveButtons({ t, busy, onSave }: ClerkSaveControlsProps) {
 
 export function ClerkSaveControls(props: ClerkSaveControlsProps) {
   const { t } = props;
+  const devBridge = readDevE2EAuthBridge();
+  if (devBridge) {
+    return devBridge.isSignedIn ? <OnlineSaveButtons {...props} /> : null;
+  }
 
   return (
     <>
@@ -41,6 +46,11 @@ export function ClerkSaveControls(props: ClerkSaveControlsProps) {
 }
 
 export function ClerkUserMenu() {
+  const devBridge = readDevE2EAuthBridge();
+  if (devBridge) {
+    return null;
+  }
+
   return (
     <SignedIn>
       <UserButton />
