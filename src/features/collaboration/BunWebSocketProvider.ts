@@ -17,19 +17,21 @@ import {
   WS_HEARTBEAT_INTERVAL_MS,
   type ArticleMetaUpdatedControlEvent,
   type BoardRole,
+  type BoardSavedControlEvent,
   type CollabControlEvent,
   type CollaboratorCursor,
   type CollaboratorPresence,
-  type CollaboratorViewport,
   type CommentControlEvent,
   type DraftNotificationControlEvent,
   type EffectiveMode,
   type ErrorControlEvent,
+  type ExtendedCollabControlEvent,
+  type ExtendedRoomStateControlEvent,
+  type ExtendedSessionReadyControlEvent,
+  type FrontendCollaboratorViewport,
   type PermissionChangedControlEvent,
-  type RoomStateControlEvent,
   type SeatMode,
   type SeatStatusChangedControlEvent,
-  type SessionReadyControlEvent,
 } from '@/types/collaboration';
 import type { BoardCollaborationStore, BoardSyncProvider } from './BoardCollaborationStore';
 import { REMOTE_ORIGIN } from './boardYjsCodec';
@@ -81,7 +83,16 @@ export type ArticleCollaborationHandle = {
   awareness: awarenessProtocol.Awareness;
   synced: Promise<void>;
   isSynced: () => boolean;
+  hasUnsyncedEdits: () => boolean;
+  onSyncStateChange: (listener: (hasUnsyncedEdits: boolean) => void) => () => void;
   unsubscribe: () => void;
+};
+
+export type ExportedCollabArticleBackup = {
+  articleId: string;
+  title: string;
+  contentXml: string;
+  hasUnsyncedLocalEdits: boolean;
 };
 
 export type BunWebSocketProviderOptions = {
@@ -104,6 +115,7 @@ export type BunWebSocketProviderOptions = {
   syncedFlashDurationMs?: number;
   onStatusChange?: (status: CollaborationConnectionStatus, showSyncedFlash: boolean) => void;
   onRoomStateChange?: (state: CollabRoomRuntimeState) => void;
+  onBoardRevision?: (revision: number, boardId: string) => void;
   onCommentEvent?: (event: CommentControlEvent) => void;
   onArticleMetaUpdated?: (event: ArticleMetaUpdatedControlEvent) => void;
   onAccessRevoked?: (notice: AccessRevokedNotice) => void;
@@ -129,6 +141,7 @@ type ArticleChannel = {
   syncedPromise: Promise<void>;
   resolveSynced: () => void;
   hasUnsyncedLocalEdits: boolean;
+  syncStateListeners: Set<(hasUnsyncedEdits: boolean) => void>;
   remoteClocks: Map<number, number>;
   lastMirroredJson: string;
   handleDocUpdate: (update: Uint8Array, origin: unknown) => void;
@@ -404,9 +417,39 @@ export class BunWebSocketProvider implements BoardSyncProvider {
     this.updateLocalPresence({ selectedShapeIds });
   }
 
-  updateViewport(viewport: CollaboratorViewport | null): void {
+  updateViewport(viewport: FrontendCollaboratorViewport | null): void {
     if (this.destroyed) return;
     this.updateLocalPresence({ viewport });
+  }
+
+  hasUnsyncedArticleChanges(): boolean {
+    for (const channel of this.articleChannels.values()) {
+      if (channel.hasUnsyncedLocalEdits) return true;
+    }
+    return false;
+  }
+
+  getUnsyncedArticleCount(): number {
+    let count = 0;
+    for (const channel of this.articleChannels.values()) {
+      if (channel.hasUnsyncedLocalEdits) count += 1;
+    }
+    return count;
+  }
+
+  exportOpenArticlesBackup(): ExportedCollabArticleBackup[] {
+    const items: ExportedCollabArticleBackup[] = [];
+    for (const channel of this.articleChannels.values()) {
+      const title = channel.doc.getText('title').toString();
+      const contentXml = channel.doc.getXmlFragment('default').toString();
+      items.push({
+        articleId: channel.articleId,
+        title,
+        contentXml,
+        hasUnsyncedLocalEdits: channel.hasUnsyncedLocalEdits,
+      });
+    }
+    return items;
   }
 
   // ── Seat Claim (AC-10) ──
@@ -435,6 +478,14 @@ export class BunWebSocketProvider implements BoardSyncProvider {
       resolveSynced = resolve;
     });
 
+    const setChannelUnsynced = (channelRef: ArticleChannel, unsynced: boolean) => {
+      if (channelRef.hasUnsyncedLocalEdits === unsynced) return;
+      channelRef.hasUnsyncedLocalEdits = unsynced;
+      for (const listener of channelRef.syncStateListeners) {
+        listener(unsynced);
+      }
+    };
+
     const channel: ArticleChannel = {
       articleId: normalizedId,
       doc,
@@ -444,15 +495,19 @@ export class BunWebSocketProvider implements BoardSyncProvider {
       syncedPromise,
       resolveSynced,
       hasUnsyncedLocalEdits: false,
+      syncStateListeners: new Set(),
       remoteClocks: new Map(),
       lastMirroredJson: '',
       handleDocUpdate: (update, origin) => {
         if (this.destroyed || origin === REMOTE_ORIGIN) return;
         if (this.isSocketOpen() && this.canWrite()) {
-          this.sendBinary(encodeArticleSyncUpdate(normalizedId, update));
-        } else {
-          channel.hasUnsyncedLocalEdits = true;
+          const sent = this.sendBinary(encodeArticleSyncUpdate(normalizedId, update));
+          if (sent) {
+            setChannelUnsynced(channel, false);
+            return;
+          }
         }
+        setChannelUnsynced(channel, true);
       },
       handleAwarenessChange: (_changes, origin) => {
         if (this.destroyed || origin === REMOTE_ORIGIN) return;
@@ -494,6 +549,13 @@ export class BunWebSocketProvider implements BoardSyncProvider {
       awareness: channel.awareness,
       synced: channel.syncedPromise,
       isSynced: () => channel.synced,
+      hasUnsyncedEdits: () => channel.hasUnsyncedLocalEdits,
+      onSyncStateChange: (listener) => {
+        channel.syncStateListeners.add(listener);
+        return () => {
+          channel.syncStateListeners.delete(listener);
+        };
+      },
       unsubscribe: () => {
         if (released) return;
         released = true;
@@ -506,9 +568,18 @@ export class BunWebSocketProvider implements BoardSyncProvider {
     };
   }
 
+  private setArticleChannelUnsynced(channel: ArticleChannel, unsynced: boolean): void {
+    if (channel.hasUnsyncedLocalEdits === unsynced) return;
+    channel.hasUnsyncedLocalEdits = unsynced;
+    for (const listener of channel.syncStateListeners) {
+      listener(unsynced);
+    }
+  }
+
   private disposeArticleChannel(channel: ArticleChannel, notifyServer: boolean): void {
     channel.doc.off('update', channel.handleDocUpdate);
     channel.awareness.off('change', channel.handleAwarenessChange);
+    channel.syncStateListeners.clear();
     if (channel.articleId in this.localArticleCarets) {
       delete this.localArticleCarets[channel.articleId];
       this.publishLocalArticleCarets();
@@ -633,7 +704,8 @@ export class BunWebSocketProvider implements BoardSyncProvider {
       if (this.destroyed || !this.shouldReconnect) return;
 
       if (error instanceof CollaborationApiError && (error.status === 401 || error.status === 403)) {
-        this.handleFatalAccessFailure(error.code ?? 'access_revoked', error.message);
+        const defaultCode = error.status === 401 ? 'unauthorized' : 'access_revoked';
+        this.handleFatalAccessFailure(error.code ?? defaultCode, error.message);
         return;
       }
 
@@ -772,8 +844,12 @@ export class BunWebSocketProvider implements BoardSyncProvider {
     this.stopHeartbeat();
     this.closeActiveSocket(1000, reason);
 
-    const hasUnsyncedChanges = this.store.hasUnsyncedLocalChanges();
-    const unsyncedCount = Math.max(this.state.unsyncedLocalEditCount, hasUnsyncedChanges ? 1 : 0);
+    const hasUnsyncedBoardChanges = this.store.hasUnsyncedLocalChanges();
+    const unsyncedArticleCount = this.getUnsyncedArticleCount();
+    const hasUnsyncedChanges = hasUnsyncedBoardChanges || unsyncedArticleCount > 0;
+    const unsyncedCount =
+      Math.max(this.state.unsyncedLocalEditCount, hasUnsyncedBoardChanges ? 1 : 0) +
+      unsyncedArticleCount;
 
     this.store.setPermissionState({
       role: 'viewer',
@@ -861,10 +937,12 @@ export class BunWebSocketProvider implements BoardSyncProvider {
       }
       if (encoding.length(replyEncoder) > 0) {
         const replyBytes = encoding.toUint8Array(replyEncoder);
-        this.sendBinary(encodePrefixedFrame(CollabFrameType.BOARD_SYNC, replyBytes));
-        this.store.markSynced();
-        if (this.state.unsyncedLocalEditCount > 0) {
-          this.updateState({ unsyncedLocalEditCount: 0 });
+        const sent = this.sendBinary(encodePrefixedFrame(CollabFrameType.BOARD_SYNC, replyBytes));
+        if (sent) {
+          this.store.markSynced();
+          if (this.state.unsyncedLocalEditCount > 0) {
+            this.updateState({ unsyncedLocalEditCount: 0 });
+          }
         }
       }
       return;
@@ -888,12 +966,14 @@ export class BunWebSocketProvider implements BoardSyncProvider {
         // If we reconnected with offline edits and hold an edit seat, ensure diff is pushed & marked synced.
         if (this.canWrite() && this.store.hasUnsyncedLocalChanges()) {
           const unsynced = this.store.getUnsyncedUpdate();
-          if (!isEmptyYjsUpdate(unsynced)) {
-            this.sendBinary(encodeBoardSyncUpdate(unsynced));
-          }
-          this.store.markSynced();
-          if (this.state.unsyncedLocalEditCount > 0) {
-            this.updateState({ unsyncedLocalEditCount: 0 });
+          const sent = isEmptyYjsUpdate(unsynced)
+            ? true
+            : this.sendBinary(encodeBoardSyncUpdate(unsynced));
+          if (sent) {
+            this.store.markSynced();
+            if (this.state.unsyncedLocalEditCount > 0) {
+              this.updateState({ unsyncedLocalEditCount: 0 });
+            }
           }
         }
       }
@@ -926,8 +1006,12 @@ export class BunWebSocketProvider implements BoardSyncProvider {
         return;
       }
       if (encoding.length(replyEncoder) > 0) {
-        this.sendBinary(encodeArticleSyncFrame(channel.articleId, encoding.toUint8Array(replyEncoder)));
-        channel.hasUnsyncedLocalEdits = false;
+        const sent = this.sendBinary(
+          encodeArticleSyncFrame(channel.articleId, encoding.toUint8Array(replyEncoder)),
+        );
+        if (sent) {
+          this.setArticleChannelUnsynced(channel, false);
+        }
       }
       return;
     }
@@ -942,15 +1026,26 @@ export class BunWebSocketProvider implements BoardSyncProvider {
       if (!isEmptyYjsUpdate(update)) {
         Y.applyUpdate(channel.doc, update, REMOTE_ORIGIN);
       }
-      if (msgType === syncProtocol.messageYjsSyncStep2 && !channel.synced) {
-        channel.synced = true;
-        channel.resolveSynced();
+      if (msgType === syncProtocol.messageYjsSyncStep2) {
+        if (!channel.synced) {
+          channel.synced = true;
+          channel.resolveSynced();
+        }
+        if (this.canWrite() && channel.hasUnsyncedLocalEdits) {
+          const articleUpdate = Y.encodeStateAsUpdate(channel.doc);
+          const sent = isEmptyYjsUpdate(articleUpdate)
+            ? true
+            : this.sendBinary(encodeArticleSyncUpdate(channel.articleId, articleUpdate));
+          if (sent) {
+            this.setArticleChannelUnsynced(channel, false);
+          }
+        }
       }
     }
   }
 
   private handleControlFrame(frame: Uint8Array): void {
-    const event = decodeControlFrame(frame);
+    const event = decodeControlFrame(frame) as ExtendedCollabControlEvent | null;
     if (!event) return;
 
     switch (event.type) {
@@ -958,6 +1053,17 @@ export class BunWebSocketProvider implements BoardSyncProvider {
       case 'room_state':
         this.applyAuthoritativeSessionState(event);
         break;
+      case 'board_saved': {
+        const savedEvent = event as BoardSavedControlEvent;
+        if (
+          typeof savedEvent.revision === 'number' &&
+          Number.isInteger(savedEvent.revision) &&
+          savedEvent.revision > 0
+        ) {
+          this.options.onBoardRevision?.(savedEvent.revision, savedEvent.boardId ?? this.boardId);
+        }
+        break;
+      }
       case 'seat_status_changed':
         this.applySeatStatusChanged(event);
         break;
@@ -998,8 +1104,11 @@ export class BunWebSocketProvider implements BoardSyncProvider {
     }
   }
 
-  private applyAuthoritativeSessionState(event: SessionReadyControlEvent | RoomStateControlEvent): void {
+  private applyAuthoritativeSessionState(
+    event: ExtendedSessionReadyControlEvent | ExtendedRoomStateControlEvent,
+  ): void {
     const previousEffectiveMode = this.state.effectiveMode;
+    const previousSeatMode = this.state.seatMode;
     const nextEffectiveMode = event.effectiveMode ?? resolveEffectiveMode(event.role, event.seatMode);
     const activeEditorCount = event.activeEditorCount ?? event.seatCount ?? 0;
     const maxConcurrentEditors =
@@ -1009,8 +1118,20 @@ export class BunWebSocketProvider implements BoardSyncProvider {
       (event.seatMode === 'readonly_overflow' &&
         (maxConcurrentEditors === null || activeEditorCount < maxConcurrentEditors));
 
-    const hasUnsyncedChanges = this.store.hasUnsyncedLocalChanges();
-    const unsyncedCount = Math.max(this.state.unsyncedLocalEditCount, hasUnsyncedChanges ? 1 : 0);
+    const hasUnsyncedBoardChanges = this.store.hasUnsyncedLocalChanges();
+    const unsyncedArticleCount = this.getUnsyncedArticleCount();
+    const hasUnsyncedChanges = hasUnsyncedBoardChanges || unsyncedArticleCount > 0;
+    const unsyncedCount =
+      Math.max(this.state.unsyncedLocalEditCount, hasUnsyncedBoardChanges ? 1 : 0) +
+      unsyncedArticleCount;
+
+    if (
+      typeof event.revision === 'number' &&
+      Number.isInteger(event.revision) &&
+      event.revision > 0
+    ) {
+      this.options.onBoardRevision?.(event.revision, event.boardId ?? this.boardId);
+    }
 
     this.store.setPermissionState({
       role: event.role,
@@ -1047,6 +1168,10 @@ export class BunWebSocketProvider implements BoardSyncProvider {
     });
     this.flushAwarenessNow();
 
+    if (previousSeatMode === 'readonly_overflow' && event.seatMode === 'editing' && this.canWrite()) {
+      this.flushBufferedEditsOnSeatPromotion();
+    }
+
     // If the user edited offline and came back downgraded to a non-editable role, protect their edits (AC-06).
     if (
       previousEffectiveMode === 'edit' &&
@@ -1064,6 +1189,7 @@ export class BunWebSocketProvider implements BoardSyncProvider {
   }
 
   private applySeatStatusChanged(event: SeatStatusChangedControlEvent): void {
+    const previousSeatMode = this.state.seatMode;
     const nextEffectiveMode = event.effectiveMode ?? resolveEffectiveMode(this.state.role, event.seatMode);
     const activeEditorCount = event.activeEditorCount ?? event.seatCount ?? this.state.activeEditorCount;
     const maxConcurrentEditors =
@@ -1089,6 +1215,37 @@ export class BunWebSocketProvider implements BoardSyncProvider {
     });
 
     this.updateLocalPresence({ seatMode: event.seatMode });
+
+    if (previousSeatMode === 'readonly_overflow' && event.seatMode === 'editing' && this.canWrite()) {
+      this.flushBufferedEditsOnSeatPromotion();
+    }
+  }
+
+  private flushBufferedEditsOnSeatPromotion(): void {
+    if (!this.isSocketOpen() || !this.canWrite()) return;
+
+    this.sendBinary(encodeBoardSyncStep1(this.store.doc));
+    const boardUpdate = this.store.encodeStateAsUpdate();
+    if (!isEmptyYjsUpdate(boardUpdate)) {
+      const sent = this.sendBinary(encodeBoardSyncUpdate(boardUpdate));
+      if (sent) {
+        this.store.markSynced();
+        if (this.state.unsyncedLocalEditCount !== 0) {
+          this.updateState({ unsyncedLocalEditCount: 0 });
+        }
+      }
+    }
+
+    for (const channel of this.articleChannels.values()) {
+      this.sendBinary(encodeArticleSyncStep1(channel.articleId, channel.doc));
+      const articleUpdate = Y.encodeStateAsUpdate(channel.doc);
+      if (!isEmptyYjsUpdate(articleUpdate)) {
+        const sent = this.sendBinary(encodeArticleSyncUpdate(channel.articleId, articleUpdate));
+        if (sent) {
+          this.setArticleChannelUnsynced(channel, false);
+        }
+      }
+    }
   }
 
   private applyPermissionChanged(event: PermissionChangedControlEvent): void {
@@ -1098,9 +1255,14 @@ export class BunWebSocketProvider implements BoardSyncProvider {
     }
 
     const wasEditable = this.state.effectiveMode === 'edit';
+    const previousSeatMode = this.state.seatMode;
     const nextEffectiveMode = event.effectiveMode ?? resolveEffectiveMode(event.role, event.seatMode);
-    const hasUnsyncedChanges = this.store.hasUnsyncedLocalChanges();
-    const unsyncedCount = Math.max(this.state.unsyncedLocalEditCount, hasUnsyncedChanges ? 1 : 0);
+    const hasUnsyncedBoardChanges = this.store.hasUnsyncedLocalChanges();
+    const unsyncedArticleCount = this.getUnsyncedArticleCount();
+    const hasUnsyncedChanges = hasUnsyncedBoardChanges || unsyncedArticleCount > 0;
+    const unsyncedCount =
+      Math.max(this.state.unsyncedLocalEditCount, hasUnsyncedBoardChanges ? 1 : 0) +
+      unsyncedArticleCount;
 
     this.store.setPermissionState({
       role: event.role,
@@ -1121,6 +1283,10 @@ export class BunWebSocketProvider implements BoardSyncProvider {
 
     this.updateLocalPresence({ role: event.role, seatMode: event.seatMode });
 
+    if (previousSeatMode === 'readonly_overflow' && event.seatMode === 'editing' && this.canWrite()) {
+      this.flushBufferedEditsOnSeatPromotion();
+    }
+
     if (wasEditable && nextEffectiveMode !== 'edit') {
       this.options.onPermissionDowngraded?.({
         role: event.role,
@@ -1136,14 +1302,16 @@ export class BunWebSocketProvider implements BoardSyncProvider {
   private handleLocalBoardUpdate(update: Uint8Array): void {
     if (this.destroyed || isEmptyYjsUpdate(update)) return;
     if (this.isSocketOpen() && this.canWrite()) {
-      this.sendBinary(encodeBoardSyncUpdate(update));
-      this.store.markSynced();
-      if (this.state.unsyncedLocalEditCount !== 0) {
-        this.updateState({ unsyncedLocalEditCount: 0 });
+      const sent = this.sendBinary(encodeBoardSyncUpdate(update));
+      if (sent) {
+        this.store.markSynced();
+        if (this.state.unsyncedLocalEditCount !== 0) {
+          this.updateState({ unsyncedLocalEditCount: 0 });
+        }
+        return;
       }
-    } else {
-      this.updateState({ unsyncedLocalEditCount: this.state.unsyncedLocalEditCount + 1 });
     }
+    this.updateState({ unsyncedLocalEditCount: this.state.unsyncedLocalEditCount + 1 });
   }
 
   private sendArticleSubscribeHandshake(channel: ArticleChannel): void {

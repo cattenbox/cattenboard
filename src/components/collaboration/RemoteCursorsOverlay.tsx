@@ -71,17 +71,19 @@ export function RemoteCursorsOverlay({
     [presences, currentUserId],
   );
 
-  // Tick every 1.5s only while there are remote cursors and no external `now` clock is injected
+  const hasAnyCursor = remotePresences.some((presence) => presence.cursor !== null);
+
+  // Tick every 1.5s while at least one remote cursor exists.
+  // CRITICAL: Do NOT depend on `remotePresences` here — otherwise every 40ms mouse move
+  // by Peer A resets the interval and Peer B's stationary cursor never fades out!
   useEffect(() => {
-    if (now !== undefined) return;
-    const hasCursors = remotePresences.some((presence) => presence.cursor !== null);
-    if (!hasCursors) return;
+    if (now !== undefined || !hasAnyCursor) return;
 
     const interval = setInterval(() => {
       setLiveNow(Date.now());
     }, 1500);
     return () => clearInterval(interval);
-  }, [now, remotePresences]);
+  }, [now, hasAnyCursor]);
 
   const shapeById = useMemo(() => {
     const map = new Map<string, BoardShape>();

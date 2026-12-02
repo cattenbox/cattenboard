@@ -9,9 +9,28 @@ type AuthPanelProps = {
   t: Messages;
 };
 
-function sanitizeRedirectUrl(raw?: string): string {
-  if (!raw || !raw.startsWith('/') || raw.startsWith('//')) return '/app';
-  return raw;
+export function sanitizeRedirectUrl(raw?: string): string {
+  if (!raw || typeof raw !== 'string') return '/app';
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    /^\/\\/.test(trimmed) ||
+    trimmed.includes('\\') ||
+    /[\u0000-\u001F\u007F]/.test(trimmed)
+  ) {
+    return '/app';
+  }
+  try {
+    const parsed = new URL(trimmed, 'https://example.com');
+    if (parsed.origin !== 'https://example.com') {
+      return '/app';
+    }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return '/app';
+  }
 }
 
 export function AuthPanel({

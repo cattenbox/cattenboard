@@ -77,6 +77,17 @@ export function compareIndexedShapes(a: IndexedBoardShape, b: IndexedBoardShape)
   return compareSortKeys(a.shape.id, b.shape.id);
 }
 
+/** Returns true if `key` is accepted by `fractional-indexing` without throwing. */
+export function isValidSortKey(key: string): boolean {
+  if (!key || key.length === 0) return false;
+  try {
+    generateKeyBetween(key, null);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Generates `count` strictly increasing fractional-indexing keys between `prevKey`
  * and `nextKey`. Safely handles malformed or colliding bounds without throwing.
@@ -89,13 +100,33 @@ export function generateSortKeysBetween(
   if (count <= 0) return [];
   const lower = prevKey && prevKey.length > 0 ? prevKey : null;
   const upper = nextKey && nextKey.length > 0 ? nextKey : null;
+
+  const tryGenerate = (a: string | null, b: string | null): string[] | null => {
+    try {
+      return count === 1 ? [generateKeyBetween(a, b)] : generateNKeysBetween(a, b, count);
+    } catch {
+      return null;
+    }
+  };
+
   if (lower !== null && upper !== null && compareSortKeys(lower, upper) >= 0) {
     // Fallback when concurrent peers produced identical keys: generate after `lower`.
-    return generateNKeysBetween(lower, null, count);
+    return tryGenerate(lower, null) ?? generateNKeysBetween(null, null, count);
   }
-  return count === 1
-    ? [generateKeyBetween(lower, upper)]
-    : generateNKeysBetween(lower, upper, count);
+
+  const direct = tryGenerate(lower, upper);
+  if (direct) return direct;
+
+  // Deterministic fallback when one or both bounds are malformed external `_z` keys.
+  if (lower !== null) {
+    const afterLower = tryGenerate(lower, null);
+    if (afterLower) return afterLower;
+  }
+  if (upper !== null) {
+    const beforeUpper = tryGenerate(null, upper);
+    if (beforeUpper) return beforeUpper;
+  }
+  return generateNKeysBetween(null, null, count);
 }
 
 // ── Per-shape-type field registries ──
@@ -1010,7 +1041,7 @@ export function computeMinimalSortKeyAssignments(
   nextIds.forEach((id, targetIdx) => {
     const oldIdx = existingIndexById.get(id);
     const sortKey = existingKeyById.get(id);
-    if (oldIdx !== undefined && sortKey !== undefined) {
+    if (oldIdx !== undefined && sortKey !== undefined && isValidSortKey(sortKey)) {
       candidates.push({ targetIdx, id, oldIdx, sortKey });
     }
   });

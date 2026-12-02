@@ -8,6 +8,7 @@ import {
   Hand,
   ImagePlus,
   Lock,
+  MessageSquarePlus,
   Minus,
   LockOpen,
   MousePointer2,
@@ -32,6 +33,9 @@ type ToolbarProps = {
   onImageInsert: () => void;
   onArticleInsert: () => void;
   readOnly?: boolean;
+  canComment?: boolean;
+  placingComment?: boolean;
+  onTogglePlacingComment?: () => void;
 };
 
 const tools: Array<{ id: Tool; icon: ComponentType<{ size?: number }> }> = [
@@ -49,7 +53,19 @@ const tools: Array<{ id: Tool; icon: ComponentType<{ size?: number }> }> = [
   { id: 'eraser', icon: Eraser },
 ];
 
-export function Toolbar({ activeTool, t, onToolChange, toolLocked, onToolLockChange, onImageInsert, onArticleInsert, readOnly = false }: ToolbarProps) {
+export function Toolbar({
+  activeTool,
+  t,
+  onToolChange,
+  toolLocked,
+  onToolLockChange,
+  onImageInsert,
+  onArticleInsert,
+  readOnly = false,
+  canComment = false,
+  placingComment = false,
+  onTogglePlacingComment,
+}: ToolbarProps) {
   const visibleTools = readOnly ? tools.filter((tool) => tool.id === 'hand') : tools;
 
   return (
@@ -123,6 +139,31 @@ export function Toolbar({ activeTool, t, onToolChange, toolLocked, onToolLockCha
           <motion.div whileHover={{ scale: 1.08 }} whileTap={{ scale: 0.94 }} className="size-9">
             <Button className="size-full rounded-lg text-slate-700 dark:text-slate-355 hover:bg-transparent hover:text-[color:var(--theme)]" variant="ghost" size="icon" type="button" title={t.insertArticle} aria-label={t.insertArticle} onClick={onArticleInsert}>
               <FileText size={18} />
+            </Button>
+          </motion.div>
+        </>
+      ) : null}
+
+      {canComment && onTogglePlacingComment ? (
+        <>
+          <div className="my-1 h-px bg-slate-200 dark:bg-slate-800" />
+          <motion.div whileHover={{ scale: 1.08 }} whileTap={{ scale: 0.94 }} className="size-9">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              data-slot="toolbar-comment-pin-button"
+              title={t.placeCommentPin}
+              aria-label={t.placeCommentPin}
+              aria-pressed={placingComment}
+              onClick={onTogglePlacingComment}
+              className={`size-full rounded-lg hover:bg-transparent hover:text-[color:var(--theme)] ${
+                placingComment
+                  ? 'border border-[rgba(var(--theme-rgb),0.25)] bg-[rgba(var(--theme-rgb),0.12)] text-[color:var(--theme)]'
+                  : 'text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              <MessageSquarePlus size={18} />
             </Button>
           </motion.div>
         </>

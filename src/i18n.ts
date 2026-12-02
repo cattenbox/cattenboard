@@ -677,6 +677,7 @@ export const messages = {
     noBoardVersions: 'No saved checkpoints yet. Save the board to create one.',
     comments: 'Comments',
     toggleComments: 'Pin comments',
+    placeCommentPin: 'Add comment pin',
     addCommentHint: 'Click anywhere on the canvas to drop a comment pin.',
     commentPlaceholder: 'Write a comment...',
     postComment: 'Post',
@@ -774,6 +775,8 @@ export const messages = {
     collabPublicLegacySectionTitle: 'Public board showcase',
     collabPremiumBadge: 'Premium',
     collabActionFailed: 'Could not complete action. Please try again.',
+    collabSharedWithMe: 'Shared with me',
+    collabSharedWithMeEmpty: 'No boards have been shared with you yet.',
   },
   zh: {
     appTitle: '未命名画板',
@@ -1451,6 +1454,7 @@ export const messages = {
     noBoardVersions: '暂无历史检查点，保存画板后将自动生成。',
     comments: '图钉评论',
     toggleComments: '图钉评论',
+    placeCommentPin: '添加评论图钉',
     addCommentHint: '在画布任意位置点击即可放置评论图钉。',
     commentPlaceholder: '输入评论内容...',
     postComment: '发布',
@@ -1548,6 +1552,8 @@ export const messages = {
     collabPublicLegacySectionTitle: '公开画板展示',
     collabPremiumBadge: 'Premium',
     collabActionFailed: '操作失败，请稍后重试。',
+    collabSharedWithMe: '与我共享',
+    collabSharedWithMeEmpty: '暂时还没有共享给你的画板。',
   },
 } as const;
 

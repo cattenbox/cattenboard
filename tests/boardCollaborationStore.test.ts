@@ -856,9 +856,11 @@ describe('BoardCollaborationStore: ephemeral drag preview, throttling & live con
       );
     }
 
-    // Immediate local 60fps preview reflects step 15
-    const localPreviewBox = storeA.getShapeById('box-a');
+    // Immediate local 60fps rendered preview reflects step 15, while canonical Y.Doc stays untouched!
+    const localPreviewBox = storeA.getRenderedShapeById('box-a');
     expect(localPreviewBox && 'x' in localPreviewBox ? [localPreviewBox.x, localPreviewBox.y] : null).toEqual([150, 75]);
+    const canonicalBoxA = storeA.getShapeById('box-a');
+    expect(canonicalBoxA && 'x' in canonicalBoxA ? [canonicalBoxA.x, canonicalBoxA.y] : null).toEqual([0, 0]);
     // ZERO Y.Doc transactions or undo steps during preview!
     expect(localUpdates).toHaveLength(0);
     expect(storeA.canUndo()).toBe(false);
@@ -870,11 +872,14 @@ describe('BoardCollaborationStore: ephemeral drag preview, throttling & live con
     expect(ephemeralEmits.length).toBe(2);
     expect(ephemeralEmits[1].dragging?.['box-a']).toMatchObject({ x: 150, y: 75 });
 
-    // On remote Store B, box-a renders at ephemeral (150, 75) and connector dynamically follows!
-    const remoteBoxA = storeB.getShapeById('box-a');
+    // On remote Store B, box-a renders at ephemeral (150, 75) and connector dynamically follows,
+    // while canonical storeB.getShapes() remains untouched at (0, 0) so B cannot accidentally commit A's drag!
+    const remoteBoxA = storeB.getRenderedShapeById('box-a');
     expect(remoteBoxA && 'x' in remoteBoxA ? [remoteBoxA.x, remoteBoxA.y] : null).toEqual([150, 75]);
-    const remoteConnector = storeB.getShapeById('edge-ab') as ConnectorShape;
-    const computedPoints = getConnectorPointsForShapes(remoteConnector, storeB.getShapes());
+    const remoteCanonicalBoxA = storeB.getShapeById('box-a');
+    expect(remoteCanonicalBoxA && 'x' in remoteCanonicalBoxA ? [remoteCanonicalBoxA.x, remoteCanonicalBoxA.y] : null).toEqual([0, 0]);
+    const remoteConnector = storeB.getRenderedShapeById('edge-ab') as ConnectorShape;
+    const computedPoints = getConnectorPointsForShapes(remoteConnector, storeB.getRenderedShapes());
     // box-a right midpoint is now (150 + 100, 75 + 30) = (250, 105); box-b left midpoint is (300, 30)
     expect(computedPoints).toEqual([250, 105, 300, 30]);
 

@@ -2,9 +2,17 @@ import type { JSONContent } from '@tiptap/core';
 import { DEFAULT_BOARD_STYLE } from '@/features/board/defaultStyle';
 import {
   BunWebSocketProvider,
+  flushBoard,
   useBoardCollaborationStore,
   type CollabRoomRuntimeState,
 } from '@/features/collaboration';
+import {
+  resolveCallerWorkspaceId,
+  resolveRecoveryCopyWorkspaceScope,
+  shouldFlushInsteadOfRestPut,
+  shouldPreserveLocalShapesOn404,
+  shouldSkipRemoteBoardLoad,
+} from '@/features/collaboration/boardLoadGuards';
 import { applyStylePatch } from '@/features/board/shapeStyle';
 import { isTextBearingShape } from '@/features/board/shapeKinds';
 import { useAppAuth } from '@/lib/appAuth';
@@ -20,6 +28,8 @@ import { AgentSelect } from '@/features/agents/components/AgentSelect';
 import { ArticleInsertModal } from './components/ArticleInsertModal';
 import { BoardShareModalHost } from './components/collaboration/BoardShareModalHost';
 import {
+  buildLocalViewportPresence,
+  computeFollowedViewportPosition,
   UnsyncedRecoveryDialog,
   type CollaborationConnectionStatus,
   type FollowedCollaboratorInfo,
@@ -192,22 +202,30 @@ export function App() {
     pngExporterRef.current = exporter;
   }, []);
   const currentBoardIdRef = useRef(boardId);
+  const pendingLocalBoardIdRef = useRef<string | null>(null);
+  const serverPersistedBoardIdsRef = useRef<Set<string>>(new Set());
   const routeBoardLoadRef = useRef<string | undefined>(undefined);
+  const tRef = useRef(t);
+  tRef.current = t;
   const openBoardByIdRef = useRef<(boardId: string, scope?: { boardOwnerId?: string; shareToken?: string }) => void>(() => {});
   const resolveBoardConflictRef = useRef<{ overwrite: () => void; loadLatest: () => void }>({
     overwrite: () => {},
     loadLatest: () => {},
   });
 
+  const callerWorkspaceId = resolveCallerWorkspaceId(isSignedIn, orgId, workspaceId);
+
   const getActiveWorkspaceToken = useCallback(() => {
-    return workspaceId && workspaceId !== 'default'
-      ? getToken({ organizationId: workspaceId, skipCache: true })
+    return orgId && orgId !== 'default'
+      ? getToken({ organizationId: orgId, skipCache: true })
       : getToken();
-  }, [getToken, workspaceId]);
+  }, [getToken, orgId]);
 
   useEffect(() => {
-    if (isSignedIn && orgId && workspaceId !== orgId) {
-      setWorkspaceId(orgId);
+    if (!isSignedIn) return;
+    const ownWorkspace = orgId || 'default';
+    if (workspaceId !== ownWorkspace) {
+      setWorkspaceId(ownWorkspace);
       setProjectId('default');
     }
   }, [isSignedIn, orgId, workspaceId]);
@@ -306,6 +324,7 @@ export function App() {
   const {
     store: collaborationStore,
     shapes,
+    renderedShapes,
     meta: collabMeta,
     canUndo,
     canRedo,
@@ -315,7 +334,9 @@ export function App() {
     remoteSyncActive,
     remotePresences: collabRemotePresences,
     previewShapes,
+    previewShapePatches,
     commitShapes,
+    commitShapePatches,
     undoHistory,
     redoHistory,
     resetHistory,
@@ -355,12 +376,16 @@ export function App() {
       apiEndpoint,
       getToken: hasAuthAccess ? getActiveWorkspaceToken : undefined,
       boardOwnerId: collabSessionTarget.boardOwnerId,
-      workspaceId: hasAuthAccess ? workspaceId : undefined,
+      workspaceId: hasAuthAccess ? callerWorkspaceId : undefined,
       shareToken: collabSessionTarget.shareToken,
       displayName: collabDisplayName,
       avatarUrl: authAvatarUrl ?? undefined,
       onRoomStateChange: (nextState) => {
         setCollabRuntimeState(nextState);
+      },
+      onBoardRevision: (revision, revBoardId) => {
+        boardSaveClient.setRevision(revBoardId, revision);
+        serverPersistedBoardIdsRef.current.add(revBoardId);
       },
       onCommentEvent: (event) => {
         for (const listener of commentListenersRef.current) {
@@ -375,7 +400,7 @@ export function App() {
             unsyncedCount: notice.unsyncedCount,
           });
         } else {
-          notify(t.collabRecoveryDescriptionRevoked, 'warning');
+          notify(tRef.current.collabRecoveryDescriptionRevoked, 'warning');
         }
       },
       onPermissionDowngraded: (notice) => {
@@ -386,7 +411,7 @@ export function App() {
             unsyncedCount: notice.unsyncedCount,
           });
         } else {
-          notify(t.collabRoleUpdated, 'info');
+          notify(tRef.current.collabRoleUpdated, 'info');
         }
       },
     });
@@ -412,6 +437,7 @@ export function App() {
     authAvatarUrl,
     authEnabled,
     boardRouteActive,
+    callerWorkspaceId,
     canUseRealtimeApi,
     collabDisplayName,
     collabSessionTarget,
@@ -419,9 +445,6 @@ export function App() {
     getActiveWorkspaceToken,
     isSignedIn,
     notify,
-    t.collabRecoveryDescriptionRevoked,
-    t.collabRoleUpdated,
-    workspaceId,
   ]);
 
   // Keep boardName synced with remote Y.Doc meta updates.
@@ -438,13 +461,12 @@ export function App() {
   }, [collabProvider, selectedIds]);
 
   useEffect(() => {
-    collabProvider?.updateViewport({
-      x: position.x,
-      y: position.y,
-      scale,
-      width: window.innerWidth,
-      height: window.innerHeight,
-    });
+    collabProvider?.updateViewport(
+      buildLocalViewportPresence(position, scale, {
+        width: window.innerWidth,
+        height: window.innerHeight,
+      }),
+    );
   }, [collabProvider, position.x, position.y, scale]);
 
   const collabUserId = collabRuntimeState?.userId ?? userId ?? null;
@@ -516,7 +538,7 @@ export function App() {
     }
   }, [followedCollaborator, followingUserId]);
 
-  // Follow collaborator viewport smoothly when followingUserId is active (AC-05).
+  // Follow collaborator viewport smoothly using world-center conversion (AC-05).
   useEffect(() => {
     if (!followingUserId) return;
     const match = collabRemotePresences.find((item) => item.userId === followingUserId);
@@ -530,8 +552,12 @@ export function App() {
       typeof targetViewport.y === 'number' &&
       Number.isFinite(targetViewport.y)
     ) {
-      setScale(targetViewport.scale);
-      setPosition({ x: targetViewport.x, y: targetViewport.y });
+      const next = computeFollowedViewportPosition(targetViewport, {
+        width: window.innerWidth,
+        height: window.innerHeight,
+      });
+      setScale(next.scale);
+      setPosition({ x: next.x, y: next.y });
     }
   }, [collabRemotePresences, followingUserId]);
 
@@ -567,7 +593,9 @@ export function App() {
     };
   }, [position.x, position.y, scale, splitArticleId, splitPaneWidth]);
 
-  const imageOwnerId = workspaceId !== 'default' ? workspaceId : userId ?? 'anonymous';
+  const imageOwnerId =
+    activeBoardOwnerId ??
+    (callerWorkspaceId !== 'default' ? callerWorkspaceId : userId ?? 'anonymous');
   const { insertImageFiles, insertImageFromSource } = useBoardImages({
     ownerId: imageOwnerId,
     enabled: authEnabled && Boolean(apiEndpoint) && Boolean(isSignedIn) && Boolean(userId),
@@ -583,7 +611,17 @@ export function App() {
     commit: commitShapes,
     rewrite: rewriteHistory,
     markDirty: markBoardDirty,
-    upload: async (dataUrl) => boardFileClient.upload({ endpoint: apiEndpoint.replace(/\/$/, ''), dataUrl, workspaceId, ownerId: imageOwnerId, getToken: getActiveWorkspaceToken }),
+    upload: async (dataUrl) =>
+      boardFileClient.upload({
+        endpoint: apiEndpoint.replace(/\/$/, ''),
+        dataUrl,
+        workspaceId: callerWorkspaceId,
+        ownerId: imageOwnerId,
+        boardId: currentBoardIdRef.current,
+        boardOwnerId: activeBoardOwnerId,
+        shareToken: activeShareToken,
+        getToken: getActiveWorkspaceToken,
+      }),
   });
 
   const markBoardSaved = useCallback(
@@ -610,6 +648,7 @@ export function App() {
     setActiveBoardOwnerId(undefined);
     setActiveShareToken(undefined);
     setFollowingUserId(null);
+    pendingLocalBoardIdRef.current = null;
   }, []);
 
   const clearBoardConflict = useCallback(() => {
@@ -700,11 +739,22 @@ export function App() {
       setSaveStatus(mode === 'auto' ? t.autosaving : t.saving);
 
       saveBoardMutation.mutate(
-        { snapshot, mode, force },
+        {
+          snapshot,
+          mode,
+          force,
+          boardOwnerId: activeBoardOwnerId,
+          shareToken: activeShareToken,
+          workspaceId: callerWorkspaceId,
+        },
         {
           onSuccess: () => {
             clearBoardConflict();
             lastSavedBoardVersionRef.current = saveVersion;
+            serverPersistedBoardIdsRef.current.add(snapshot.boardId);
+            if (pendingLocalBoardIdRef.current === snapshot.boardId) {
+              pendingLocalBoardIdRef.current = null;
+            }
             if (boardChangeVersionRef.current === saveVersion) {
               setSaveStatus(mode === 'auto' ? t.autosaved : t.saved);
             }
@@ -729,9 +779,15 @@ export function App() {
       );
     },
     [
+      activeBoardOwnerId,
+      activeShareToken,
       apiEndpoint,
       authEnabled,
+      boardRouteActive,
+      callerWorkspaceId,
+      canUseRealtimeApi,
       clearBoardConflict,
+      collabSessionTarget,
       showBoardConflict,
       isSignedIn,
       notify,
@@ -752,11 +808,59 @@ export function App() {
       notify(authEnabled ? t.authSetupRequired : t.noDatabase, 'error');
       return false;
     }
+
+    // In live WS collaboration on a persisted board, flush server Yjs room instead of
+    // sending a stale-revision REST PUT /boards/:id that would trigger 409 board_conflict.
+    if (
+      shouldFlushInsteadOfRestPut({
+        remoteSyncActive,
+        wsStatus: collabProviderRef.current?.getState().status,
+        isPersistedOnServer: serverPersistedBoardIdsRef.current.has(boardId),
+      })
+    ) {
+      try {
+        const res = await flushBoard(
+          { apiEndpoint, getToken: getActiveWorkspaceToken },
+          boardId,
+          {
+            workspaceId: callerWorkspaceId,
+            boardOwnerId: activeBoardOwnerId,
+            shareToken: activeShareToken,
+          },
+        );
+        if (typeof res.revision === 'number') {
+          boardSaveClient.setRevision(boardId, res.revision);
+        }
+        return true;
+      } catch (error) {
+        const status =
+          error && typeof error === 'object' && 'status' in error
+            ? (error as { status?: number }).status
+            : undefined;
+        // Gracefully ignore 404 if the room has no pending projection flush needed.
+        if (status === 404) {
+          return true;
+        }
+        notify(t.saveFailed, 'error');
+        return false;
+      }
+    }
+
     const saveVersion = boardChangeVersionRef.current;
     try {
-      await saveBoardMutation.mutateAsync({ snapshot, mode: 'manual' });
+      await saveBoardMutation.mutateAsync({
+        snapshot,
+        mode: 'manual',
+        boardOwnerId: activeBoardOwnerId,
+        shareToken: activeShareToken,
+        workspaceId: callerWorkspaceId,
+      });
       clearBoardConflict();
       lastSavedBoardVersionRef.current = saveVersion;
+      serverPersistedBoardIdsRef.current.add(snapshot.boardId);
+      if (pendingLocalBoardIdRef.current === snapshot.boardId) {
+        pendingLocalBoardIdRef.current = null;
+      }
       if (boardChangeVersionRef.current === saveVersion) setSaveStatus(t.saved);
       return true;
     } catch (error) {
@@ -767,7 +871,26 @@ export function App() {
       notify(t.saveFailed, 'error');
       return false;
     }
-  }, [apiEndpoint, authEnabled, clearBoardConflict, isSignedIn, notify, saveBoardMutation, showBoardConflict, snapshot, t.authSetupRequired, t.noDatabase, t.saveFailed, t.saved]);
+  }, [
+    activeBoardOwnerId,
+    activeShareToken,
+    apiEndpoint,
+    authEnabled,
+    boardId,
+    callerWorkspaceId,
+    clearBoardConflict,
+    getActiveWorkspaceToken,
+    isSignedIn,
+    notify,
+    remoteSyncActive,
+    saveBoardMutation,
+    showBoardConflict,
+    snapshot,
+    t.authSetupRequired,
+    t.noDatabase,
+    t.saveFailed,
+    t.saved,
+  ]);
 
   useEffect(() => {
     if (!authEnabled || !apiEndpoint || !isSignedIn) return undefined;
@@ -787,11 +910,16 @@ export function App() {
     nextSnapshot: BoardSnapshot,
     nextBoardId = nextSnapshot.boardId || boardId,
   ) => {
-    const nextWorkspaceId = nextSnapshot.workspaceId || 'default';
+    // Never overwrite the caller's own workspaceId with a foreign board's workspaceId!
+    const nextWorkspaceId = isSignedIn
+      ? callerWorkspaceId
+      : nextSnapshot.workspaceId || 'default';
     const nextProjectId = nextSnapshot.projectId || 'default';
     const nextBoardName = nextSnapshot.name || t.appTitle;
     applyBoardId(nextBoardId);
-    setWorkspaceId(nextWorkspaceId);
+    if (!isSignedIn) {
+      setWorkspaceId(nextWorkspaceId);
+    }
     setProjectId(nextProjectId);
     setBoardName(nextBoardName);
     resetHistory(nextSnapshot.shapes, {
@@ -821,9 +949,12 @@ export function App() {
     if (scope?.boardOwnerId) params.set('owner', scope.boardOwnerId);
     if (scope?.shareToken) params.set('share', scope.shareToken);
     const query = params.toString() ? `?${params.toString()}` : '';
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    if (scope?.shareToken) headers['X-Share-Token'] = scope.shareToken;
     const response = await fetch(
       `${apiEndpoint.replace(/\/$/, '')}/boards/${encodeURIComponent(targetBoardId)}${query}`,
-      { headers: token ? { Authorization: `Bearer ${token}` } : undefined },
+      { headers: Object.keys(headers).length > 0 ? headers : undefined },
     );
     if (response.status === 404) return undefined;
     if (response.status === 401 || response.status === 403) {
@@ -856,6 +987,7 @@ export function App() {
       if (!saved) throw new Error('No saved board');
 
       boardSaveClient.setRevision(targetBoardId, saved.revision);
+      serverPersistedBoardIdsRef.current.add(targetBoardId);
       restoreSnapshot(saved.snapshot, targetBoardId);
       notify(t.loaded, 'success');
     } catch {
@@ -872,6 +1004,19 @@ export function App() {
     const nextOwnerId = scope?.boardOwnerId;
     const nextShareToken = scope?.shareToken;
     const loadKey = `${targetBoardId}|${nextOwnerId ?? ''}|${nextShareToken ?? ''}`;
+
+    if (
+      shouldSkipRemoteBoardLoad({
+        targetBoardId,
+        pendingLocalBoardId: pendingLocalBoardIdRef.current,
+        currentBoardId: currentBoardIdRef.current,
+        collabSessionTarget,
+        nextOwnerId,
+        nextShareToken,
+      })
+    ) {
+      return;
+    }
 
     setActiveBoardOwnerId(nextOwnerId);
     setActiveShareToken(nextShareToken);
@@ -892,14 +1037,6 @@ export function App() {
     }
 
     if (routeBoardLoadRef.current === loadKey) return;
-    if (
-      targetBoardId === currentBoardIdRef.current &&
-      collabSessionTarget?.boardId === targetBoardId &&
-      collabSessionTarget?.boardOwnerId === nextOwnerId &&
-      collabSessionTarget?.shareToken === nextShareToken
-    ) {
-      return;
-    }
 
     routeBoardLoadRef.current = loadKey;
     setSaveStatus(t.loading);
@@ -908,15 +1045,16 @@ export function App() {
       if (routeBoardLoadRef.current !== loadKey) return;
 
       if (saved) {
+        pendingLocalBoardIdRef.current = null;
         boardSaveClient.setRevision(targetBoardId, saved.revision);
+        serverPersistedBoardIdsRef.current.add(targetBoardId);
         // Hydrate board metadata & viewport locally, but leave Y.Doc shapes empty so
         // BunWebSocketProvider's SyncStep2 from the authoritative RoomManager populates
         // the CRDT without creating duplicate client-side Y.Map items (AC-01 / AC-07).
-        const nextWorkspaceId = saved.snapshot.workspaceId || 'default';
+        // CRITICAL: Never overwrite caller's global workspaceId with a foreign board's workspaceId!
         const nextProjectId = saved.snapshot.projectId || 'default';
         const nextBoardName = saved.snapshot.name || t.appTitle;
         applyBoardId(targetBoardId);
-        setWorkspaceId(nextWorkspaceId);
         setProjectId(nextProjectId);
         setBoardName(nextBoardName);
         collaborationStore.reinitializeForRemoteSync();
@@ -936,23 +1074,36 @@ export function App() {
       } else {
         boardSaveClient.setRevision(targetBoardId, undefined);
         setCollabSessionTarget(null);
-        restoreSnapshot(
-          {
-            version: 1,
-            boardId: targetBoardId,
-            workspaceId,
-            projectId,
-            name: t.appTitle,
-            savedAt: new Date().toISOString(),
-            language,
-            shapes: [],
-            viewport: {
-              scale: 1,
-              position: { x: window.innerWidth / 2 - 60, y: window.innerHeight / 2 + 24 },
-            },
-          },
+        // If this board was created/imported locally and hasn't autosaved yet, preserve its shapes!
+        const preserveLocal = shouldPreserveLocalShapesOn404({
           targetBoardId,
-        );
+          currentBoardId: currentBoardIdRef.current,
+          pendingLocalBoardId: pendingLocalBoardIdRef.current,
+          hasUnsavedLocalChanges: boardChangeVersionRef.current > lastSavedBoardVersionRef.current,
+          localShapeCount: collaborationStore.getShapes().length,
+        });
+        if (preserveLocal) {
+          setSaveStatus('');
+          markBoardDirty();
+        } else {
+          restoreSnapshot(
+            {
+              version: 1,
+              boardId: targetBoardId,
+              workspaceId: callerWorkspaceId,
+              projectId,
+              name: t.appTitle,
+              savedAt: new Date().toISOString(),
+              language,
+              shapes: [],
+              viewport: {
+                scale: 1,
+                position: { x: window.innerWidth / 2 - 60, y: window.innerHeight / 2 + 24 },
+              },
+            },
+            targetBoardId,
+          );
+        }
       }
       routeBoardLoadRef.current = undefined;
     } catch (error) {
@@ -1065,10 +1216,18 @@ export function App() {
   }) => {
     const emptyShapes: BoardShape[] = [];
     const emptyBoardId = createBoardId();
-    const nextWorkspaceId = scope?.workspaceId || 'default';
+    const nextWorkspaceId = isSignedIn
+      ? callerWorkspaceId
+      : scope?.workspaceId || 'default';
     const nextProjectId = scope?.projectId || 'default';
+    pendingLocalBoardIdRef.current = emptyBoardId;
+    setCollabSessionTarget(null);
+    setActiveBoardOwnerId(undefined);
+    setActiveShareToken(undefined);
     applyBoardId(emptyBoardId);
-    setWorkspaceId(nextWorkspaceId);
+    if (!isSignedIn) {
+      setWorkspaceId(nextWorkspaceId);
+    }
     setProjectId(nextProjectId);
     resetHistory(emptyShapes, {
       version: 1,
@@ -1137,14 +1296,20 @@ export function App() {
   };
 
   const handleRecoveryExportJson = useCallback(() => {
-    const json = collaborationStore.exportSnapshotJson({
+    const baseSnapshot = collaborationStore.exportSnapshot({
       boardId,
-      workspaceId,
+      workspaceId: callerWorkspaceId,
       projectId,
       name: boardName.trim() || t.appTitle,
       language,
       viewport: { scale, position },
     });
+    const openArticles = collabProviderRef.current?.exportOpenArticlesBackup() ?? [];
+    const payload =
+      openArticles.length > 0
+        ? { ...baseSnapshot, unsyncedArticles: openArticles }
+        : baseSnapshot;
+    const json = JSON.stringify(payload, null, 2);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -1152,7 +1317,7 @@ export function App() {
     link.download = `${sanitizeFileName(boardName)}-recovery.whiteboard.json`;
     link.click();
     URL.revokeObjectURL(url);
-  }, [boardId, boardName, collaborationStore, language, position, projectId, scale, t.appTitle, workspaceId]);
+  }, [boardId, boardName, callerWorkspaceId, collaborationStore, language, position, projectId, scale, t.appTitle]);
 
   const handleRecoverySavePersonalCopy = useCallback(async () => {
     if (!authEnabled || !apiEndpoint || !isSignedIn) {
@@ -1160,15 +1325,25 @@ export function App() {
     }
     const copyId = createBoardId();
     const copyName = `${boardName.trim() || t.appTitle} (Copy)`;
+    const writableWorkspace = resolveRecoveryCopyWorkspaceScope(orgId);
     const copySnapshot = collaborationStore.exportSnapshot({
       boardId: copyId,
-      workspaceId: 'default',
+      workspaceId: writableWorkspace ?? undefined,
       projectId: 'default',
       name: copyName,
       language,
       viewport: { scale, position },
     });
-    await saveBoardMutation.mutateAsync({ snapshot: copySnapshot, mode: 'manual', force: true });
+    await saveBoardMutation.mutateAsync({
+      snapshot: copySnapshot,
+      mode: 'manual',
+      force: true,
+      workspaceId: writableWorkspace,
+      getToken: writableWorkspace
+        ? () => getToken({ organizationId: writableWorkspace, skipCache: true })
+        : () => getToken(),
+    });
+    serverPersistedBoardIdsRef.current.add(copyId);
     collaborationStore.markSynced();
     setRecoveryDialog((prev) => ({ ...prev, open: false }));
     void navigate({ to: '/boards/$boardId', params: { boardId: copyId } });
@@ -1177,9 +1352,11 @@ export function App() {
     authEnabled,
     boardName,
     collaborationStore,
+    getToken,
     isSignedIn,
     language,
     navigate,
+    orgId,
     position,
     saveBoardMutation,
     scale,
@@ -1211,6 +1388,10 @@ export function App() {
           return;
         }
         const importedBoardId = parsed.boardId || createBoardId();
+        pendingLocalBoardIdRef.current = importedBoardId;
+        setCollabSessionTarget(null);
+        setActiveBoardOwnerId(undefined);
+        setActiveShareToken(undefined);
         restoreSnapshot({ ...parsed, boardId: importedBoardId });
         markBoardDirty();
         if (window.location.pathname.startsWith('/boards/')) {
@@ -1332,6 +1513,7 @@ export function App() {
 
   // --- Capability 2: Selection-Aware Context AI ---
   const handleAiClusterSelection = async () => {
+    if (collabReadOnly) return;
     const items = selectedShapes
       .map((shape) => {
         if (isTextBearingShape(shape) && shape.text?.trim()) {
@@ -1392,6 +1574,7 @@ export function App() {
   };
 
   const handleAiSynthesizeArticleFromSelection = async () => {
+    if (collabReadOnly) return;
     if (selectedShapes.length === 0) return;
     if (!apiEndpoint) {
       notify(t.noDatabase, 'error');
@@ -1467,6 +1650,7 @@ export function App() {
   };
 
   const handleConvertArticleSelectionToDiagram = async (plainText: string) => {
+    if (collabReadOnly) return;
     if (!plainText.trim()) return;
     if (looksLikeMermaid(plainText)) {
       const parsed = parseMermaidToShapes(plainText, getVisibleBoardCenter());
@@ -1784,12 +1968,16 @@ export function App() {
     };
     const allShapes = enforceFrameStackingOrder([...template.shapes, articleCard]);
 
+    pendingLocalBoardIdRef.current = nextBoardId;
+    setCollabSessionTarget(null);
+    setActiveBoardOwnerId(undefined);
+    setActiveShareToken(undefined);
     applyBoardId(nextBoardId);
     setBoardName(template.boardName);
     resetHistory(allShapes, {
       version: 1,
       boardId: nextBoardId,
-      workspaceId,
+      workspaceId: callerWorkspaceId,
       projectId,
       name: template.boardName,
       language,
@@ -1892,6 +2080,9 @@ export function App() {
   };
 
   const generateBoardWithAI = () => {
+    if (collabReadOnly && window.location.pathname.startsWith('/boards/') && aiBoardInsertCurrent) {
+      return;
+    }
     const prompt = aiBoardPrompt.trim();
 
     if (!apiEndpoint) {
@@ -1949,14 +2140,17 @@ export function App() {
           }
 
           const nextBoardId = createBoardId();
+          pendingLocalBoardIdRef.current = nextBoardId;
+          setCollabSessionTarget(null);
+          setActiveBoardOwnerId(undefined);
+          setActiveShareToken(undefined);
           applyBoardId(nextBoardId);
-          setWorkspaceId(workspaceId);
           setProjectId(projectId);
           setBoardName(generatedName);
           resetHistory(rawShapes, {
             version: 1,
             boardId: nextBoardId,
-            workspaceId,
+            workspaceId: callerWorkspaceId,
             projectId,
             name: generatedName,
             language,
@@ -2013,12 +2207,16 @@ export function App() {
         keywords: ['starter', 'prd', 'cornell', 'architecture'],
         onSelect: () => setTemplateGalleryOpen(true),
       },
-      {
-        id: 'ai-generate',
-        label: t.aiGenerateBoard,
-        keywords: ['ai', 'diagram', 'mindmap', 'flowchart'],
-        onSelect: () => setAiBoardOpen(true),
-      },
+      ...(!collabReadOnly
+        ? [
+            {
+              id: 'ai-generate',
+              label: t.aiGenerateBoard,
+              keywords: ['ai', 'diagram', 'mindmap', 'flowchart'],
+              onSelect: () => setAiBoardOpen(true),
+            },
+          ]
+        : []),
       {
         id: 'split-article',
         label: t.splitArticlePane,
@@ -2068,7 +2266,7 @@ export function App() {
         onSelect: () => handleLanguageChange(language === 'zh' ? 'en' : 'zh'),
       },
     ],
-    [language, t, shapes, splitArticleId],
+    [collabReadOnly, language, t, shapes, splitArticleId],
   );
 
   const handleOpenSearchResult = (result: WorkspaceSearchResult) => {
@@ -2143,6 +2341,7 @@ export function App() {
       selectedShape,
       selectedShapes,
       shapes,
+      renderedShapes,
       snapshot,
       style,
       splitArticleId,
@@ -2219,7 +2418,9 @@ export function App() {
       onImageInsert: () => setImageInsertOpen(true),
       onInsertImageFiles: insertImageFiles,
       onImport: () => importInputRef.current?.click(),
-      onAIGenerateBoard: () => setAiBoardOpen(true),
+      onAIGenerateBoard: () => {
+        if (!collabReadOnly) setAiBoardOpen(true);
+      },
       onOpenAssets: () => void navigate({ to: '/assets' }),
       onOpenBilling: () => setBillingModalOpen(true),
       onOpenShare: () => setShareOpen(true),
@@ -2231,6 +2432,8 @@ export function App() {
       onSelectionChange: setSelectedIds,
       onShapesChange: commitShapes,
       onShapesPreview: previewShapes,
+      onShapesPreviewPatches: previewShapePatches,
+      onShapesCommitPatches: commitShapePatches,
       onStyleChange: handleStyleChange,
       onTextChange: handleTextChange,
       onToolChange: setActiveTool,
@@ -2240,12 +2443,12 @@ export function App() {
       clearBoard,
       onOpenBoard: (nextBoardId: string, nextSnapshot: BoardSnapshot, revision?: number) => {
         boardSaveClient.setRevision(nextBoardId, revision);
-        if (canUseRealtimeApi && authEnabled && isSignedIn) {
-          const nextWorkspaceId = nextSnapshot.workspaceId || 'default';
+        if (revision !== undefined && canUseRealtimeApi && authEnabled && isSignedIn) {
+          pendingLocalBoardIdRef.current = null;
+          serverPersistedBoardIdsRef.current.add(nextBoardId);
           const nextProjectId = nextSnapshot.projectId || 'default';
           const nextBoardName = nextSnapshot.name || t.appTitle;
           applyBoardId(nextBoardId);
-          setWorkspaceId(nextWorkspaceId);
           setProjectId(nextProjectId);
           setBoardName(nextBoardName);
           collaborationStore.reinitializeForRemoteSync();
@@ -2258,7 +2461,16 @@ export function App() {
           markBoardSaved();
           setCollabSessionTarget({ boardId: nextBoardId });
         } else {
+          // Brand-new unsaved local board (e.g. HomeGenerationBox AI board) or offline mode:
+          // preserve all local shapes across route navigation and let autosave persist it!
+          pendingLocalBoardIdRef.current = nextBoardId;
+          setCollabSessionTarget(null);
+          setActiveBoardOwnerId(undefined);
+          setActiveShareToken(undefined);
           restoreSnapshot(nextSnapshot, nextBoardId);
+          if (revision === undefined) {
+            markBoardDirty();
+          }
         }
       },
       onUsageLimitExceeded: handleUsageLimitExceeded,
@@ -2271,13 +2483,13 @@ export function App() {
       collabEffectiveMode, collabOnlineCollaborators, collabProvider, collaborationStore,
       collabReadOnly, collabRemotePresences, collabRole, collabSeatLimit, collabSeatMode,
       collabShowSyncedFlash, collabStatus, collabUserId,
-      commentsVisible, commitShapes, createNewBoard, exportBoard, followedCollaborator, followingUserId,
+      commentsVisible, commitShapePatches, commitShapes, createNewBoard, exportBoard, followedCollaborator, followingUserId,
       handleBoardNameChange, handleClaimEditSeat, handleCursorWorldMove,
       handleLanguageChange, handleLeaveBoardRoute, handleRedo, handleStopFollowingCollaborator,
       handleStyleChange, handleSyncArticleMetaToBoard, handleTextChange, handleToggleFollowCollaborator,
       handleUndo, handleUsageLimitExceeded, insertImageFiles, isSignedIn,
       language, navigate, notify, openBoardByIdStable, parentBoardCrumb, placingComment, position,
-      presentationIndex, presenting, previewShapes, projectId, registerPngExporter, remoteSyncActive, resetView,
+      presentationIndex, presenting, previewShapePatches, previewShapes, projectId, registerPngExporter, remoteSyncActive, renderedShapes, resetView,
       saveBoard, saveStatus, scale, selectedIds, selectedShape, selectedShapes, setSelectedId,
       shapes, snapshot, splitArticleId, splitInitialDraft, splitPaneWidth, splitPendingAppend, style,
       subscribeCommentEvent, t, updateViewport, workspaceId,
@@ -2336,11 +2548,25 @@ export function App() {
           open={versionHistoryOpen}
           apiEndpoint={apiEndpoint}
           boardId={boardId}
-          workspaceId={workspaceId}
+          boardOwnerId={activeBoardOwnerId}
+          shareToken={activeShareToken}
+          workspaceId={callerWorkspaceId}
+          readOnly={collabReadOnly}
+          getToken={getActiveWorkspaceToken}
           t={t}
           onOpenChange={setVersionHistoryOpen}
           onRestoreSnapshot={(restoredSnapshot, revision) => {
             boardSaveClient.setRevision(boardId, revision);
+            if (remoteSyncActive && collabProviderRef.current?.getState().status === 'connected') {
+              // Let the server's authoritative WS 0x00 broadcast update Y.Doc without advancing local clock!
+              setBoardName(restoredSnapshot.name || t.appTitle);
+              setSelectedId(undefined);
+              setPresenting(false);
+              setSaveStatus('');
+              clearBoardConflict();
+              markBoardSaved();
+              return;
+            }
             restoreSnapshot(restoredSnapshot, boardId);
           }}
         />
@@ -2349,7 +2575,7 @@ export function App() {
           item={activeRichMedia}
           t={t}
           onClose={() => setActiveRichMedia(null)}
-          onExtractPdfSticky={handleExtractPdfSticky}
+          onExtractPdfSticky={collabReadOnly ? undefined : handleExtractPdfSticky}
         />
 
         {imageInsertOpen ? (
@@ -2379,7 +2605,8 @@ export function App() {
             apiEndpoint={apiEndpoint}
             boardId={boardId}
             boardOwnerId={activeBoardOwnerId}
-            workspaceId={workspaceId}
+            shareToken={activeShareToken}
+            workspaceId={callerWorkspaceId}
             articleCount={new Set(shapes.filter((shape) => shape.type === 'article').map((shape) => shape.articleId)).size}
             currentRole={collabRole}
             t={t}

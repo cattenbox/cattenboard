@@ -1,11 +1,47 @@
 import { CopyPlus, Download, Loader2, ShieldAlert, X } from 'lucide-react';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { showToast } from '@/lib/notifications';
 import type { Messages } from '@/i18n';
 import { cn } from '@/lib/utils';
 
 export type UnsyncedRecoveryReason = 'revoked' | 'downgraded';
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ');
+
+function getFocusableElements(container: HTMLElement | null): HTMLElement[] {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => !el.hasAttribute('disabled') && el.tabIndex !== -1,
+  );
+}
+
+/**
+ * Pure focus-trap helper computing the next element to focus on Tab / Shift+Tab.
+ */
+export function resolveNextTrappedFocus(
+  focusables: readonly HTMLElement[],
+  activeElement: Element | null,
+  shiftKey: boolean,
+): HTMLElement | null {
+  if (focusables.length === 0) return null;
+  const currentIndex = activeElement ? focusables.indexOf(activeElement as HTMLElement) : -1;
+  if (shiftKey) {
+    if (currentIndex <= 0) return focusables[focusables.length - 1];
+    return focusables[currentIndex - 1];
+  }
+  if (currentIndex === -1 || currentIndex >= focusables.length - 1) {
+    return focusables[0];
+  }
+  return focusables[currentIndex + 1];
+}
 
 export type UnsyncedRecoveryDialogProps = {
   /** Controls dialog visibility. */
@@ -41,16 +77,90 @@ export function UnsyncedRecoveryDialog({
   const [errorText, setErrorText] = useState<string | null>(null);
   const titleId = useId();
   const descriptionId = useId();
+  const backdropRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLElement>(null);
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
 
+  // Move focus into dialog on open, mark background inert, trap Tab/Shift+Tab, and restore focus on close.
   useEffect(() => {
-    if (!open || !onClose) return;
+    if (!open) return undefined;
+
+    previouslyFocusedRef.current =
+      typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+
+    const dialogEl = dialogRef.current;
+    const focusables = getFocusableElements(dialogEl);
+    if (focusables.length > 0) {
+      focusables[0].focus();
+    } else {
+      dialogEl?.focus();
+    }
+
+    // Mark sibling elements behind the backdrop inert / aria-hidden so focus cannot escape.
+    const hiddenSiblings: Array<{
+      el: HTMLElement;
+      prevInert: boolean;
+      prevAriaHidden: string | null;
+    }> = [];
+    const backdropEl = backdropRef.current;
+    const parent = backdropEl?.parentElement;
+    if (parent && backdropEl) {
+      for (const child of Array.from(parent.children)) {
+        if (child === backdropEl || !(child instanceof HTMLElement)) continue;
+        hiddenSiblings.push({
+          el: child,
+          prevInert: child.inert,
+          prevAriaHidden: child.getAttribute('aria-hidden'),
+        });
+        child.inert = true;
+        child.setAttribute('aria-hidden', 'true');
+      }
+    }
+
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && busyAction === null) {
+      if (event.key === 'Escape' && busyAction === null && onClose) {
+        event.preventDefault();
         onClose();
+        return;
+      }
+      if (event.key === 'Tab') {
+        const currentFocusables = getFocusableElements(dialogRef.current);
+        if (currentFocusables.length === 0) {
+          event.preventDefault();
+          dialogRef.current?.focus();
+          return;
+        }
+        const next = resolveNextTrappedFocus(
+          currentFocusables,
+          document.activeElement,
+          event.shiftKey,
+        );
+        if (next) {
+          event.preventDefault();
+          next.focus();
+        }
       }
     };
+
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      for (const entry of hiddenSiblings) {
+        entry.el.inert = entry.prevInert;
+        if (entry.prevAriaHidden === null) {
+          entry.el.removeAttribute('aria-hidden');
+        } else {
+          entry.el.setAttribute('aria-hidden', entry.prevAriaHidden);
+        }
+      }
+      const prev = previouslyFocusedRef.current;
+      previouslyFocusedRef.current = null;
+      if (prev && typeof prev.focus === 'function') {
+        prev.focus();
+      }
+    };
   }, [open, onClose, busyAction]);
 
   if (!open) {
@@ -92,6 +202,7 @@ export function UnsyncedRecoveryDialog({
 
   return (
     <div
+      ref={backdropRef}
       role="presentation"
       data-slot="unsynced-recovery-backdrop"
       onMouseDown={() => {
@@ -100,6 +211,8 @@ export function UnsyncedRecoveryDialog({
       className="fixed inset-0 z-[140] grid place-items-center bg-slate-950/40 p-5 backdrop-blur-sm"
     >
       <section
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}

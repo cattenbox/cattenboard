@@ -188,6 +188,13 @@ const appRoute = createRoute({
           ctx.onOpenBoard(boardId, snapshot, revision);
           void navigate({ to: '/boards/$boardId', params: { boardId } });
         }}
+        onOpenSharedBoard={(boardId, boardOwnerId) =>
+          void navigate({
+            to: '/boards/$boardId',
+            params: { boardId },
+            search: { owner: boardOwnerId },
+          })
+        }
         onImport={ctx.onImport}
         onOpenAssets={() => void navigate({ to: '/assets' })}
         onOpenBilling={ctx.onOpenBilling}
@@ -359,6 +366,14 @@ const boardRoute = createRoute({
               onImageInsert={ctx.onImageInsert}
               onArticleInsert={ctx.onArticleInsert}
               readOnly={ctx.collabReadOnly}
+              canComment={ctx.collabCanComment}
+              placingComment={ctx.placingComment}
+              onTogglePlacingComment={() => {
+                if (!ctx.placingComment && !ctx.commentsVisible) {
+                  ctx.onToggleComments();
+                }
+                ctx.onPlacingCommentChange(!ctx.placingComment);
+              }}
             />
           </>
         ) : null}
@@ -366,12 +381,15 @@ const boardRoute = createRoute({
         <CanvasBoard
           readOnly={ctx.presenting || ctx.collabReadOnly}
           activeTool={ctx.activeTool}
-          shapes={ctx.shapes}
+          shapes={ctx.renderedShapes}
+          canonicalShapes={ctx.shapes}
           selectedIds={ctx.selectedIds}
           style={ctx.style}
           t={ctx.t}
           onShapesChange={ctx.onShapesChange}
           onShapesPreview={ctx.onShapesPreview}
+          onShapesPreviewPatches={ctx.onShapesPreviewPatches}
+          onShapesCommitPatches={ctx.onShapesCommitPatches}
           onSelectionChange={ctx.onSelectionChange}
           scale={ctx.scale}
           position={ctx.position}
@@ -401,7 +419,7 @@ const boardRoute = createRoute({
           <>
             <RemoteCursorsOverlay
               presences={ctx.collabRemotePresences}
-              shapes={ctx.shapes}
+              shapes={ctx.renderedShapes}
               viewport={{ x: ctx.position.x, y: ctx.position.y, scale: ctx.scale }}
               currentUserId={ctx.collabUserId}
             />
@@ -470,9 +488,10 @@ const boardRoute = createRoute({
           boardOwnerId={ctx.activeBoardOwnerId}
           shareToken={ctx.activeShareToken}
           workspaceId={ctx.workspaceId}
+          boardRole={ctx.collabRole}
           canComment={ctx.collabCanComment}
           subscribeCommentEvent={ctx.subscribeCommentEvent}
-          shapes={ctx.shapes}
+          shapes={ctx.renderedShapes}
           scale={ctx.scale}
           position={ctx.position}
           t={ctx.t}
@@ -499,6 +518,9 @@ const boardRoute = createRoute({
         {!ctx.presenting && ctx.splitArticleId ? (
           <BoardArticleSplitPane
             articleId={ctx.splitArticleId}
+            boardId={routeBoardId}
+            boardOwnerId={ctx.activeBoardOwnerId}
+            shareToken={ctx.activeShareToken}
             referencedArticles={referencedArticles}
             authEnabled={ctx.authEnabled}
             apiEndpoint={ctx.apiEndpoint}

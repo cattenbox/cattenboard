@@ -81,16 +81,6 @@ function normalizeRotation(degrees: number): number {
   const rounded = Math.round((((degrees % 360) + 360) % 360) * 10) / 10;
   return rounded === 360 ? 0 : rounded;
 }
-
-/** `shape` with its rotation set, dropping the field when it is zero. */
-function withRotation<T extends BoardShape>(shape: T, degrees: number): T {
-  const rotation = normalizeRotation(degrees);
-  if (rotation === 0) {
-    const { rotation: _rotation, ...rest } = shape;
-    return rest as T;
-  }
-  return { ...shape, rotation };
-}
 const NON_TEXT_INPUT_TYPES: ReadonlySet<string> = new Set(['range', 'color', 'checkbox', 'radio', 'button', 'submit', 'reset', 'file']);
 const SPACE_ACTIVATED_SELECTOR = 'button, a[href], summary, [role="button"], [role="checkbox"], [role="switch"], [role="tab"], [role="menuitem"]';
 /** Screen pixels the pointer must travel before a press on the canvas becomes a marquee. */
@@ -150,11 +140,14 @@ export function getWheelZoomFactor(deltaY: number) {
 export function CanvasBoard({
   activeTool: activeToolProp,
   shapes,
+  canonicalShapes,
   selectedIds,
   style,
   t,
   onShapesChange,
   onShapesPreview,
+  onShapesPreviewPatches,
+  onShapesCommitPatches,
   onSelectionChange,
   scale,
   position,
@@ -242,6 +235,7 @@ export function CanvasBoard({
   } | null>(null);
   // True while an Alt-drag has left copies behind that are not committed yet.
   const duplicatedDragRef = useRef(false);
+  const duplicatedDragCopiesRef = useRef<BoardShape[]>([]);
   const alignmentGuidesKeyRef = useRef('');
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
@@ -262,6 +256,8 @@ export function CanvasBoard({
   const penDraftPointsRef = useRef<number[] | null>(null);
   const shapesRef = useRef(shapes);
   shapesRef.current = shapes;
+  const canonicalShapesRef = useRef(canonicalShapes ?? shapes);
+  canonicalShapesRef.current = canonicalShapes ?? shapes;
   const previewShapesRef = useRef<BoardShape[] | null>(null);
   const previewRafRef = useRef<number | null>(null);
   const pendingPreviewApplyRef = useRef<(() => void) | null>(null);
@@ -273,6 +269,8 @@ export function CanvasBoard({
   const propsRef = useRef({
     onShapesChange,
     onShapesPreview,
+    onShapesPreviewPatches,
+    onShapesCommitPatches,
     onSelectionChange,
     onToolChange,
     onArticleOpen,
@@ -295,6 +293,8 @@ export function CanvasBoard({
   propsRef.current = {
     onShapesChange,
     onShapesPreview,
+    onShapesPreviewPatches,
+    onShapesCommitPatches,
     onSelectionChange,
     onToolChange,
     onArticleOpen,
@@ -335,9 +335,18 @@ export function CanvasBoard({
     if (!toolLocked) onToolChange?.('select');
   };
 
-  // During a gesture the props.shapes can lag one frame behind the last
-  // preview, so event handlers always read through here.
-  const latestShapes = useCallback(() => previewShapesRef.current ?? shapesRef.current, []);
+  // During a gesture the canonical shapes prop can lag one frame behind the last
+  // local preview, so event handlers always read through here (NEVER reading remoteDrags!).
+  const latestShapes = useCallback(() => previewShapesRef.current ?? canonicalShapesRef.current, []);
+
+  // Immediately cancel any active inline text editor if permissions flip to read-only.
+  useEffect(() => {
+    if (!readOnly) return;
+    previewShapesRef.current = null;
+    originalTextRef.current = null;
+    originalHeightRef.current = null;
+    setTextEditor(null);
+  }, [readOnly]);
 
   // Every selection made on the canvas goes through here: picking one member
   // of a group picks the whole group.
@@ -382,11 +391,68 @@ export function CanvasBoard({
     (preview ?? change)(nextShapes);
   }, []);
 
+  const previewShapePatches = useCallback(
+    (
+      patches: ReadonlyArray<{ id: string; patch: Partial<BoardShape> }>,
+      additions: readonly BoardShape[] = [],
+    ) => {
+      const { onShapesPreviewPatches: patchPreview } = propsRef.current;
+      if (patchPreview) {
+        patchPreview(patches, additions);
+        return;
+      }
+      const patchById = new Map(patches.map((entry) => [entry.id, entry.patch]));
+      const next = canonicalShapesRef.current.map((shape) => {
+        const patch = patchById.get(shape.id);
+        return patch ? ({ ...shape, ...patch } as BoardShape) : shape;
+      });
+      if (additions.length > 0) {
+        const existing = new Set(next.map((s) => s.id));
+        for (const item of additions) {
+          if (!existing.has(item.id)) next.push(item);
+        }
+      }
+      previewShapes(next);
+    },
+    [previewShapes],
+  );
+
   const commitShapes = useCallback((nextShapes: BoardShape[]) => {
     cancelScheduledPreview();
     previewShapesRef.current = null;
     propsRef.current.onShapesChange(nextShapes);
   }, [cancelScheduledPreview]);
+
+  const commitShapePatches = useCallback(
+    (
+      patches: ReadonlyArray<{ id: string; patch: Partial<BoardShape> }>,
+      options?: { additions?: readonly BoardShape[]; deleteIds?: readonly string[] },
+    ) => {
+      cancelScheduledPreview();
+      previewShapesRef.current = null;
+      const { onShapesCommitPatches: patchCommit, onShapesChange: change } = propsRef.current;
+      if (patchCommit) {
+        patchCommit(patches, options);
+        return;
+      }
+      const deleteSet = new Set(options?.deleteIds ?? []);
+      const patchById = new Map(patches.map((entry) => [entry.id, entry.patch]));
+      const next = canonicalShapesRef.current
+        .filter((shape) => !deleteSet.has(shape.id))
+        .map((shape) => {
+          const patch = patchById.get(shape.id);
+          return patch ? ({ ...shape, ...patch } as BoardShape) : shape;
+        });
+      if (options?.additions?.length) {
+        const existing = new Set(next.map((s) => s.id));
+        for (const item of options.additions) {
+          if (!existing.has(item.id)) next.push(item);
+        }
+      }
+      change(next);
+    },
+    [cancelScheduledPreview],
+  );
 
   const applyShapePatch = (shapesList: BoardShape[], id: string, patch: Partial<BoardShape>) =>
     shapesList.map((shape) => (shape.id === id ? ({ ...shape, ...patch } as BoardShape) : shape));
@@ -1397,6 +1463,13 @@ export function CanvasBoard({
 
   const commitTextEditor = () => {
     if (!textEditor) return;
+    if (readOnlyRef.current) {
+      previewShapesRef.current = null;
+      originalTextRef.current = null;
+      originalHeightRef.current = null;
+      setTextEditor(null);
+      return;
+    }
 
     if (originalTextRef.current !== null && textEditor.value === originalTextRef.current) {
       previewShapesRef.current = null;
@@ -1406,7 +1479,12 @@ export function CanvasBoard({
       return;
     }
 
-    commitShapes(applyTextToShapes(latestShapes(), textEditor.shapeId, textEditor.value));
+    const updatedShapes = applyTextToShapes(canonicalShapesRef.current, textEditor.shapeId, textEditor.value);
+    const updatedShape = updatedShapes.find((s) => s.id === textEditor.shapeId);
+    if (updatedShape) {
+      const { id: _id, ...patch } = updatedShape;
+      commitShapePatches([{ id: updatedShape.id, patch }]);
+    }
     originalTextRef.current = null;
     originalHeightRef.current = null;
     setTextEditor(null);
@@ -1427,30 +1505,36 @@ export function CanvasBoard({
     const current = groupDragRef.current;
     if (current && !current.finished) return;
 
+    const canonicalAtStart = canonicalShapesRef.current;
     // Dragging a shape that is not selected selects it (and its group) first.
     let selected = effectiveSelectedIdsRef.current;
     if (!selected.includes(shape.id)) {
-      selected = expandIdsToGroups(latestShapes(), [shape.id]);
+      selected = expandIdsToGroups(canonicalAtStart, [shape.id]);
       propsRef.current.onSelectionChange(selected);
     }
 
     // Alt-drag duplicates: copies stay where the shapes were. They are only
     // previewed here; the drop commits copies and move as one undo step.
     duplicatedDragRef.current = Boolean(event.evt?.altKey);
+    duplicatedDragCopiesRef.current = [];
     if (duplicatedDragRef.current) {
       cancelScheduledPreview();
-      previewShapes(insertCopiesBehind(latestShapes(), selected, createId));
+      const withCopies = insertCopiesBehind(canonicalAtStart, selected, createId);
+      const existingIds = new Set(canonicalAtStart.map((s) => s.id));
+      const copies = withCopies.filter((s) => !existingIds.has(s.id));
+      duplicatedDragCopiesRef.current = copies;
+      previewShapePatches([], copies);
     }
 
     propsRef.current.onActiveGestureChange?.(true);
-    const dragMembers = expandIdsWithFrameChildren(latestShapes(), selected);
+    const dragMembers = expandIdsWithFrameChildren(canonicalAtStart, selected);
 
     if (dragMembers.length < 2) {
       groupDragRef.current = null;
       return;
     }
 
-    const origin = latestShapes();
+    const origin = canonicalAtStart;
     const ids = new Set(dragMembers);
     // Pen strokes are moved by their node offset while dragging, so their
     // points wait for the drop.
@@ -1467,7 +1551,7 @@ export function CanvasBoard({
       draggedId: shape.id,
       ids,
       previewIds,
-      origin,
+      origin: origin.filter((item) => ids.has(item.id)),
       start: { x: event.target.x(), y: event.target.y() },
       nodeOrigins,
       bounds: unionBounds(origin.filter((item) => ids.has(item.id)).filter(hasBounds).map(getShapeBounds)),
@@ -1475,7 +1559,7 @@ export function CanvasBoard({
       delta: { x: 0, y: 0 },
       finished: false,
     };
-  }, [cancelScheduledPreview, latestShapes, previewShapes]);
+  }, [cancelScheduledPreview, previewShapePatches]);
 
   const handleShapeDragMove = useCallback((shape: BoardShape, event: Konva.KonvaEventObject<DragEvent>) => {
     const groupDrag = groupDragRef.current;
@@ -1509,7 +1593,17 @@ export function CanvasBoard({
         if (id !== groupDrag.draggedId) shapeRefs.current[id]?.position({ x: nodeOrigin.x + delta.x, y: nodeOrigin.y + delta.y });
       }
       schedulePreview(() => {
-        previewShapes(translateShapes(groupDrag.origin, groupDrag.previewIds, delta.x, delta.y));
+        const translatedOrigin = translateShapes(groupDrag.origin, groupDrag.previewIds, delta.x, delta.y);
+        const patches: Array<{ id: string; patch: Partial<BoardShape> }> = [];
+        for (const item of translatedOrigin) {
+          if (!groupDrag.previewIds.has(item.id)) continue;
+          if (item.type === 'connector') {
+            patches.push({ id: item.id, patch: { points: item.points } });
+          } else if (hasPosition(item)) {
+            patches.push({ id: item.id, patch: { x: item.x, y: item.y } });
+          }
+        }
+        previewShapePatches(patches, duplicatedDragCopiesRef.current);
       });
       return;
     }
@@ -1519,7 +1613,7 @@ export function CanvasBoard({
 
     // Snap edges and centers to other shapes; hold Cmd/Ctrl to place freely.
     if (hasBounds(shape) && !(event.evt?.metaKey || event.evt?.ctrlKey)) {
-      const others = latestShapes()
+      const others = canonicalShapesRef.current
         .filter((other): other is Extract<BoardShape, { width: number }> => other.id !== shape.id && hasBounds(other))
         .map(getShapeBounds);
       const snap = computeAlignmentSnap(
@@ -1537,14 +1631,55 @@ export function CanvasBoard({
     }
 
     schedulePreview(() => {
-      previewShapes(movePositionedShapeInShapes(latestShapes(), shape.id, nextPosition));
+      previewShapePatches(
+        [{ id: shape.id, patch: { x: nextPosition.x, y: nextPosition.y } }],
+        duplicatedDragCopiesRef.current,
+      );
     });
-  }, [latestShapes, previewShapes, schedulePreview, showAlignmentGuides]);
+  }, [previewShapePatches, schedulePreview, showAlignmentGuides]);
 
   const handleShapeDragEnd = useCallback((shape: BoardShape, event: Konva.KonvaEventObject<DragEvent>) => {
     shapeDragActiveRef.current = false;
     propsRef.current.onActiveGestureChange?.(false);
     showAlignmentGuides([]);
+    const additions = duplicatedDragCopiesRef.current;
+    duplicatedDragCopiesRef.current = [];
+    const currentCanonical = canonicalShapesRef.current;
+    const canonicalById = new Map(currentCanonical.map((s) => [s.id, s]));
+
+    const buildTargetedRebindPatches = (
+      movedShapes: BoardShape[],
+      rebindCandidates: Set<string>,
+      touchedIds: Set<string>,
+    ): Array<{ id: string; patch: Partial<BoardShape> }> => {
+      const rebound = rebindShapesToContainingFrames(movedShapes, rebindCandidates);
+      const patches: Array<{ id: string; patch: Partial<BoardShape> }> = [];
+      for (const nextItem of rebound) {
+        const prevItem = canonicalById.get(nextItem.id);
+        if (!prevItem) continue;
+        const isDragged = touchedIds.has(nextItem.id);
+        const frameChanged = (prevItem.frameId ?? undefined) !== (nextItem.frameId ?? undefined);
+        if (!isDragged && !frameChanged) continue;
+
+        const patch: Record<string, unknown> = {};
+        if (isDragged) {
+          if (nextItem.type === 'pen' || nextItem.type === 'connector') {
+            patch.points = nextItem.points;
+          } else if (hasPosition(nextItem)) {
+            patch.x = nextItem.x;
+            patch.y = nextItem.y;
+          }
+        }
+        if (frameChanged) {
+          patch.frameId = nextItem.frameId;
+        }
+        if (Object.keys(patch).length > 0) {
+          patches.push({ id: nextItem.id, patch: patch as Partial<BoardShape> });
+        }
+      }
+      return patches;
+    };
+
     const groupDrag = groupDragRef.current;
     if (groupDrag) {
       if (shape.id !== groupDrag.draggedId || groupDrag.finished) return;
@@ -1560,8 +1695,28 @@ export function CanvasBoard({
       for (const item of groupDrag.origin) {
         if (item.type === 'pen' && groupDrag.ids.has(item.id)) shapeRefs.current[item.id]?.position({ x: 0, y: 0 });
       }
-      const translated = translateShapes(groupDrag.origin, groupDrag.ids, dx, dy);
-      commitShapes(rebindShapesToContainingFrames(translated, groupDrag.ids));
+      const originById = new Map(groupDrag.origin.map((item) => [item.id, item]));
+      const translatedOrigin = translateShapes(groupDrag.origin, groupDrag.ids, dx, dy);
+      const translatedById = new Map(translatedOrigin.map((item) => [item.id, item]));
+
+      // Merge ONLY dragged geometry onto current live canonical shapes so peer additions/edits/deletions survive!
+      const mergedLive = currentCanonical.map((live) => {
+        if (!groupDrag.ids.has(live.id)) return live;
+        const moved = translatedById.get(live.id);
+        if (!moved || !originById.has(live.id)) return live;
+        if (live.type === 'pen' && moved.type === 'pen') {
+          return { ...live, points: moved.points };
+        }
+        if (live.type === 'connector' && moved.type === 'connector') {
+          return { ...live, points: moved.points };
+        }
+        if (hasPosition(live) && hasPosition(moved)) {
+          return { ...live, x: moved.x, y: moved.y };
+        }
+        return live;
+      });
+      const patches = buildTargetedRebindPatches(mergedLive, groupDrag.ids, groupDrag.ids);
+      commitShapePatches(patches, additions.length > 0 ? { additions } : undefined);
       return;
     }
     if (shape.type === 'pen') {
@@ -1571,34 +1726,49 @@ export function CanvasBoard({
       node.position({ x: 0, y: 0 });
       // (An Alt-drag still has its previewed copy to commit.)
       if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && !duplicatedDragRef.current) return;
-      const movedPen = latestShapes().map((current) =>
+      const movedPen = currentCanonical.map((current) =>
         current.id === shape.id && current.type === 'pen' ? { ...current, points: translateConnectorPoints(current.points, dx, dy) } : current,
       );
-      commitShapes(rebindShapesToContainingFrames(movedPen, new Set([shape.id])));
+      const touched = new Set([shape.id]);
+      const patches = buildTargetedRebindPatches(movedPen, touched, touched);
+      commitShapePatches(patches, additions.length > 0 ? { additions } : undefined);
       return;
     }
 
     if (!hasPosition(shape)) return;
-    const movedSingle = movePositionedShapeInShapes(latestShapes(), shape.id, { x: event.target.x(), y: event.target.y() });
+    const movedSingle = movePositionedShapeInShapes(currentCanonical, shape.id, { x: event.target.x(), y: event.target.y() });
     const rebindCandidates = shape.type === 'frame'
       ? new Set(movedSingle.filter((s) => s.type !== 'frame').map((s) => s.id))
       : new Set([shape.id]);
-    commitShapes(rebindShapesToContainingFrames(movedSingle, rebindCandidates));
-  }, [commitShapes, latestShapes, showAlignmentGuides]);
+    const patches = buildTargetedRebindPatches(movedSingle, rebindCandidates, new Set([shape.id]));
+    commitShapePatches(patches, additions.length > 0 ? { additions } : undefined);
+  }, [commitShapePatches, showAlignmentGuides]);
 
   // Resizing a multi-selection ends with one transformend per shape, all in
-  // the same tick; they are folded into a single commit (one undo step).
-  const pendingTransformRef = useRef<BoardShape[] | null>(null);
-  const queueTransformCommit = useCallback((apply: (list: BoardShape[]) => BoardShape[]) => {
-    const first = pendingTransformRef.current === null;
-    pendingTransformRef.current = apply(pendingTransformRef.current ?? latestShapes());
+  // the same tick; they are folded into a single atomic commit (one undo step).
+  const pendingTransformPatchesRef = useRef<Map<string, Partial<BoardShape>> | null>(null);
+  const queueTransformPatch = useCallback((id: string, patch: Partial<BoardShape>) => {
+    const first = pendingTransformPatchesRef.current === null;
+    if (!pendingTransformPatchesRef.current) {
+      pendingTransformPatchesRef.current = new Map();
+    }
+    const existing = pendingTransformPatchesRef.current.get(id);
+    pendingTransformPatchesRef.current.set(
+      id,
+      existing ? ({ ...existing, ...patch } as Partial<BoardShape>) : patch,
+    );
     if (!first) return;
     queueMicrotask(() => {
-      const next = pendingTransformRef.current;
-      pendingTransformRef.current = null;
-      if (next) commitShapes(next);
+      const map = pendingTransformPatchesRef.current;
+      pendingTransformPatchesRef.current = null;
+      if (!map || map.size === 0) return;
+      const patches = Array.from(map.entries()).map(([shapeId, shapePatch]) => ({
+        id: shapeId,
+        patch: shapePatch,
+      }));
+      commitShapePatches(patches);
     });
-  }, [commitShapes, latestShapes]);
+  }, [commitShapePatches]);
 
   const handleShapeTransformEnd = useCallback((shape: BoardShape, event: Konva.KonvaEventObject<Event>) => {
     const node = event.target;
@@ -1606,8 +1776,10 @@ export function CanvasBoard({
     const scaleY = node.scaleY();
     const rotation = node.rotation();
     const scaled = Math.abs(scaleX - 1) >= 0.001 || Math.abs(scaleY - 1) >= 0.001;
+    const current = canonicalShapesRef.current.find((item) => item.id === shape.id);
+    if (!current) return;
 
-    if (shape.type === 'pen') {
+    if (current.type === 'pen') {
       // Strokes are not rotated (the handle is hidden for them); keep the node clean regardless.
       node.rotation(0);
       if (!scaled) return;
@@ -1616,55 +1788,51 @@ export function CanvasBoard({
       node.scaleX(1);
       node.scaleY(1);
       node.position({ x: 0, y: 0 });
-      queueTransformCommit((list) =>
-        list.map((current) =>
-          current.id === shape.id && current.type === 'pen'
-            ? { ...current, points: current.points.map((value, index) => (index % 2 === 0 ? x + value * scaleX : y + value * scaleY)) }
-            : current,
-        ),
-      );
+      queueTransformPatch(current.id, {
+        points: current.points.map((value, index) => (index % 2 === 0 ? x + value * scaleX : y + value * scaleY)),
+      });
       return;
     }
 
-    const rotated = Math.abs(normalizeRotation(rotation) - normalizeRotation(shape.rotation ?? 0)) >= 0.05;
+    const rotated = Math.abs(normalizeRotation(rotation) - normalizeRotation(current.rotation ?? 0)) >= 0.05;
     if (!scaled && !rotated) return;
     node.scaleX(1);
     node.scaleY(1);
     // Rotating turns the shape around its centre, which moves its origin too.
     const x = node.x();
     const y = node.y();
+    const normalizedRot = normalizeRotation(rotation);
 
-    if (shape.type === 'text') {
-      queueTransformCommit((list) =>
-        list.map((current) =>
-          current.id === shape.id && current.type === 'text'
-            ? withRotation({ ...current, x, y, fontSize: scaled ? Math.max(8, Math.round((current.fontSize ?? 18) * scaleY)) : current.fontSize }, rotation)
-            : current,
-        ),
-      );
+    if (current.type === 'text') {
+      queueTransformPatch(current.id, {
+        x,
+        y,
+        fontSize: scaled ? Math.max(8, Math.round((current.fontSize ?? 18) * scaleY)) : current.fontSize,
+        rotation: normalizedRot === 0 ? undefined : normalizedRot,
+      });
       return;
     }
 
-    queueTransformCommit((list) =>
-      list.map((current) => {
-        if (current.id !== shape.id || !hasBounds(current)) return current;
-        if (!scaled) return withRotation({ ...current, x, y }, rotation);
-        const minSize = current.type === 'image' ? 40 : 20;
-        const signWidth = current.width < 0 ? -1 : 1;
-        const signHeight = current.height < 0 ? -1 : 1;
-        return withRotation(
-          {
-            ...current,
-            x,
-            y,
-            width: signWidth * Math.max(minSize, Math.abs(current.width * scaleX)),
-            height: signHeight * Math.max(minSize, Math.abs(current.height * scaleY)),
-          } as BoardShape,
-          rotation,
-        );
-      }),
-    );
-  }, [queueTransformCommit]);
+    if (!hasBounds(current)) return;
+    if (!scaled) {
+      queueTransformPatch(current.id, {
+        x,
+        y,
+        rotation: normalizedRot === 0 ? undefined : normalizedRot,
+      });
+      return;
+    }
+    const minSize = current.type === 'image' ? 40 : 20;
+    const signWidth = current.width < 0 ? -1 : 1;
+    const signHeight = current.height < 0 ? -1 : 1;
+    queueTransformPatch(current.id, {
+      x,
+      y,
+      width: signWidth * Math.max(minSize, Math.abs(current.width * scaleX)),
+      height: signHeight * Math.max(minSize, Math.abs(current.height * scaleY)),
+      rotation: normalizedRot === 0 ? undefined : normalizedRot,
+    });
+  }, [queueTransformPatch]);
 
   const handleConnectorTranslateEnd = useCallback((shape: ConnectorShape, event: Konva.KonvaEventObject<DragEvent>) => {
     event.cancelBubble = true;
@@ -1672,23 +1840,24 @@ export function CanvasBoard({
     const dy = event.target.y();
     event.target.position({ x: 0, y: 0 });
     if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
-    commitShapes(
-      latestShapes().map((current) =>
-        current.id === shape.id && current.type === 'connector'
-          ? {
-              ...current,
-              points: translateConnectorPoints(resolveConnectorStoredPoints(current, latestShapes()), dx, dy),
-              startBindingId: undefined,
-              endBindingId: undefined,
-              startBindingPoint: undefined,
-              endBindingPoint: undefined,
-              startAnchor: undefined,
-              endAnchor: undefined,
-            }
-          : current,
-      ),
-    );
-  }, [commitShapes, latestShapes]);
+    const currentShapes = canonicalShapesRef.current;
+    const current = currentShapes.find((item): item is ConnectorShape => item.id === shape.id && item.type === 'connector');
+    if (!current) return;
+    commitShapePatches([
+      {
+        id: current.id,
+        patch: {
+          points: translateConnectorPoints(resolveConnectorStoredPoints(current, currentShapes), dx, dy),
+          startBindingId: undefined,
+          endBindingId: undefined,
+          startBindingPoint: undefined,
+          endBindingPoint: undefined,
+          startAnchor: undefined,
+          endAnchor: undefined,
+        },
+      },
+    ]);
+  }, [commitShapePatches]);
 
   // Stable callbacks so memoized ShapeNodes skip re-rendering untouched shapes.
   const selectSingleRef = useRef(selectSingle);

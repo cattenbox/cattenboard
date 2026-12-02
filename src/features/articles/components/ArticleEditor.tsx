@@ -3,7 +3,11 @@ import { useAppAuth } from '@/lib/appAuth';
 import Collaboration from '@tiptap/extension-collaboration';
 import CollaborationCaret from '@tiptap/extension-collaboration-caret';
 import Color from '@tiptap/extension-color';
-import type { ArticleCollaborationHandle } from '@/features/collaboration';
+import { flushBoard, type ArticleCollaborationHandle } from '@/features/collaboration';
+import {
+  applyMinimalYTextDiff,
+  shouldSeedCollabInitialDraft,
+} from '../articleCollabHelpers';
 import FontFamily from '@tiptap/extension-font-family';
 import Highlight from '@tiptap/extension-highlight';
 import Image from '@tiptap/extension-image';
@@ -110,6 +114,9 @@ const MarkdownPaste = Extension.create({
 
 export type ArticleEditorExtraProps = {
   compactMode?: boolean;
+  boardId?: string;
+  boardOwnerId?: string;
+  shareToken?: string;
   initialDraft?: { title: string; content: JSONContent } | null;
   pendingAppendBlocks?: { id: string; blocks: JSONContent[] } | null;
   onConsumedAppendBlocks?: (id: string) => void;
@@ -131,6 +138,9 @@ export function ArticleEditor({
   onOpenBoard,
   onUsageLimitExceeded,
   compactMode = false,
+  boardId,
+  boardOwnerId,
+  shareToken,
   initialDraft,
   pendingAppendBlocks,
   onConsumedAppendBlocks,
@@ -141,10 +151,18 @@ export function ArticleEditor({
   collabReadOnly = false,
   collabUser,
 }: Pick<ArticleLibraryProps, 'articleId' | 'authEnabled' | 'apiEndpoint' | 'language' | 'onNotify' | 't' | 'onOpenBoard' | 'onUsageLimitExceeded'> & ArticleEditorExtraProps) {
-  const { getToken, isSignedIn } = useAppAuth();
+  const { getToken, isSignedIn, orgId } = useAppAuth();
   const { workspaceId: globalWorkspaceId } = useAppContext();
   const isCollabMode = Boolean(collabHandle);
   const titleInputRef = useRef<HTMLTextAreaElement>(null);
+  const seededDraftKeyRef = useRef<string | null>(null);
+  const [collabHasUnsyncedEdits, setCollabHasUnsyncedEdits] = useState(() =>
+    Boolean(collabHandle?.hasUnsyncedEdits()),
+  );
+  const getArticleToken = useCallback(
+    () => (orgId && orgId !== 'default' ? getToken({ organizationId: orgId, skipCache: true }) : getToken()),
+    [getToken, orgId],
+  );
   const endpoint = apiEndpoint?.replace(/\/$/, '');
   const canSyncRemote = Boolean(endpoint && authEnabled && isSignedIn);
   const [currentArticleId, setCurrentArticleId] = useState(articleId || createArticleId());
@@ -655,11 +673,17 @@ export function ArticleEditor({
     setArticleSaveStatus('');
     articleLoadingRef.current = true;
     try {
-      const token = await getToken();
-      const response = await fetch(`${endpoint}/articles/${encodeURIComponent(nextArticleId)}`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
+      const token = await getArticleToken();
+      const params = new URLSearchParams();
+      if (boardId) params.set('boardId', boardId);
+      if (boardOwnerId) params.set('owner', boardOwnerId);
+      if (shareToken) params.set('share', shareToken);
+      const query = params.toString() ? `?${params.toString()}` : '';
+      const headers: Record<string, string> = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      if (shareToken) headers['X-Share-Token'] = shareToken;
+      const response = await fetch(`${endpoint}/articles/${encodeURIComponent(nextArticleId)}${query}`, {
+        headers,
       });
       if (response.status === 404) {
         setCurrentArticleId(nextArticleId);
@@ -695,6 +719,49 @@ export function ArticleEditor({
   };
 
   const saveArticle = useCallback(async (mode: 'manual' | 'auto' | 'share' = 'manual') => {
+    // In real-time collaboration mode, Y.Doc over WS is authoritative — NEVER call legacy REST PUT /articles/:id!
+    if (isCollabMode && collabHandle) {
+      if (collabReadOnly) {
+        return false;
+      }
+      if (endpoint && boardId) {
+        try {
+          await flushBoard(
+            { apiEndpoint: endpoint, getToken: getArticleToken },
+            boardId,
+            {
+              workspaceId: articleWorkspaceId,
+              boardOwnerId,
+              shareToken,
+            },
+          );
+        } catch (error) {
+          const status =
+            error && typeof error === 'object' && 'status' in error
+              ? (error as { status?: number }).status
+              : undefined;
+          if (status !== 404) {
+            setArticleSaveStatus(t.articleSaveFailed);
+            onNotify?.(t.articleSaveFailed, 'error');
+            return false;
+          }
+        }
+      }
+      lastSavedArticleVersionRef.current = articleChangeVersionRef.current;
+      if (editor) {
+        onArticleMetaChange?.({
+          articleId: currentArticleId,
+          title: title.trim() || t.untitledArticle,
+          excerpt: makeExcerpt(editor.getText()),
+        });
+      }
+      if (mode === 'manual') {
+        setArticleSaveStatus(t.saved);
+        onNotify?.(t.saved, 'success');
+      }
+      return true;
+    }
+
     if (!canSyncRemote || !endpoint || !editor) {
       if (mode === 'auto') {
         if (editor) {
@@ -715,22 +782,27 @@ export function ArticleEditor({
     setSaving(true);
     setArticleSaveStatus(mode === 'auto' ? t.autosaving : t.saving);
     try {
-      const token = await getToken();
+      const token = await getArticleToken();
       const content = editor.getJSON();
       const embeddedBoardIds = extractEmbeddedBoardIds(content);
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      };
+      if (shareToken) headers['X-Share-Token'] = shareToken;
       const response = await fetch(`${endpoint}/articles/${encodeURIComponent(currentArticleId)}`, {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
+        headers,
         body: JSON.stringify({
+          ...(boardId ? { boardId } : {}),
+          ...(boardOwnerId ? { boardOwnerId } : {}),
+          ...(shareToken ? { shareToken } : {}),
           article: {
             title: title.trim() || t.untitledArticle,
             excerpt: makeExcerpt(editor.getText()),
             content,
             html: editor.getHTML(),
-            boardId: embeddedBoardIds[0],
+            boardId: boardId ?? embeddedBoardIds[0],
             workspaceId: articleWorkspaceId,
             projectId: articleProjectId,
           },
@@ -758,12 +830,22 @@ export function ArticleEditor({
   }, [
     articleProjectId,
     articleWorkspaceId,
+    authEnabled,
+    boardId,
+    boardOwnerId,
+    canSyncRemote,
+    collabHandle,
+    collabReadOnly,
     currentArticleId,
     editor,
     endpoint,
-    getToken,
+    getArticleToken,
+    isCollabMode,
+    onArticleMetaChange,
     onNotify,
+    shareToken,
     t.articleSaveFailed,
+    t.authSetupRequired,
     t.autosaved,
     t.autosaving,
     t.noDatabase,
@@ -811,16 +893,21 @@ export function ArticleEditor({
       const saved = await saveArticle('share');
       if (!saved) return;
 
-      const token = await getToken();
+      const token = await getArticleToken();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      };
+      if (shareToken) headers['X-Share-Token'] = shareToken;
       const response = await fetch(`${endpoint}/articles/${encodeURIComponent(currentArticleId)}/share`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
+        headers,
         body: JSON.stringify({
           workspaceId: articleWorkspaceId,
           projectId: articleProjectId,
+          ...(boardId ? { boardId } : {}),
+          ...(boardOwnerId ? { boardOwnerId } : {}),
+          ...(shareToken ? { shareToken } : {}),
         }),
       });
       if (!response.ok) throw new Error('Failed to share article');
@@ -844,13 +931,16 @@ export function ArticleEditor({
   }, [
     articleProjectId,
     articleWorkspaceId,
+    boardId,
+    boardOwnerId,
     copyPublicArticleUrl,
     currentArticleId,
     editor,
     endpoint,
-    getToken,
+    getArticleToken,
     onNotify,
     saveArticle,
+    shareToken,
     t.articleShareFailed,
     t.articleShared,
     t.linkCopied,
@@ -997,7 +1087,10 @@ export function ArticleEditor({
   }, [collabUser?.color, collabUser?.name, editor, isCollabMode]);
 
   useEffect(() => {
-    if (!collabHandle) return undefined;
+    if (!collabHandle) {
+      setCollabHasUnsyncedEdits(false);
+      return undefined;
+    }
     let cancelled = false;
     const yTitle = collabHandle.doc.getText('title');
 
@@ -1006,6 +1099,14 @@ export function ArticleEditor({
     };
     syncTitleFromYjs();
     yTitle.observe(syncTitleFromYjs);
+
+    setCollabHasUnsyncedEdits(collabHandle.hasUnsyncedEdits());
+    const unsubSyncState = collabHandle.onSyncStateChange((unsynced) => {
+      setCollabHasUnsyncedEdits(unsynced);
+      if (!unsynced) {
+        markArticleClean();
+      }
+    });
 
     if (collabHandle.isSynced()) {
       articleLoadingRef.current = false;
@@ -1026,6 +1127,7 @@ export function ArticleEditor({
     return () => {
       cancelled = true;
       yTitle.unobserve(syncTitleFromYjs);
+      unsubSyncState();
     };
   }, [collabHandle, markArticleClean]);
 
@@ -1062,7 +1164,9 @@ export function ArticleEditor({
 
   const toolbarDisabled = !editor || collabReadOnly || articleLoading || saving || sharing || optimizing || generatingContent || rewritePreview !== null;
 
-  const dirty = hasUnsavedChanges(articleChangeVersion, lastSavedArticleVersionRef.current);
+  const dirty = isCollabMode
+    ? collabHasUnsyncedEdits
+    : hasUnsavedChanges(articleChangeVersion, lastSavedArticleVersionRef.current);
   const saveStatusLabel = resolveSaveStatusLabel({
     dirty,
     saving,
@@ -1125,13 +1229,46 @@ export function ArticleEditor({
   }, [articleChangeVersion, articleLoading, editor, generatingContent, isCollabMode, optimizing, saveArticle]);
 
   useEffect(() => {
-    if (!editor || articleLoading || !initialDraft) return;
+    if (!editor || articleLoading || !initialDraft || collabReadOnly) return;
+    const draftKey = `${currentArticleId}:${initialDraft.title}`;
+    if (isCollabMode && collabHandle) {
+      const yTitle = collabHandle.doc.getText('title');
+      if (
+        shouldSeedCollabInitialDraft({
+          hasInitialDraft: true,
+          readOnly: collabReadOnly,
+          articleLoading,
+          alreadySeededKey: seededDraftKeyRef.current,
+          draftKey,
+          yTitleLength: yTitle.length,
+          editorIsEmpty: editor.isEmpty,
+        })
+      ) {
+        seededDraftKeyRef.current = draftKey;
+        applyMinimalYTextDiff(yTitle, initialDraft.title);
+        setTitle(initialDraft.title);
+        editor.commands.setContent(initialDraft.content);
+        markArticleClean();
+      }
+      return;
+    }
     if (!title && editor.isEmpty) {
       setTitle(initialDraft.title);
       editor.commands.setContent(initialDraft.content);
       markArticleDirty();
     }
-  }, [articleLoading, editor, initialDraft, markArticleDirty, title]);
+  }, [
+    articleLoading,
+    collabHandle,
+    collabReadOnly,
+    currentArticleId,
+    editor,
+    initialDraft,
+    isCollabMode,
+    markArticleClean,
+    markArticleDirty,
+    title,
+  ]);
 
   useEffect(() => {
     if (!editor || articleLoading || !pendingAppendBlocks) return;
@@ -1190,13 +1327,17 @@ export function ArticleEditor({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && (event.key === 'h' || event.key === 'H')) {
+        if (collabReadOnly) return;
         event.preventDefault();
         setFindReplaceOpen((prev) => !prev);
+      } else if ((event.metaKey || event.ctrlKey) && (event.key === 'f' || event.key === 'F')) {
+        event.preventDefault();
+        setFindReplaceOpen(true);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [collabReadOnly]);
 
   const headings = useMemo(
     () => (editor && !articleLoading ? extractArticleHeadings(editor.getJSON()) : []),
@@ -1282,6 +1423,7 @@ export function ArticleEditor({
             <ArticleFindReplaceBar
               editor={editor}
               docVersion={articleChangeVersion}
+              readOnly={collabReadOnly}
               onClose={() => setFindReplaceOpen(false)}
               t={t}
             />
@@ -1303,12 +1445,7 @@ export function ArticleEditor({
               setTitle(nextTitle);
               if (collabHandle) {
                 const yTitle = collabHandle.doc.getText('title');
-                if (yTitle.toString() !== nextTitle) {
-                  collabHandle.doc.transact(() => {
-                    yTitle.delete(0, yTitle.length);
-                    yTitle.insert(0, nextTitle);
-                  });
-                }
+                applyMinimalYTextDiff(yTitle, nextTitle);
               }
               markArticleDirty();
             }}
