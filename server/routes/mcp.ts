@@ -2,25 +2,36 @@ import * as Sentry from '@sentry/bun';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq } from 'drizzle-orm';
 import { Hono } from 'hono';
-import { canEditBoard, type BoardRole } from '../../shared/collaboration';
+import { canEditBoard, FREE_ACTIVE_DRAFT_LIMIT, type BoardRole } from '../../shared/collaboration';
 import {
   canPerformBoardAction,
   defaultBoardAccessService,
   type BoardAccessService,
+  type ResolveBoardAccessResult,
 } from '../boardAccess';
+import {
+  createBoardDraftService,
+  createInMemoryBoardDraftRepository,
+  defaultBoardDraftService,
+  type BoardDraftService,
+} from '../boardDrafts';
 import { parseBaseRevision, type BaseRevision } from '../boardSave';
 import { db } from '../db/client';
 import { agents, articles, assets, boards } from '../db/schema';
 import { articleContentToHtml, textToArticleContent } from '../lib/articleContent';
 import { getAuthScope, resolveScopeDefaultBoardRole, type AuthScope } from '../lib/auth';
 import { normalizeGeneratedDiagramContent, type GeneratedMindmapNode } from '../lib/diagram';
+import { evaluateMcpWriteDraftPolicy } from '../lib/draftPolicy';
 import {
   buildDiagramShapesForBoard,
   serializeBoardToMermaid,
   validateAndNormalizeAppendedShapes,
 } from '../lib/mermaidBoard';
-import { saveBoardSnapshot } from '../lib/services';
-import { defaultCollaborationRoomManager } from '../collaboration/roomManager';
+import { billingService, saveBoardSnapshot } from '../lib/services';
+import {
+  defaultCollaborationRoomManager,
+  type CollaborationRoomManager,
+} from '../collaboration/roomManager';
 import {
   ensureDefaultProject,
   makeExcerpt,
@@ -735,13 +746,17 @@ function toolError(message: string) {
 type McpRbacContext = {
   accessService?: BoardAccessService;
   findWorkspaceDefaultMemberRole?: (ownerId: string, workspaceId: string) => Promise<BoardRole>;
+  draftService: BoardDraftService;
+  roomManager: CollaborationRoomManager;
+  getMaxActiveDrafts: (boardOwnerId: string, access?: Extract<ResolveBoardAccessResult, { ok: true }>) => Promise<number | null>;
 };
 
 async function checkMcpWorkspaceWrite(
   scope: AuthScope,
   rbac: McpRbacContext,
+  options: { allowDraftToken?: boolean } = {},
 ): Promise<string | null> {
-  if (scope.authType === 'api_token' && scope.apiTokenAllowDirectWrite === false) {
+  if (!options.allowDraftToken && scope.authType === 'api_token' && scope.apiTokenAllowDirectWrite === false) {
     return 'Forbidden: direct write is disabled for this API token';
   }
   const defaultRole =
@@ -760,10 +775,11 @@ async function checkMcpBoardAction(
   boardId: string,
   action: 'view' | 'edit',
   rbac: McpRbacContext,
-): Promise<string | null> {
-  if (action === 'edit') {
+  options: { allowDraftToken?: boolean } = {},
+): Promise<{ error: string | null; access?: Extract<ResolveBoardAccessResult, { ok: true }> }> {
+  if (action === 'edit' && !options.allowDraftToken) {
     if (scope.authType === 'api_token' && scope.apiTokenAllowDirectWrite === false) {
-      return 'Forbidden: direct write is disabled for this API token';
+      return { error: 'Forbidden: direct write is disabled for this API token' };
     }
   }
   if (rbac.accessService) {
@@ -774,19 +790,36 @@ async function checkMcpBoardAction(
     });
     if (!access.ok) {
       if (access.code === 'board_not_found') {
-        return action === 'edit' ? checkMcpWorkspaceWrite(scope, rbac) : null;
+        const err = action === 'edit' ? await checkMcpWorkspaceWrite(scope, rbac, options) : null;
+        return { error: err };
       }
-      return `Forbidden: ${access.error}`;
+      return { error: `Forbidden: ${access.error}` };
     }
     if (!canPerformBoardAction(access.role, action)) {
-      return `Forbidden: ${action} permission required on board "${boardId}"`;
+      return { error: `Forbidden: ${action} permission required on board "${boardId}"` };
     }
-    return null;
+    return { error: null, access };
   }
   if (action === 'edit') {
-    return checkMcpWorkspaceWrite(scope, rbac);
+    return { error: await checkMcpWorkspaceWrite(scope, rbac, options) };
   }
-  return null;
+  return { error: null };
+}
+
+function extractArticleBaseMarkdown(article: McpArticleStored | null): string {
+  if (!article) return '';
+  if (typeof article.html === 'string' && article.html.trim()) {
+    return article.html
+      .replace(/<h1[^>]*>([\s\S]*?)<\/h1>/gi, '# $1\n\n')
+      .replace(/<h2[^>]*>([\s\S]*?)<\/h2>/gi, '## $1\n\n')
+      .replace(/<h3[^>]*>([\s\S]*?)<\/h3>/gi, '### $1\n\n')
+      .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, '- $1\n')
+      .replace(/<\/p>/gi, '\n\n')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, '')
+      .trim();
+  }
+  return article.excerpt || '';
 }
 
 async function executeMcpTool(
@@ -821,8 +854,8 @@ async function executeMcpTool(
       const rawBoardId = typeof args.boardId === 'string' ? args.boardId.trim() : '';
       if (!rawBoardId) return toolError('boardId is required');
       const normalizedBoardId = normalizeBoardId(rawBoardId);
-      const rbacErr = await checkMcpBoardAction(scope, normalizedBoardId, 'view', rbac);
-      if (rbacErr) return toolError(rbacErr);
+      const rbacCheck = await checkMcpBoardAction(scope, normalizedBoardId, 'view', rbac);
+      if (rbacCheck.error) return toolError(rbacCheck.error);
       const board = await backend.getBoard(scope, normalizedBoardId);
       if (!board) return toolError(`Board "${rawBoardId}" not found`);
 
@@ -917,18 +950,125 @@ async function executeMcpTool(
       if (!rawBoardId) return toolError('boardId is required');
       const boardId = normalizeBoardId(rawBoardId);
 
-      const rbacErr = await checkMcpBoardAction(scope, boardId, 'edit', rbac);
-      if (rbacErr) return toolError(rbacErr);
+      // Do NOT pre-reject api_token with allowDirectWrite === false: it routes into an isolated Draft!
+      const rbacCheck = await checkMcpBoardAction(scope, boardId, 'edit', rbac, {
+        allowDraftToken: true,
+      });
+      if (rbacCheck.error) return toolError(rbacCheck.error);
 
       const baseCheck = parseBaseRevision(args.baseRevision);
       if (!baseCheck.ok) return toolError('Invalid baseRevision');
 
+      const targetOwnerId = rbacCheck.access?.boardOwnerId ?? scope.dataOwnerId;
       const existing = await backend.getBoard(scope, boardId);
       if (!existing) return toolError(`Board "${rawBoardId}" not found`);
 
-      const existingShapes = Array.isArray(existing.snapshot.shapes)
-        ? (existing.snapshot.shapes as unknown[])
+      let authoritativeSnapshot = existing.snapshot;
+      let authoritativeRevision = existing.revision;
+      if (rbac.roomManager.hasActiveRoom(targetOwnerId, boardId)) {
+        const live = await rbac.roomManager.getAuthoritativeBoardSnapshot(targetOwnerId, boardId);
+        if (live) {
+          authoritativeSnapshot = live.snapshot;
+          authoritativeRevision = live.revision;
+        }
+      }
+
+      const activeHumanPeers = rbac.roomManager.getActiveHumanPeerCount(targetOwnerId, boardId);
+      const policy = evaluateMcpWriteDraftPolicy({
+        isNewBoardCreation: false,
+        activeHumanPeers,
+        allowDirectWrite:
+          scope.authType === 'api_token' ? scope.apiTokenAllowDirectWrite === true : true,
+        forceDraft: args.forceDraft === true,
+      });
+
+      const existingShapes = Array.isArray(authoritativeSnapshot.shapes)
+        ? (authoritativeSnapshot.shapes as unknown[])
         : [];
+
+      if (policy.routeToDraft) {
+        const existingDraft = await rbac.draftService.repo.findActiveEditingByActor(
+          targetOwnerId,
+          boardId,
+          scope.actorUserId,
+          'mcp_agent',
+        );
+        const seedShapes =
+          existingDraft &&
+          existingDraft.draftSnapshot &&
+          typeof existingDraft.draftSnapshot === 'object' &&
+          Array.isArray((existingDraft.draftSnapshot as { shapes?: unknown }).shapes)
+            ? ((existingDraft.draftSnapshot as { shapes: unknown[] }).shapes)
+            : existingShapes;
+
+        const validated = validateAndNormalizeAppendedShapes(args.shapes, seedShapes);
+        if (!validated.ok) return toolError(validated.error);
+
+        const mergedDraftShapes = [...seedShapes, ...validated.shapes];
+        const nextDraftSnapshot: Record<string, unknown> = {
+          ...authoritativeSnapshot,
+          version: 1,
+          boardId,
+          workspaceId: existing.workspaceId,
+          projectId: existing.projectId,
+          name: existing.name,
+          savedAt: new Date().toISOString(),
+          language: authoritativeSnapshot.language === 'zh' ? 'zh' : 'en',
+          shapes: mergedDraftShapes,
+          viewport:
+            authoritativeSnapshot.viewport && typeof authoritativeSnapshot.viewport === 'object'
+              ? authoritativeSnapshot.viewport
+              : { scale: 1, position: { x: 0, y: 0 } },
+        };
+
+        const maxActiveDrafts = await rbac.getMaxActiveDrafts(targetOwnerId, rbacCheck.access);
+        const actorName = scope.apiTokenName || scope.actorName || 'MCP Agent';
+        const savedDraft = await rbac.draftService.upsertAgentDraft({
+          boardOwnerId: targetOwnerId,
+          boardId,
+          baseRevision: authoritativeRevision,
+          baseSnapshot: authoritativeSnapshot,
+          draftSnapshot: nextDraftSnapshot,
+          title:
+            typeof args.title === 'string' && args.title.trim()
+              ? args.title.trim()
+              : `${actorName}: append ${validated.shapes.length} shape${validated.shapes.length === 1 ? '' : 's'}`,
+          summary:
+            typeof args.summary === 'string' && args.summary.trim()
+              ? args.summary.trim()
+              : `Proposed appending ${validated.shapes.length} shape${validated.shapes.length === 1 ? '' : 's'} to ${existing.name || boardId}`,
+          status: 'ready_for_review',
+          actorType: 'mcp_agent',
+          actorUserId: scope.actorUserId,
+          actorName,
+          maxActiveDrafts,
+        });
+
+        if (!savedDraft.ok) {
+          return toolError(
+            `draft_limit_reached: Free workspace allows at most ${savedDraft.maxActiveDrafts} active draft per board`,
+          );
+        }
+
+        rbac.roomManager.broadcastDraftEvent(targetOwnerId, boardId, {
+          action: 'ready_for_review',
+          draft: savedDraft.summary,
+          activeDraftCount: savedDraft.activeDraftCount,
+        });
+
+        const draftId = savedDraft.summary.draftId;
+        return toolSuccess({
+          boardId,
+          routedToDraft: true,
+          reason: policy.reason,
+          draftId,
+          reviewUrl: `/boards/${encodeURIComponent(boardId)}?draft=${encodeURIComponent(draftId)}`,
+          appendedCount: validated.shapes.length,
+          totalShapes: mergedDraftShapes.length,
+          baseRevision: authoritativeRevision,
+          draft: savedDraft.summary,
+        });
+      }
 
       const validated = validateAndNormalizeAppendedShapes(args.shapes, existingShapes);
       if (!validated.ok) return toolError(validated.error);
@@ -989,8 +1129,8 @@ async function executeMcpTool(
       if (!article) return toolError(`Article "${rawArticleId}" not found`);
 
       if (article.boardId) {
-        const rbacErr = await checkMcpBoardAction(scope, article.boardId, 'view', rbac);
-        if (rbacErr) return toolError(rbacErr);
+        const rbacCheck = await checkMcpBoardAction(scope, article.boardId, 'view', rbac);
+        if (rbacCheck.error) return toolError(rbacCheck.error);
       }
 
       return toolSuccess({
@@ -1025,14 +1165,107 @@ async function executeMcpTool(
 
       const existingArticle = await backend.getArticle(scope, articleId);
       const effectiveBoardId = requestedBoardId ?? existingArticle?.boardId ?? null;
-      const rbacErr = effectiveBoardId
-        ? await checkMcpBoardAction(scope, effectiveBoardId, 'edit', rbac)
-        : await checkMcpWorkspaceWrite(scope, rbac);
-      if (rbacErr) return toolError(rbacErr);
 
       const content = textToArticleContent(markdown);
       const html = articleContentToHtml(markdown);
       const excerpt = makeExcerpt(markdown);
+
+      if (effectiveBoardId) {
+        const rbacCheck = await checkMcpBoardAction(scope, effectiveBoardId, 'edit', rbac, {
+          allowDraftToken: true,
+        });
+        if (rbacCheck.error) return toolError(rbacCheck.error);
+
+        const targetOwnerId = rbacCheck.access?.boardOwnerId ?? scope.dataOwnerId;
+        const activeHumanPeers = rbac.roomManager.getActiveHumanPeerCount(
+          targetOwnerId,
+          effectiveBoardId,
+        );
+        const policy = evaluateMcpWriteDraftPolicy({
+          isNewBoardCreation: false,
+          activeHumanPeers,
+          allowDirectWrite:
+            scope.authType === 'api_token' ? scope.apiTokenAllowDirectWrite === true : true,
+          forceDraft: args.forceDraft === true,
+        });
+
+        if (policy.routeToDraft) {
+          const linkedBoard = await backend.getBoard(scope, effectiveBoardId);
+          if (!linkedBoard) {
+            return toolError(`Board "${effectiveBoardId}" not found`);
+          }
+          let baseSnapshot = linkedBoard.snapshot;
+          let baseRevision = linkedBoard.revision;
+          if (rbac.roomManager.hasActiveRoom(targetOwnerId, effectiveBoardId)) {
+            const live = await rbac.roomManager.getAuthoritativeBoardSnapshot(
+              targetOwnerId,
+              effectiveBoardId,
+            );
+            if (live) {
+              baseSnapshot = live.snapshot;
+              baseRevision = live.revision;
+            }
+          }
+
+          const baseMarkdown = extractArticleBaseMarkdown(existingArticle);
+          const maxActiveDrafts = await rbac.getMaxActiveDrafts(targetOwnerId, rbacCheck.access);
+          const actorName = scope.apiTokenName || scope.actorName || 'MCP Agent';
+          const savedDraft = await rbac.draftService.upsertAgentDraft({
+            boardOwnerId: targetOwnerId,
+            boardId: effectiveBoardId,
+            baseRevision,
+            baseSnapshot,
+            draftSnapshot: baseSnapshot,
+            articleDiffs: [
+              {
+                articleId,
+                title,
+                ...(existingArticle ? { baseTitle: existingArticle.title } : {}),
+                baseMarkdown,
+                draftMarkdown: markdown,
+                ...(existingArticle ? { baseContentJson: existingArticle.content } : {}),
+                draftContentJson: content,
+              },
+            ],
+            title: `${actorName}: ${existingArticle ? 'update' : 'create'} article "${title}"`.slice(0, 140),
+            summary: excerpt || `Proposed article update for "${title}"`,
+            status: 'ready_for_review',
+            actorType: 'mcp_agent',
+            actorUserId: scope.actorUserId,
+            actorName,
+            maxActiveDrafts,
+          });
+
+          if (!savedDraft.ok) {
+            return toolError(
+              `draft_limit_reached: Free workspace allows at most ${savedDraft.maxActiveDrafts} active draft per board`,
+            );
+          }
+
+          rbac.roomManager.broadcastDraftEvent(targetOwnerId, effectiveBoardId, {
+            action: 'ready_for_review',
+            draft: savedDraft.summary,
+            activeDraftCount: savedDraft.activeDraftCount,
+          });
+
+          const draftId = savedDraft.summary.draftId;
+          return toolSuccess({
+            ok: true,
+            articleId,
+            title,
+            excerpt,
+            boardId: effectiveBoardId,
+            routedToDraft: true,
+            reason: policy.reason,
+            draftId,
+            reviewUrl: `/boards/${encodeURIComponent(effectiveBoardId)}?draft=${encodeURIComponent(draftId)}`,
+            draft: savedDraft.summary,
+          });
+        }
+      } else {
+        const rbacErr = await checkMcpWorkspaceWrite(scope, rbac);
+        if (rbacErr) return toolError(rbacErr);
+      }
 
       const saved = await backend.upsertArticle(scope, {
         articleId,
@@ -1186,17 +1419,42 @@ export type McpRoutesDeps = {
   authenticate?: typeof getAuthScope;
   accessService?: BoardAccessService;
   findWorkspaceDefaultMemberRole?: (ownerId: string, workspaceId: string) => Promise<BoardRole>;
+  draftService?: BoardDraftService;
+  roomManager?: CollaborationRoomManager;
+  getEntitlements?: (boardOwnerId: string) => Promise<{ maxActiveDrafts: number | null }>;
 };
 
 export function createMcpRoutes(deps: McpRoutesDeps = {}) {
   const backend = deps.backend ?? createDrizzleMcpWorkspaceBackend();
   const authenticate = deps.authenticate ?? getAuthScope;
+  const draftService =
+    deps.draftService ??
+    (deps.backend
+      ? createBoardDraftService(createInMemoryBoardDraftRepository())
+      : defaultBoardDraftService);
+  const roomManager = deps.roomManager ?? defaultCollaborationRoomManager;
   const rbac: McpRbacContext = {
     accessService: deps.accessService ?? (deps.backend ? undefined : defaultBoardAccessService),
     findWorkspaceDefaultMemberRole:
       deps.findWorkspaceDefaultMemberRole ??
       deps.accessService?.repo.findWorkspaceDefaultMemberRole ??
       (deps.backend ? undefined : defaultBoardAccessService.repo.findWorkspaceDefaultMemberRole),
+    draftService,
+    roomManager,
+    getMaxActiveDrafts: async (boardOwnerId, access) => {
+      if (deps.getEntitlements) {
+        const ent = await deps.getEntitlements(boardOwnerId);
+        return ent.maxActiveDrafts;
+      }
+      if (access) {
+        return access.entitlements.maxActiveDrafts;
+      }
+      if (deps.backend) {
+        return FREE_ACTIVE_DRAFT_LIMIT;
+      }
+      const ent = await billingService.getCollaborationEntitlements(boardOwnerId);
+      return ent.maxActiveDrafts;
+    },
   };
   const router = new Hono();
 

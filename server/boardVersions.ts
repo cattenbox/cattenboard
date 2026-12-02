@@ -1,12 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray } from 'drizzle-orm';
+import type { ActorType, DraftChangeSummary } from '../shared/collaboration';
 import { db } from './db/client';
 import { boards, boardVersions } from './db/schema';
+import { computeSnapshotChangeSummary } from './lib/draftMerge';
 import { logger } from './logger';
 import type { BaseRevision, SaveBoardInput, SaveBoardResult } from './boardSave';
 
 export const AUTO_CHECKPOINT_INTERVAL_MS = 300_000;
 export const MAX_VERSIONS_PER_BOARD = 50;
+
+export type VersionActorProvenance = {
+  actorType?: ActorType;
+  actorUserId?: string | null;
+  actorName?: string;
+};
 
 export type BoardVersionSummary = {
   versionId: string;
@@ -14,6 +22,11 @@ export type BoardVersionSummary = {
   revision: number;
   label: string;
   shapeCount: number;
+  actorType: ActorType;
+  actorUserId: string | null;
+  actorName: string;
+  changeSummary: DraftChangeSummary | null;
+  sourceDraftId: string | null;
   createdAt: string;
 };
 
@@ -28,6 +41,11 @@ export type BoardVersionRecord = {
   revision: number;
   label: string;
   snapshot: unknown;
+  actorType?: ActorType | string | null;
+  actorUserId?: string | null;
+  actorName?: string | null;
+  changeSummary?: DraftChangeSummary | unknown | null;
+  sourceDraftId?: string | null;
   createdAt: Date;
 };
 
@@ -43,9 +61,20 @@ export type CurrentBoardRow = {
 
 export interface BoardVersionRepository {
   getLatestCreatedAt(userId: string, boardId: string): Promise<Date | null>;
+  getLatest?(userId: string, boardId: string): Promise<BoardVersionRecord | null>;
   insert(record: BoardVersionRecord): Promise<BoardVersionRecord>;
   listByBoard(userId: string, boardId: string): Promise<BoardVersionRecord[]>;
   findById(userId: string, boardId: string, versionId: string): Promise<BoardVersionRecord | null>;
+  updateProvenance?(
+    userId: string,
+    boardId: string,
+    versionId: string,
+    patch: {
+      actorType?: ActorType;
+      actorUserId?: string | null;
+      actorName?: string;
+    },
+  ): Promise<void>;
   pruneBeyondLimit(userId: string, boardId: string, maxKeep: number): Promise<number>;
   loadCurrentBoard(userId: string, boardId: string): Promise<CurrentBoardRow | null>;
 }
@@ -58,6 +87,31 @@ export function countSnapshotShapes(snapshot: unknown): number {
   if (!snapshot || typeof snapshot !== 'object') return 0;
   const shapes = (snapshot as { shapes?: unknown }).shapes;
   return Array.isArray(shapes) ? shapes.length : 0;
+}
+
+export function normalizeVersionActorType(value: unknown): ActorType {
+  if (value === 'ai_builtin' || value === 'mcp_agent' || value === 'human') {
+    return value;
+  }
+  return 'human';
+}
+
+export function normalizeVersionChangeSummary(value: unknown): DraftChangeSummary | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const obj = value as Record<string, unknown>;
+  const added = typeof obj.added === 'number' && Number.isFinite(obj.added) ? obj.added : 0;
+  const modified = typeof obj.modified === 'number' && Number.isFinite(obj.modified) ? obj.modified : 0;
+  const deleted = typeof obj.deleted === 'number' && Number.isFinite(obj.deleted) ? obj.deleted : 0;
+  const articlesChanged =
+    typeof obj.articlesChanged === 'number' && Number.isFinite(obj.articlesChanged) && obj.articlesChanged > 0
+      ? obj.articlesChanged
+      : undefined;
+  return {
+    added,
+    modified,
+    deleted,
+    ...(articlesChanged !== undefined ? { articlesChanged } : {}),
+  };
 }
 
 export function shouldRecordBoardVersion(
@@ -81,6 +135,11 @@ export function serializeBoardVersionSummary(row: BoardVersionRecord): BoardVers
     revision: row.revision,
     label: row.label,
     shapeCount: countSnapshotShapes(row.snapshot),
+    actorType: normalizeVersionActorType(row.actorType),
+    actorUserId: typeof row.actorUserId === 'string' && row.actorUserId.trim() ? row.actorUserId : null,
+    actorName: typeof row.actorName === 'string' ? row.actorName : '',
+    changeSummary: normalizeVersionChangeSummary(row.changeSummary),
+    sourceDraftId: typeof row.sourceDraftId === 'string' && row.sourceDraftId.trim() ? row.sourceDraftId : null,
     createdAt: row.createdAt.toISOString(),
   };
 }
@@ -104,6 +163,16 @@ export function createDrizzleBoardVersionRepository(database: typeof db = db): B
       return latest?.createdAt ?? null;
     },
 
+    async getLatest(userId, boardId) {
+      const [latest] = await database
+        .select()
+        .from(boardVersions)
+        .where(and(eq(boardVersions.userId, userId), eq(boardVersions.boardId, boardId)))
+        .orderBy(desc(boardVersions.createdAt), desc(boardVersions.revision))
+        .limit(1);
+      return latest ?? null;
+    },
+
     async insert(record) {
       const [created] = await database
         .insert(boardVersions)
@@ -114,6 +183,11 @@ export function createDrizzleBoardVersionRepository(database: typeof db = db): B
           revision: record.revision,
           label: record.label,
           snapshot: record.snapshot,
+          actorType: normalizeVersionActorType(record.actorType),
+          actorUserId: record.actorUserId ?? null,
+          actorName: record.actorName ?? '',
+          changeSummary: record.changeSummary ?? null,
+          sourceDraftId: record.sourceDraftId ?? null,
           createdAt: record.createdAt,
         })
         .returning();
@@ -142,6 +216,23 @@ export function createDrizzleBoardVersionRepository(database: typeof db = db): B
         )
         .limit(1);
       return found ?? null;
+    },
+
+    async updateProvenance(userId, boardId, versionId, patch) {
+      await database
+        .update(boardVersions)
+        .set({
+          ...(patch.actorType !== undefined ? { actorType: patch.actorType } : {}),
+          ...(patch.actorUserId !== undefined ? { actorUserId: patch.actorUserId } : {}),
+          ...(patch.actorName !== undefined ? { actorName: patch.actorName } : {}),
+        })
+        .where(
+          and(
+            eq(boardVersions.userId, userId),
+            eq(boardVersions.boardId, boardId),
+            eq(boardVersions.versionId, versionId),
+          ),
+        );
     },
 
     async pruneBeyondLimit(userId, boardId, maxKeep) {
@@ -207,8 +298,22 @@ export function createInMemoryBoardVersionRepository(initialBoards: CurrentBoard
       return matching[0]?.createdAt ?? null;
     },
 
+    async getLatest(userId, boardId) {
+      const matching = sortVersions(
+        versionRows.filter((v) => v.userId === userId && v.boardId === boardId),
+      );
+      return matching[0] ? { ...matching[0] } : null;
+    },
+
     async insert(record) {
-      const copy = { ...record };
+      const copy: BoardVersionRecord = {
+        ...record,
+        actorType: normalizeVersionActorType(record.actorType),
+        actorUserId: record.actorUserId ?? null,
+        actorName: record.actorName ?? '',
+        changeSummary: record.changeSummary ?? null,
+        sourceDraftId: record.sourceDraftId ?? null,
+      };
       versionRows.push(copy);
       return { ...copy };
     },
@@ -224,6 +329,16 @@ export function createInMemoryBoardVersionRepository(initialBoards: CurrentBoard
         (v) => v.userId === userId && v.boardId === boardId && v.versionId === versionId,
       );
       return found ? { ...found } : null;
+    },
+
+    async updateProvenance(userId, boardId, versionId, patch) {
+      const found = versionRows.find(
+        (v) => v.userId === userId && v.boardId === boardId && v.versionId === versionId,
+      );
+      if (!found) return;
+      if (patch.actorType !== undefined) found.actorType = patch.actorType;
+      if (patch.actorUserId !== undefined) found.actorUserId = patch.actorUserId;
+      if (patch.actorName !== undefined) found.actorName = patch.actorName;
     },
 
     async pruneBeyondLimit(userId, boardId, maxKeep) {
@@ -257,6 +372,11 @@ export type RecordCheckpointInput = {
   revision: number;
   snapshot: unknown;
   checkpointLabel?: string;
+  actorType?: ActorType;
+  actorUserId?: string | null;
+  actorName?: string;
+  changeSummary?: DraftChangeSummary | null;
+  sourceDraftId?: string | null;
   force?: boolean;
   now?: Date;
 };
@@ -275,11 +395,19 @@ export function createBoardVersionService(
   ): Promise<BoardVersionSummary | null> => {
     const now = input.now ?? getNow();
     const label = typeof input.checkpointLabel === 'string' ? input.checkpointLabel.trim().slice(0, 120) : '';
-    const latestCreatedAt = input.force ? null : await repo.getLatestCreatedAt(input.userId, input.boardId);
+    const latest = repo.getLatest ? await repo.getLatest(input.userId, input.boardId) : null;
+    const latestCreatedAt = input.force
+      ? null
+      : (latest?.createdAt ?? (await repo.getLatestCreatedAt(input.userId, input.boardId)));
 
     if (!shouldRecordBoardVersion(latestCreatedAt, now, label, Boolean(input.force))) {
       return null;
     }
+
+    const computedSummary =
+      input.changeSummary !== undefined
+        ? input.changeSummary
+        : computeSnapshotChangeSummary(latest?.snapshot ?? { shapes: [] }, input.snapshot);
 
     const inserted = await repo.insert({
       versionId: createBoardVersionId(),
@@ -288,6 +416,11 @@ export function createBoardVersionService(
       revision: input.revision,
       label,
       snapshot: input.snapshot,
+      actorType: normalizeVersionActorType(input.actorType),
+      actorUserId: input.actorUserId ?? null,
+      actorName: typeof input.actorName === 'string' ? input.actorName.trim().slice(0, 120) : '',
+      changeSummary: computedSummary,
+      sourceDraftId: input.sourceDraftId ?? null,
       createdAt: now,
     });
 
@@ -345,6 +478,7 @@ export function createBoardVersionService(
     userId: string,
     boardId: string,
     label?: string,
+    actor?: VersionActorProvenance,
   ): Promise<BoardVersionSummary | null> => {
     const current = await repo.loadCurrentBoard(userId, boardId);
     if (!current) return null;
@@ -356,6 +490,9 @@ export function createBoardVersionService(
       revision: current.revision,
       snapshot: current.snapshot,
       checkpointLabel: cleanLabel,
+      actorType: actor?.actorType ?? 'human',
+      actorUserId: actor?.actorUserId ?? null,
+      actorName: actor?.actorName ?? '',
       force: true,
     });
   };
@@ -366,6 +503,7 @@ export function createBoardVersionService(
     versionId: string,
     baseRevision: BaseRevision,
     saveBoardFn: (input: SaveBoardInput) => Promise<SaveBoardResult>,
+    actor?: VersionActorProvenance,
   ): Promise<
     | { status: 'not_found' }
     | { status: 'conflict'; revision: number; updatedAt: Date }
@@ -387,6 +525,9 @@ export function createBoardVersionService(
       revision: current.revision,
       snapshot: current.snapshot,
       checkpointLabel: `Before restore to r${target.revision}`,
+      actorType: actor?.actorType ?? 'human',
+      actorUserId: actor?.actorUserId ?? null,
+      actorName: actor?.actorName ?? '',
       force: true,
     });
 
@@ -407,6 +548,7 @@ export function createBoardVersionService(
       name: restoredName,
     };
 
+    const restoreLabel = `Restored from r${target.revision}`;
     const saveResult = await saveBoardFn({
       userId,
       workspaceId: current.workspaceId,
@@ -415,7 +557,7 @@ export function createBoardVersionService(
       name: restoredName,
       snapshot: restoredSnapshot,
       baseRevision,
-      checkpointLabel: `Restored from r${target.revision}`,
+      checkpointLabel: restoreLabel,
     });
 
     if (!saveResult.ok) {
@@ -424,6 +566,22 @@ export function createBoardVersionService(
         revision: saveResult.revision,
         updatedAt: saveResult.updatedAt,
       };
+    }
+
+    // Backfill actor provenance on the restored checkpoint recorded by `saveBoardFn`.
+    if (actor && repo.getLatest && repo.updateProvenance) {
+      try {
+        const newest = await repo.getLatest(userId, boardId);
+        if (newest && newest.label === restoreLabel && !newest.actorUserId) {
+          await repo.updateProvenance(userId, boardId, newest.versionId, {
+            actorType: actor.actorType ?? 'human',
+            actorUserId: actor.actorUserId ?? null,
+            actorName: actor.actorName ?? '',
+          });
+        }
+      } catch (err) {
+        logger.warn({ err, boardId }, 'Failed to backfill restore checkpoint provenance');
+      }
     }
 
     return {

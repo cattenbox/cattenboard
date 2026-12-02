@@ -19,8 +19,90 @@ export const DRAFT_STATUSES = [
 ] as const;
 export type DraftStatus = (typeof DRAFT_STATUSES)[number];
 
+export const ACTIVE_DRAFT_STATUSES = [
+  'editing',
+  'ready_for_review',
+  'changes_requested',
+] as const;
+export type ActiveDraftStatus = (typeof ACTIVE_DRAFT_STATUSES)[number];
+
+export function isDraftStatus(value: unknown): value is DraftStatus {
+  return typeof value === 'string' && (DRAFT_STATUSES as readonly string[]).includes(value);
+}
+
+export function isActiveDraftStatus(status: DraftStatus | string | null | undefined): boolean {
+  return typeof status === 'string' && (ACTIVE_DRAFT_STATUSES as readonly string[]).includes(status);
+}
+
 export type ActorType = 'human' | 'ai_builtin' | 'mcp_agent';
+export type DraftActorType = ActorType;
 export type PresenceActorType = 'human' | 'mcp_agent';
+
+export type ArticleDraftDiffEntry = {
+  articleId: string;
+  title: string;
+  baseTitle?: string;
+  baseMarkdown: string;
+  draftMarkdown: string;
+  baseContentJson?: unknown;
+  draftContentJson?: unknown;
+};
+
+export type DraftChangeSummary = {
+  added: number;
+  modified: number;
+  deleted: number;
+  articlesChanged?: number;
+};
+
+export type ShapeDiffKind = 'added' | 'modified' | 'deleted' | 'conflict';
+
+export type ShapeDiffItem = {
+  shapeId: string;
+  kind: ShapeDiffKind;
+  baseShape: Record<string, unknown> | null;
+  draftShape: Record<string, unknown> | null;
+  mainShape: Record<string, unknown> | null;
+  changedFields: string[];
+  conflictingFields: string[];
+};
+
+export type DraftThreeWayDiffResult = {
+  currentMainRevision: number;
+  items: ShapeDiffItem[];
+  summary: {
+    added: number;
+    modified: number;
+    deleted: number;
+    conflicts: number;
+  };
+};
+
+export type BoardDraftSummary = {
+  draftId: string;
+  boardOwnerId: string;
+  boardId: string;
+  baseRevision: number;
+  title: string;
+  summary: string;
+  status: DraftStatus;
+  actorType: DraftActorType;
+  actorUserId: string;
+  actorName: string;
+  layoutReport?: unknown | null;
+  reviewNote?: string | null;
+  mergedVersionId?: string | null;
+  changeSummary: DraftChangeSummary;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type BoardDraftDetail = BoardDraftSummary & {
+  baseSnapshot: { shapes: unknown[]; title?: string };
+  draftSnapshot: { shapes: unknown[]; title?: string };
+  articleDiffs?: ArticleDraftDiffEntry[] | null;
+  diffPlan?: DraftThreeWayDiffResult;
+};
 
 /**
  * Seat allocation state for a connected collaboration peer.
@@ -271,6 +353,24 @@ export type DraftNotificationControlEvent = {
   actorName?: string;
 };
 
+export type DraftEventAction =
+  | 'created'
+  | 'updated'
+  | 'ready_for_review'
+  | 'merged'
+  | 'changes_requested'
+  | 'discarded';
+
+export type DraftControlEvent = {
+  type: 'draft_event';
+  action: DraftEventAction;
+  boardId: string;
+  boardOwnerId: string;
+  draft: BoardDraftSummary;
+  activeDraftCount: number;
+  revision?: number;
+};
+
 export type ArticleMetaUpdatedControlEvent = {
   type: 'article_meta_updated';
   articleId: string;
@@ -314,12 +414,15 @@ export type CollabControlEvent =
   | SeatStatusChangedControlEvent
   | ClaimEditSeatControlEvent
   | DraftNotificationControlEvent
+  | DraftControlEvent
   | ArticleMetaUpdatedControlEvent
   | SubscribeArticleControlEvent
   | UnsubscribeArticleControlEvent
   | PingControlEvent
   | PongControlEvent
   | ErrorControlEvent;
+
+export type ServerControlMessage = CollabControlEvent;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
