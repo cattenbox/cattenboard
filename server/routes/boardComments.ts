@@ -5,6 +5,8 @@ import { buildCollaborationEntitlements, hasPremiumPlan } from '../billing';
 import {
   canPerformBoardAction,
   defaultBoardAccessService,
+  normalizeCollaboratorEmail,
+  type BoardMemberRecord,
   type ResolveBoardAccessInput,
   type ResolveBoardAccessResult,
 } from '../boardAccess';
@@ -13,8 +15,16 @@ import {
   type BoardCommentService,
   type CreateCommentPayload,
 } from '../boardComments';
+import { fetchClerkUserProfile, type ClerkActorProfile } from '../clerkAuth';
 import { defaultCollaborationRoomManager } from '../collaboration/roomManager';
 import { getAuthScope, resolveScopeDefaultBoardRole, type AuthScope } from '../lib/auth';
+import {
+  dispatchNotificationSafely,
+  isResendConfigured,
+  MAX_COMMENT_EMAIL_RECIPIENTS,
+  resolveSafeAppBaseUrl,
+  sendBoardCommentEmail,
+} from '../lib/emailNotifier';
 import { normalizeBoardId } from '../lib/validation';
 import { logger } from '../logger';
 
@@ -29,7 +39,39 @@ export type BoardCommentsRoutesDeps = {
   authenticate?: typeof getAuthScope;
   resolveAccess?: (input: ResolveBoardAccessInput) => Promise<ResolveBoardAccessResult>;
   onCommentEvent?: BoardCommentBroadcastFn;
+  listBoardMembers?: (boardOwnerId: string, boardId: string) => Promise<BoardMemberRecord[]>;
+  resolveUserProfile?: (userId: string) => Promise<ClerkActorProfile | null>;
+  sendCommentEmail?: typeof sendBoardCommentEmail;
 };
+
+const EMAIL_MENTION_PATTERN =
+  /(?:^|[^a-zA-Z0-9._%+-])@([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g;
+
+function extractActorEmail(scope: AuthScope): string | null {
+  if (typeof scope.actorEmail === 'string' && scope.actorEmail.trim()) {
+    return normalizeCollaboratorEmail(scope.actorEmail);
+  }
+  const claimEmail =
+    typeof scope.claims?.email === 'string'
+      ? scope.claims.email
+      : typeof scope.claims?.primary_email_address === 'string'
+        ? scope.claims.primary_email_address
+        : null;
+  return normalizeCollaboratorEmail(claimEmail);
+}
+
+function extractMentionedEmails(body: string): Set<string> {
+  const mentions = new Set<string>();
+  EMAIL_MENTION_PATTERN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = EMAIL_MENTION_PATTERN.exec(body)) !== null) {
+    const normalized = normalizeCollaboratorEmail(match[1]);
+    if (normalized) {
+      mentions.add(normalized);
+    }
+  }
+  return mentions;
+}
 
 function readRequestedOwnerId(context: Context, body?: Record<string, unknown>): string | undefined {
   const fromBody =
@@ -113,6 +155,14 @@ export function createBoardCommentsRoutes(deps: BoardCommentsRoutesDeps = {}) {
     ((boardOwnerId, boardId, payload) => {
       defaultCollaborationRoomManager.broadcastCommentEvent(boardOwnerId, boardId, payload);
     });
+  const listBoardMembers =
+    deps.listBoardMembers ??
+    (deps.service
+      ? async () => []
+      : (boardOwnerId: string, boardId: string) =>
+          defaultBoardAccessService.repo.listMembersByBoard(boardOwnerId, boardId));
+  const resolveUserProfile = deps.resolveUserProfile ?? fetchClerkUserProfile;
+  const sendCommentEmail = deps.sendCommentEmail ?? sendBoardCommentEmail;
   const router = new Hono();
 
   router.get('/boards/:boardId/comments', async (context) => {
@@ -203,6 +253,137 @@ export function createBoardCommentsRoutes(deps: BoardCommentsRoutesDeps = {}) {
         commentId: created.comment.commentId,
         comment: created.comment as unknown as Record<string, unknown>,
       });
+
+      if (deps.sendCommentEmail || isResendConfigured()) {
+        const actorUserId = auth.scope.actorUserId;
+        const actorEmail = extractActorEmail(auth.scope);
+        const boardTitle = access.board.name || 'Untitled Board';
+        const baseUrl = resolveSafeAppBaseUrl({ headers: context.req.raw.headers });
+        const comment = created.comment;
+        const isReply = Boolean(comment.parentCommentId);
+
+        dispatchNotificationSafely(
+          (async () => {
+            const members = await listBoardMembers(access.boardOwnerId, boardId).catch(() => []);
+            const nonRevokedMembers = members.filter((member) => member.status !== 'revoked');
+
+            const excludedEmails = new Set<string>();
+            if (actorEmail) excludedEmails.add(actorEmail);
+            for (const member of nonRevokedMembers) {
+              if (member.memberUserId === actorUserId && member.invitedEmail) {
+                const normalized = normalizeCollaboratorEmail(member.invitedEmail);
+                if (normalized) excludedEmails.add(normalized);
+              }
+            }
+
+            const recipients = new Map<string, { email: string; recipientName?: string | null }>();
+            const addRecipient = (rawEmail: string | null | undefined, recipientName?: string | null) => {
+              if (recipients.size >= MAX_COMMENT_EMAIL_RECIPIENTS) return;
+              const normalized = normalizeCollaboratorEmail(rawEmail);
+              if (!normalized || excludedEmails.has(normalized) || recipients.has(normalized)) {
+                return;
+              }
+              recipients.set(normalized, { email: normalized, recipientName });
+            };
+
+            const resolveUserContact = async (
+              userId: string,
+            ): Promise<{ email: string | null; name?: string | null }> => {
+              const memberMatch = nonRevokedMembers.find(
+                (member) => member.memberUserId === userId && Boolean(member.invitedEmail),
+              );
+              if (memberMatch?.invitedEmail) {
+                return { email: normalizeCollaboratorEmail(memberMatch.invitedEmail) };
+              }
+              const profile = await resolveUserProfile(userId).catch(() => null);
+              if (profile?.email && profile.emailVerified !== false) {
+                return {
+                  email: normalizeCollaboratorEmail(profile.email),
+                  name: profile.name ?? null,
+                };
+              }
+              return { email: null };
+            };
+
+            // 1. Reply: notify parent comment author (if different from current commenter).
+            let parentAuthorUserId: string | null = null;
+            if (comment.parentCommentId) {
+              const parent = await service
+                .getOwnerComment(access.boardOwnerId, boardId, comment.parentCommentId)
+                .catch(() => null);
+              if (parent?.authorUserId && parent.authorUserId !== actorUserId) {
+                parentAuthorUserId = parent.authorUserId;
+                const contact = await resolveUserContact(parent.authorUserId);
+                addRecipient(contact.email, contact.name ?? parent.authorName);
+              }
+            }
+
+            // 2. Personal workspace board owner (if different from current commenter and parent author).
+            if (
+              access.boardOwnerId.startsWith('user_') &&
+              access.boardOwnerId !== actorUserId &&
+              access.boardOwnerId !== parentAuthorUserId
+            ) {
+              const ownerContact = await resolveUserContact(access.boardOwnerId);
+              addRecipient(ownerContact.email, ownerContact.name);
+            }
+
+            // 3. @email mentions matching active board_members (capped at MAX_COMMENT_EMAIL_RECIPIENTS).
+            if (recipients.size < MAX_COMMENT_EMAIL_RECIPIENTS) {
+              const mentionedEmails = extractMentionedEmails(comment.body);
+              if (mentionedEmails.size > 0) {
+                for (const member of nonRevokedMembers) {
+                  if (recipients.size >= MAX_COMMENT_EMAIL_RECIPIENTS) break;
+                  if (member.status !== 'active' || !member.invitedEmail) continue;
+                  if (member.memberUserId && member.memberUserId === actorUserId) continue;
+                  const normalized = normalizeCollaboratorEmail(member.invitedEmail);
+                  if (normalized && mentionedEmails.has(normalized)) {
+                    addRecipient(normalized);
+                  }
+                }
+              }
+            }
+
+            if (recipients.size === 0) return;
+
+            const results = await Promise.allSettled(
+              Array.from(recipients.values()).map((recipient) =>
+                sendCommentEmail({
+                  toEmail: recipient.email,
+                  recipientName: recipient.recipientName,
+                  commenterName: comment.authorName,
+                  boardTitle,
+                  boardId,
+                  boardOwnerId: access.boardOwnerId,
+                  commentBody: comment.body,
+                  isReply,
+                  baseUrl,
+                }),
+              ),
+            );
+            for (const result of results) {
+              if (result.status === 'rejected') {
+                logger.warn(
+                  {
+                    err: result.reason,
+                    event: 'board_comment',
+                    boardOwnerId: access.boardOwnerId,
+                    boardId,
+                    commentId: comment.commentId,
+                  },
+                  'Comment email notification failed',
+                );
+              }
+            }
+          })(),
+          {
+            event: 'board_comment',
+            boardOwnerId: access.boardOwnerId,
+            boardId,
+            commentId: comment.commentId,
+          },
+        );
+      }
 
       return context.json({ comment: created.comment });
     } catch (error) {
