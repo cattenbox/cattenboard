@@ -1,14 +1,30 @@
-import { AuthUpstreamError, verifyClerkToken } from '../clerkAuth';
+import {
+  AuthUpstreamError,
+  extractClerkActorProfile,
+  extractClerkOrgClaim,
+  fetchClerkUserProfile,
+  verifyClerkToken,
+} from '../clerkAuth';
+import { mapOrgRoleToBoardRole, type BoardRole } from '../../shared/collaboration';
 import { logger } from '../logger';
 import { API_TOKEN_PREFIX, verifyApiToken } from './apiTokens';
 import { normalizeWorkspaceId } from './validation';
 
 export type AuthScope = {
   actorUserId: string;
+  actorEmail?: string;
+  actorEmailVerified?: boolean;
+  actorName?: string;
+  actorAvatarUrl?: string | null;
   dataOwnerId: string;
   workspaceId: string;
   orgId?: string;
   orgSlug?: string;
+  orgRole?: string;
+  authType?: 'clerk' | 'api_token';
+  apiTokenId?: string;
+  apiTokenName?: string;
+  apiTokenAllowDirectWrite?: boolean;
   claims: Record<string, unknown>;
 };
 
@@ -24,16 +40,30 @@ export type AuthResult =
     };
 
 export function readActiveOrgClaim(payload: Record<string, unknown>) {
-  const v1OrgId = typeof payload.org_id === 'string' ? payload.org_id : undefined;
-  const v1OrgSlug = typeof payload.org_slug === 'string' ? payload.org_slug : undefined;
-  const v2Org = payload.o && typeof payload.o === 'object' ? (payload.o as Record<string, unknown>) : undefined;
-  const v2OrgId = typeof v2Org?.id === 'string' ? v2Org.id : undefined;
-  const v2OrgSlug = typeof v2Org?.slg === 'string' ? v2Org.slg : undefined;
+  return extractClerkOrgClaim(payload);
+}
 
-  return {
-    orgId: v1OrgId || v2OrgId,
-    orgSlug: v1OrgSlug || v2OrgSlug,
-  };
+/**
+ * Resolves the default workspace/board role for an authenticated `AuthScope`.
+ * - API tokens never resolve to `'owner'`, and in an org workspace respect `defaultMemberRole`
+ *   (so an org token cannot escalate above a restricted `viewer`/`commenter` workspace default).
+ * - Personal mode (no orgId) resolves to `'owner'`.
+ * - Organization mode maps `org:admin` -> `'owner'` and members -> `defaultMemberRole` (default `'editor'`).
+ */
+export function resolveScopeDefaultBoardRole(
+  scope: Pick<AuthScope, 'orgId' | 'orgRole' | 'authType'>,
+  defaultMemberRole: BoardRole = 'editor',
+): BoardRole {
+  if (scope.authType === 'api_token') {
+    if (scope.orgId) {
+      return defaultMemberRole === 'owner' ? 'editor' : defaultMemberRole;
+    }
+    return 'editor';
+  }
+  return mapOrgRoleToBoardRole(scope.orgRole, {
+    hasOrg: Boolean(scope.orgId),
+    defaultMemberRole,
+  });
 }
 
 export async function getAuthScope(authorization?: string, requestedWorkspaceId?: string | null): Promise<AuthResult> {
@@ -50,10 +80,31 @@ export async function getAuthScope(authorization?: string, requestedWorkspaceId?
   try {
     const claims = await verifyClerkToken(token);
     const actorUserId = typeof claims.sub === 'string' ? claims.sub : '';
-    const { orgId, orgSlug } = readActiveOrgClaim(claims);
+    const { orgId, orgSlug, orgRole } = readActiveOrgClaim(claims);
+    const jwtProfile = extractClerkActorProfile(claims);
+    let actorEmail = jwtProfile.email;
+    let actorEmailVerified = jwtProfile.emailVerified === true;
+    let actorName = jwtProfile.name;
+    let actorAvatarUrl = jwtProfile.avatarUrl;
 
     if (!actorUserId) {
       return { ok: false, status: 401, error: 'Unauthorized' };
+    }
+
+    // Default Clerk session JWTs often omit `email` / `email_verified`.
+    // Fall back to a cached Clerk Backend API user lookup when needed.
+    if (!actorEmail || !actorEmailVerified) {
+      const fetched = await fetchClerkUserProfile(actorUserId);
+      if (fetched) {
+        if (!actorEmail && fetched.email) {
+          actorEmail = fetched.email;
+          actorEmailVerified = fetched.emailVerified === true;
+        } else if (actorEmail && fetched.email === actorEmail && fetched.emailVerified === true) {
+          actorEmailVerified = true;
+        }
+        if (!actorName && fetched.name) actorName = fetched.name;
+        if (!actorAvatarUrl && fetched.avatarUrl) actorAvatarUrl = fetched.avatarUrl;
+      }
     }
 
     if (orgId) {
@@ -68,10 +119,15 @@ export async function getAuthScope(authorization?: string, requestedWorkspaceId?
         ok: true,
         scope: {
           actorUserId,
+          ...(actorEmail ? { actorEmail, actorEmailVerified } : {}),
+          ...(actorName ? { actorName } : {}),
+          ...(actorAvatarUrl ? { actorAvatarUrl } : {}),
           dataOwnerId: orgId,
           workspaceId,
           orgId,
           orgSlug,
+          orgRole,
+          authType: 'clerk',
           claims,
         },
       };
@@ -86,8 +142,12 @@ export async function getAuthScope(authorization?: string, requestedWorkspaceId?
       ok: true,
       scope: {
         actorUserId,
+        ...(actorEmail ? { actorEmail, actorEmailVerified } : {}),
+        ...(actorName ? { actorName } : {}),
+        ...(actorAvatarUrl ? { actorAvatarUrl } : {}),
         dataOwnerId: actorUserId,
         workspaceId: 'default',
+        authType: 'clerk',
         claims,
       },
     };

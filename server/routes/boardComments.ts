@@ -1,31 +1,148 @@
 import * as Sentry from '@sentry/bun';
 import { Hono, type Context } from 'hono';
+import { getBoardRoleCapabilities, type CommentControlEvent } from '../../shared/collaboration';
+import { buildCollaborationEntitlements, hasPremiumPlan } from '../billing';
+import {
+  canPerformBoardAction,
+  defaultBoardAccessService,
+  type ResolveBoardAccessInput,
+  type ResolveBoardAccessResult,
+} from '../boardAccess';
 import {
   defaultBoardCommentService,
   type BoardCommentService,
   type CreateCommentPayload,
 } from '../boardComments';
-import { getAuthScope } from '../lib/auth';
+import { defaultCollaborationRoomManager } from '../collaboration/roomManager';
+import { getAuthScope, resolveScopeDefaultBoardRole, type AuthScope } from '../lib/auth';
 import { normalizeBoardId } from '../lib/validation';
 import { logger } from '../logger';
+
+export type BoardCommentBroadcastFn = (
+  boardOwnerId: string,
+  boardId: string,
+  payload: Omit<CommentControlEvent, 'type' | 'boardId'> & { boardId?: string },
+) => void;
 
 export type BoardCommentsRoutesDeps = {
   service?: BoardCommentService;
   authenticate?: typeof getAuthScope;
+  resolveAccess?: (input: ResolveBoardAccessInput) => Promise<ResolveBoardAccessResult>;
+  onCommentEvent?: BoardCommentBroadcastFn;
 };
+
+function readRequestedOwnerId(context: Context, body?: Record<string, unknown>): string | undefined {
+  const fromBody =
+    typeof body?.boardOwnerId === 'string'
+      ? body.boardOwnerId.trim()
+      : typeof body?.ownerId === 'string'
+        ? body.ownerId.trim()
+        : '';
+  if (fromBody) return fromBody;
+  const fromQuery = (context.req.query('owner') ?? context.req.query('boardOwnerId') ?? '').trim();
+  if (fromQuery) return fromQuery;
+  const fromHeader = (context.req.header('x-board-owner-id') ?? '').trim();
+  return fromHeader || undefined;
+}
+
+function readShareToken(context: Context, body?: Record<string, unknown>): string | undefined {
+  const fromBody = typeof body?.shareToken === 'string' ? body.shareToken.trim() : '';
+  if (fromBody) return fromBody;
+  const fromQuery = (context.req.query('share') ?? context.req.query('shareToken') ?? '').trim();
+  if (fromQuery) return fromQuery;
+  const fromHeader = (context.req.header('x-share-token') ?? '').trim();
+  return fromHeader || undefined;
+}
+
+function createScopeFallbackResolver(): (input: ResolveBoardAccessInput) => Promise<ResolveBoardAccessResult> {
+  return async (input) => {
+    const actor = input.actor as AuthScope | null | undefined;
+    if (!actor?.actorUserId || !actor.dataOwnerId) {
+      return { ok: false, status: 401, code: 'login_required', error: 'Unauthorized' };
+    }
+    const role = resolveScopeDefaultBoardRole(actor);
+    const isPremium = hasPremiumPlan(actor.claims ?? {});
+    const entitlements = buildCollaborationEntitlements(isPremium);
+    const capabilities = getBoardRoleCapabilities(role);
+    const now = new Date();
+    return {
+      ok: true,
+      boardOwnerId: actor.dataOwnerId,
+      boardId: input.boardId,
+      workspaceId: actor.workspaceId,
+      projectId: 'default',
+      role,
+      via: 'owner_workspace',
+      shareLinkId: null,
+      capabilities,
+      entitlements,
+      isOwnerWorkspacePremium: isPremium,
+      isAuthenticated: true,
+      canView: capabilities.canView,
+      canEdit: capabilities.canEdit,
+      canComment: capabilities.canComment,
+      canManageSharing: capabilities.canManageSharing,
+      canDelete: capabilities.canDelete,
+      board: {
+        userId: actor.dataOwnerId,
+        workspaceId: actor.workspaceId,
+        projectId: 'default',
+        boardId: input.boardId,
+        name: '',
+        revision: 1,
+        snapshot: {},
+        publicShareId: null,
+        sharedAt: null,
+        shareIncludesArticles: false,
+        allowPublicComments: false,
+        createdAt: now,
+        updatedAt: now,
+      },
+    };
+  };
+}
 
 export function createBoardCommentsRoutes(deps: BoardCommentsRoutesDeps = {}) {
   const service = deps.service ?? defaultBoardCommentService;
   const authenticate = deps.authenticate ?? getAuthScope;
+  const resolveAccess =
+    deps.resolveAccess ??
+    (deps.service ? createScopeFallbackResolver() : defaultBoardAccessService.resolveBoardAccess);
+  const broadcastComment: BoardCommentBroadcastFn =
+    deps.onCommentEvent ??
+    ((boardOwnerId, boardId, payload) => {
+      defaultCollaborationRoomManager.broadcastCommentEvent(boardOwnerId, boardId, payload);
+    });
   const router = new Hono();
 
   router.get('/boards/:boardId/comments', async (context) => {
     try {
-      const auth = await authenticate(context.req.header('authorization'), context.req.query('workspaceId'));
-      if (!auth.ok) return context.json({ error: auth.error }, auth.status);
+      const authHeader = context.req.header('authorization');
+      const requestedOwnerId = readRequestedOwnerId(context);
+      const shareToken = readShareToken(context);
+      const isCrossTarget = Boolean(requestedOwnerId || shareToken);
+      let scope: AuthScope | null = null;
+      if (authHeader?.trim() || !shareToken) {
+        const auth = await authenticate(
+          authHeader,
+          !isCrossTarget ? context.req.query('workspaceId') : undefined,
+        );
+        if (!auth.ok) return context.json({ error: auth.error }, auth.status);
+        scope = auth.scope;
+      }
 
       const boardId = normalizeBoardId(context.req.param('boardId'));
-      const comments = await service.listOwnerComments(auth.scope.dataOwnerId, boardId);
+      const access = await resolveAccess({
+        boardId,
+        actor: scope,
+        requestedOwnerId,
+        shareToken,
+      });
+      if (!access.ok) {
+        return context.json({ error: access.error, code: access.code }, access.status);
+      }
+
+      const comments = await service.listOwnerComments(access.boardOwnerId, boardId);
       return context.json({ comments });
     } catch (error) {
       logger.error(error);
@@ -38,16 +155,35 @@ export function createBoardCommentsRoutes(deps: BoardCommentsRoutesDeps = {}) {
     try {
       const body = (await context.req.json().catch(() => ({}))) as CreateCommentPayload & {
         workspaceId?: unknown;
+        boardOwnerId?: unknown;
+        ownerId?: unknown;
+        shareToken?: unknown;
       };
+      const requestedOwnerId = readRequestedOwnerId(context, body);
+      const shareToken = readShareToken(context, body);
+      const isCrossTarget = Boolean(requestedOwnerId || shareToken);
       const auth = await authenticate(
         context.req.header('authorization'),
-        typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
+        !isCrossTarget && typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
       const boardId = normalizeBoardId(context.req.param('boardId'));
+      const access = await resolveAccess({
+        boardId,
+        actor: auth.scope,
+        requestedOwnerId,
+        shareToken,
+      });
+      if (!access.ok) {
+        return context.json({ error: access.error, code: access.code }, access.status);
+      }
+      if (!canPerformBoardAction(access.role, 'comment')) {
+        return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+      }
+
       const created = await service.createOwnerComment(
-        auth.scope.dataOwnerId,
+        access.boardOwnerId,
         boardId,
         auth.scope.actorUserId,
         auth.scope.claims,
@@ -60,6 +196,13 @@ export function createBoardCommentsRoutes(deps: BoardCommentsRoutesDeps = {}) {
       if (created.status === 'not_found') {
         return context.json({ error: created.error }, 404);
       }
+
+      broadcastComment(access.boardOwnerId, boardId, {
+        action: 'created',
+        boardId,
+        commentId: created.comment.commentId,
+        comment: created.comment as unknown as Record<string, unknown>,
+      });
 
       return context.json({ comment: created.comment });
     } catch (error) {
@@ -75,17 +218,36 @@ export function createBoardCommentsRoutes(deps: BoardCommentsRoutesDeps = {}) {
         resolved?: unknown;
         reaction?: unknown;
         workspaceId?: unknown;
+        boardOwnerId?: unknown;
+        ownerId?: unknown;
+        shareToken?: unknown;
       };
+      const requestedOwnerId = readRequestedOwnerId(context, body);
+      const shareToken = readShareToken(context, body);
+      const isCrossTarget = Boolean(requestedOwnerId || shareToken);
       const auth = await authenticate(
         context.req.header('authorization'),
-        typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
+        !isCrossTarget && typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
       const boardId = normalizeBoardId(context.req.param('boardId') ?? '');
       const commentId = (context.req.param('commentId') ?? '').trim();
+      const access = await resolveAccess({
+        boardId,
+        actor: auth.scope,
+        requestedOwnerId,
+        shareToken,
+      });
+      if (!access.ok) {
+        return context.json({ error: access.error, code: access.code }, access.status);
+      }
+      if (!canPerformBoardAction(access.role, 'comment')) {
+        return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+      }
+
       const updated = await service.updateOwnerComment(
-        auth.scope.dataOwnerId,
+        access.boardOwnerId,
         boardId,
         commentId,
         body,
@@ -97,6 +259,13 @@ export function createBoardCommentsRoutes(deps: BoardCommentsRoutesDeps = {}) {
       if (updated.status === 'not_found') {
         return context.json({ error: updated.error }, 404);
       }
+
+      broadcastComment(access.boardOwnerId, boardId, {
+        action: 'updated',
+        boardId,
+        commentId: updated.comment.commentId,
+        comment: updated.comment as unknown as Record<string, unknown>,
+      });
 
       return context.json({ comment: updated.comment });
     } catch (error) {
@@ -111,15 +280,50 @@ export function createBoardCommentsRoutes(deps: BoardCommentsRoutesDeps = {}) {
 
   router.delete('/boards/:boardId/comments/:commentId', async (context) => {
     try {
-      const auth = await authenticate(context.req.header('authorization'), context.req.query('workspaceId'));
+      const requestedOwnerId = readRequestedOwnerId(context);
+      const shareToken = readShareToken(context);
+      const isCrossTarget = Boolean(requestedOwnerId || shareToken);
+      const auth = await authenticate(
+        context.req.header('authorization'),
+        !isCrossTarget ? context.req.query('workspaceId') : undefined,
+      );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
       const boardId = normalizeBoardId(context.req.param('boardId') ?? '');
       const commentId = (context.req.param('commentId') ?? '').trim();
-      const deleted = await service.deleteOwnerComment(auth.scope.dataOwnerId, boardId, commentId);
+      const access = await resolveAccess({
+        boardId,
+        actor: auth.scope,
+        requestedOwnerId,
+        shareToken,
+      });
+      if (!access.ok) {
+        return context.json({ error: access.error, code: access.code }, access.status);
+      }
+      if (!canPerformBoardAction(access.role, 'comment')) {
+        return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+      }
+
+      if (access.role === 'commenter') {
+        const existing = await service.getOwnerComment(access.boardOwnerId, boardId, commentId);
+        if (!existing) {
+          return context.json({ error: 'Comment not found' }, 404);
+        }
+        if (existing.authorUserId !== auth.scope.actorUserId) {
+          return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+        }
+      }
+
+      const deleted = await service.deleteOwnerComment(access.boardOwnerId, boardId, commentId);
       if (!deleted) {
         return context.json({ error: 'Comment not found' }, 404);
       }
+
+      broadcastComment(access.boardOwnerId, boardId, {
+        action: 'deleted',
+        boardId,
+        commentId,
+      });
 
       return context.json({ ok: true });
     } catch (error) {
@@ -129,7 +333,7 @@ export function createBoardCommentsRoutes(deps: BoardCommentsRoutesDeps = {}) {
     }
   });
 
-  // Shared board comment endpoints
+  // Shared board comment endpoints (legacy public read-only board share with signed-in comments)
   router.get('/public-boards/:shareId/comments', async (context) => {
     try {
       const shareId = context.req.param('shareId').trim();

@@ -75,6 +75,7 @@ export function BoardHome({
   onOpenAgent,
   onOpenArticle,
   onOpenBoard,
+  onOpenSharedBoard,
   onOpenBilling,
   onUsageLimitExceeded,
 }: BoardHomeProps) {
@@ -305,6 +306,15 @@ export function BoardHome({
                         onNewBoard={onNewBoard}
                         onImport={onImport}
                         onOpenBoard={onOpenBoard}
+                        onOpenSharedBoard={
+                          onOpenSharedBoard ??
+                          ((boardId, boardOwnerId) =>
+                            void navigate({
+                              to: '/boards/$boardId',
+                              params: { boardId },
+                              search: { owner: boardOwnerId },
+                            }))
+                        }
                         scope={activeScope}
                         viewMode={boardViewMode}
                         viewToggle={

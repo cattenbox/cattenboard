@@ -120,6 +120,13 @@
       "when": 1795570060000,
       "tag": "0016_history_and_comments",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1795570120000,
+      "tag": "0017_collab_and_harness",
+      "breakpoints": true
     }
   ]
 }

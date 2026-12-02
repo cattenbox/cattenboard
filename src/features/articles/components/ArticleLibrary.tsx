@@ -208,6 +208,9 @@ export function ArticleLibrary(props: ArticleLibraryProps) {
                 <div className={subpageContentClassName}>
                   <ArticleEditor
                     articleId={resolvedArticleId}
+                    boardId={props.boardId}
+                    boardOwnerId={props.boardOwnerId}
+                    shareToken={props.shareToken}
                     authEnabled={props.authEnabled}
                     apiEndpoint={props.apiEndpoint}
                     language={props.language}
