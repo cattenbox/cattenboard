@@ -2,7 +2,15 @@ import * as Sentry from '@sentry/bun';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq } from 'drizzle-orm';
 import { Hono } from 'hono';
-import { canEditBoard, FREE_ACTIVE_DRAFT_LIMIT, type BoardRole } from '../../shared/collaboration';
+import {
+  canEditBoard,
+  FREE_ACTIVE_DRAFT_LIMIT,
+  isActiveDraftStatus,
+  isDraftStatus,
+  type BoardRole,
+  type DraftActorType,
+  type DraftStatus,
+} from '../../shared/collaboration';
 import {
   canPerformBoardAction,
   defaultBoardAccessService,
@@ -13,14 +21,19 @@ import {
   createBoardDraftService,
   createInMemoryBoardDraftRepository,
   defaultBoardDraftService,
+  normalizeArticleDraftDiffs,
+  type BoardDraftRecord,
   type BoardDraftService,
 } from '../boardDrafts';
 import { parseBaseRevision, type BaseRevision } from '../boardSave';
 import { db } from '../db/client';
+import { buildRlsContextFromAuth, type DbRlsContext } from '../db/rls';
 import { agents, articles, assets, boards } from '../db/schema';
 import { articleContentToHtml, textToArticleContent } from '../lib/articleContent';
 import { getAuthScope, resolveScopeDefaultBoardRole, type AuthScope } from '../lib/auth';
+import { checkBoardLayout } from '../lib/boardLayoutCheck';
 import { normalizeGeneratedDiagramContent, type GeneratedMindmapNode } from '../lib/diagram';
+import { cloneShapeValue, extractShapesFromSnapshot } from '../lib/draftMerge';
 import { evaluateMcpWriteDraftPolicy } from '../lib/draftPolicy';
 import {
   buildDiagramShapesForBoard,
@@ -78,6 +91,7 @@ export const MCP_TOOLS = [
       type: 'object',
       properties: {
         boardId: { type: 'string', description: 'Board ID to inspect.' },
+        boardOwnerId: { type: 'string', description: 'Optional board owner/org ID for shared cross-org boards.' },
       },
       required: ['boardId'],
     },
@@ -236,6 +250,124 @@ export const MCP_TOOLS = [
         projectId: { type: 'string', description: 'Optional project ID.' },
       },
       required: ['title', 'markdown'],
+    },
+  },
+  {
+    name: 'create_draft',
+    description:
+      'Create an isolated board draft cloned from the authoritative live board state so agents can edit, verify layout, and submit for human visual diff review without mutating the live canvas.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        boardId: { type: 'string', description: 'Target board ID.' },
+        boardOwnerId: { type: 'string', description: 'Optional board owner/org ID for shared cross-org boards.' },
+        title: { type: 'string', description: 'Short draft title shown in the review drawer.' },
+        summary: { type: 'string', description: 'Change summary explaining what this draft proposes.' },
+        shapes: {
+          type: 'array',
+          description: 'Optional initial replacement shape list for the draft. Defaults to a clone of the live board shapes.',
+          items: { type: 'object' },
+        },
+        articleDiffs: {
+          type: 'array',
+          description: 'Optional proposed article diff entries associated with this draft.',
+          items: { type: 'object' },
+        },
+      },
+      required: ['boardId'],
+    },
+  },
+  {
+    name: 'update_draft',
+    description:
+      'Update an existing editable draft by replacing shapes or applying incremental shape ops (addShapes, updateShapes, deleteShapeIds), articleDiffs, title, or summary.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        boardId: { type: 'string', description: 'Target board ID.' },
+        draftId: { type: 'string', description: 'Draft ID to update.' },
+        boardOwnerId: { type: 'string', description: 'Optional board owner/org ID for shared cross-org boards.' },
+        title: { type: 'string', description: 'Optional updated draft title.' },
+        summary: { type: 'string', description: 'Optional updated change summary.' },
+        shapes: {
+          type: 'array',
+          description: 'Optional full replacement shape array for the draft.',
+          items: { type: 'object' },
+        },
+        ops: {
+          type: 'object',
+          description: 'Optional incremental shape operations applied in order: deleteShapeIds, updateShapes, addShapes.',
+          properties: {
+            addShapes: { type: 'array', items: { type: 'object' } },
+            updateShapes: { type: 'array', items: { type: 'object' } },
+            deleteShapeIds: { type: 'array', items: { type: 'string' } },
+          },
+        },
+        articleDiffs: {
+          type: 'array',
+          description: 'Optional replacement article diff entries.',
+          items: { type: 'object' },
+        },
+      },
+      required: ['boardId', 'draftId'],
+    },
+  },
+  {
+    name: 'list_drafts',
+    description: 'List drafts on a board, optionally filtered by status.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        boardId: { type: 'string', description: 'Target board ID.' },
+        boardOwnerId: { type: 'string', description: 'Optional board owner/org ID for shared cross-org boards.' },
+        status: {
+          type: 'string',
+          enum: [
+            'active',
+            'editing',
+            'ready_for_review',
+            'changes_requested',
+            'merged',
+            'discarded',
+            'pending_review',
+            'rejected',
+          ],
+          description:
+            'Optional status filter. Canonical values: active, editing, ready_for_review, changes_requested, merged, discarded (aliases pending_review and rejected are also accepted).',
+        },
+      },
+      required: ['boardId'],
+    },
+  },
+  {
+    name: 'submit_draft',
+    description:
+      'Run deterministic layout checks on a draft, mark it ready_for_review, notify live collaborators, and return a clickable human visual diff review URL.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        boardId: { type: 'string', description: 'Target board ID.' },
+        draftId: { type: 'string', description: 'Draft ID to submit for review.' },
+        boardOwnerId: { type: 'string', description: 'Optional board owner/org ID for shared cross-org boards.' },
+        title: { type: 'string', description: 'Optional final draft title.' },
+        summary: { type: 'string', description: 'Optional final change summary.' },
+      },
+      required: ['boardId', 'draftId'],
+    },
+  },
+  {
+    name: 'check_board_layout',
+    description:
+      'Inspect a live board or draft with the deterministic layout check engine to detect node_overlap, text_overflow, frame_out_of_bounds, dangling_connector, and extreme_aspect_ratio issues with actionable fix suggestions.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        boardId: { type: 'string', description: 'Target board ID.' },
+        draftId: { type: 'string', description: 'Optional draft ID to inspect instead of the live board.' },
+        boardOwnerId: { type: 'string', description: 'Optional board owner/org ID for shared cross-org boards.' },
+        frameId: { type: 'string', description: 'Optional frame ID to scope inspection to a specific frame.' },
+      },
+      required: ['boardId'],
     },
   },
 ] as const;
@@ -743,13 +875,405 @@ function toolError(message: string) {
   };
 }
 
-type McpRbacContext = {
+export type McpRbacContext = {
   accessService?: BoardAccessService;
   findWorkspaceDefaultMemberRole?: (ownerId: string, workspaceId: string) => Promise<BoardRole>;
   draftService: BoardDraftService;
   roomManager: CollaborationRoomManager;
   getMaxActiveDrafts: (boardOwnerId: string, access?: Extract<ResolveBoardAccessResult, { ok: true }>) => Promise<number | null>;
 };
+
+const DEFAULT_PUBLIC_APP_URL = 'http://localhost:5173';
+const MAX_DRAFT_SHAPES = 1000;
+
+const VALID_BOARD_SHAPE_TYPES = new Set([
+  'pen',
+  'rectangle',
+  'ellipse',
+  'diamond',
+  'sticky',
+  'text',
+  'connector',
+  'image',
+  'article',
+  'frame',
+  'bookmark',
+  'video',
+  'boardRef',
+  'pdfPage',
+]);
+
+function parseHttpBaseUrl(raw: string | undefined): string | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const normalizedPath = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin}${normalizedPath}`;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveMcpPublicBaseUrl(requestOrigin?: string): string {
+  const fromEnv = parseHttpBaseUrl(process.env.PUBLIC_APP_URL);
+  if (fromEnv) return fromEnv;
+
+  const fromReq = parseHttpBaseUrl(requestOrigin);
+  if (fromReq && fromReq !== 'http://localhost') {
+    return fromReq;
+  }
+
+  return DEFAULT_PUBLIC_APP_URL;
+}
+
+export function buildMcpDraftReviewUrl(params: {
+  boardId: string;
+  draftId: string;
+  boardOwnerId: string;
+  actorUserId: string;
+  requestOrigin?: string;
+}): string {
+  const baseUrl = resolveMcpPublicBaseUrl(params.requestOrigin);
+  const ownerQuery =
+    params.boardOwnerId !== params.actorUserId
+      ? `&owner=${encodeURIComponent(params.boardOwnerId)}`
+      : '';
+  return `${baseUrl}/boards/${encodeURIComponent(params.boardId)}?draft=${encodeURIComponent(params.draftId)}${ownerQuery}`;
+}
+
+function extractRequestOriginFromContext(req: {
+  url: string;
+  header: (name: string) => string | undefined;
+}): string | undefined {
+  const originHeader = req.header('origin');
+  if (originHeader && parseHttpBaseUrl(originHeader)) {
+    return originHeader;
+  }
+  const forwardedHost = req.header('x-forwarded-host')?.split(',')[0]?.trim();
+  if (forwardedHost) {
+    const forwardedProto = req.header('x-forwarded-proto')?.split(',')[0]?.trim() || 'https';
+    const candidate = `${forwardedProto}://${forwardedHost}`;
+    if (parseHttpBaseUrl(candidate)) return candidate;
+  }
+  try {
+    const parsed = new URL(req.url);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.origin;
+    }
+  } catch {
+    // Ignore malformed URLs and fall back to default base URL.
+  }
+  return undefined;
+}
+
+function buildMcpDraftRlsCtx(
+  scope: AuthScope,
+  boardOwnerId: string,
+  access?: Extract<ResolveBoardAccessResult, { ok: true }>,
+): DbRlsContext {
+  if (scope.authType === 'api_token') {
+    return {
+      ownerId: boardOwnerId,
+      actorUserId: scope.actorUserId,
+      systemBypass: true,
+    };
+  }
+  return buildRlsContextFromAuth(scope, {
+    ownerId: boardOwnerId,
+    orgRole: access?.role,
+  });
+}
+
+function resolveMcpDraftActor(scope: AuthScope): {
+  actorType: DraftActorType;
+  actorUserId: string;
+  actorName: string;
+} {
+  if (scope.authType === 'api_token') {
+    return {
+      actorType: 'mcp_agent',
+      actorUserId: scope.actorUserId,
+      actorName: scope.apiTokenName || scope.actorName || 'MCP Agent',
+    };
+  }
+  return {
+    actorType: 'human',
+    actorUserId: scope.actorUserId,
+    actorName: scope.actorName || 'Member',
+  };
+}
+
+function normalizeSingleDraftShape(
+  raw: unknown,
+  index: number,
+  usedIds: Set<string>,
+  options: { preserveExistingId?: boolean } = {},
+): { ok: true; shape: Record<string, unknown> } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: `Shape at index ${index} must be an object` };
+  }
+  const candidate = cloneShapeValue(raw as Record<string, unknown>);
+  const type = typeof candidate.type === 'string' ? candidate.type.trim() : '';
+  if (!VALID_BOARD_SHAPE_TYPES.has(type)) {
+    return {
+      ok: false,
+      error: `Unsupported shape type "${type}" at index ${index}`,
+    };
+  }
+
+  let id =
+    typeof candidate.id === 'string' && candidate.id.trim()
+      ? candidate.id.trim().slice(0, 120)
+      : `${type}-${randomUUID().slice(0, 8)}`;
+  if (!options.preserveExistingId) {
+    while (usedIds.has(id)) {
+      id = `${id}-${index + 1}`;
+    }
+  }
+  usedIds.add(id);
+
+  candidate.id = id;
+  candidate.type = type;
+
+  // Strip null optional binding/container keys so patches can cleanly unbind.
+  for (const nullableKey of ['frameId', 'groupId', 'startBindingId', 'endBindingId'] as const) {
+    if (candidate[nullableKey] === null || candidate[nullableKey] === '') {
+      delete candidate[nullableKey];
+    }
+  }
+
+  if (type === 'bookmark') {
+    const rawUrl = typeof candidate.url === 'string' ? candidate.url.trim() : '';
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(rawUrl);
+    } catch {
+      return { ok: false, error: `Invalid bookmark URL at index ${index}` };
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      return { ok: false, error: `Bookmark URL at index ${index} must use http or https` };
+    }
+    candidate.url = parsedUrl.toString();
+    if (typeof candidate.x !== 'number' || !Number.isFinite(candidate.x)) candidate.x = 0;
+    if (typeof candidate.y !== 'number' || !Number.isFinite(candidate.y)) candidate.y = 0;
+    if (typeof candidate.width !== 'number' || !Number.isFinite(candidate.width)) candidate.width = 320;
+    if (typeof candidate.height !== 'number' || !Number.isFinite(candidate.height)) candidate.height = 140;
+    if (typeof candidate.title !== 'string' || !candidate.title.trim()) candidate.title = parsedUrl.hostname;
+    if (typeof candidate.description !== 'string') candidate.description = '';
+    return { ok: true, shape: candidate };
+  }
+
+  if (type === 'rectangle' || type === 'ellipse' || type === 'diamond') {
+    if (typeof candidate.x !== 'number' || !Number.isFinite(candidate.x)) candidate.x = 0;
+    if (typeof candidate.y !== 'number' || !Number.isFinite(candidate.y)) candidate.y = 0;
+    if (typeof candidate.width !== 'number' || !Number.isFinite(candidate.width)) candidate.width = 240;
+    if (typeof candidate.height !== 'number' || !Number.isFinite(candidate.height)) candidate.height = 120;
+    if (typeof candidate.fill !== 'string' || !candidate.fill.trim()) candidate.fill = '#f8fafc';
+    if (typeof candidate.stroke !== 'string' || !candidate.stroke.trim()) candidate.stroke = '#475569';
+    if (typeof candidate.strokeWidth !== 'number' || !Number.isFinite(candidate.strokeWidth)) candidate.strokeWidth = 2;
+    if (typeof candidate.opacity !== 'number' || !Number.isFinite(candidate.opacity)) candidate.opacity = 1;
+    return { ok: true, shape: candidate };
+  }
+
+  if (type === 'sticky') {
+    if (typeof candidate.x !== 'number' || !Number.isFinite(candidate.x)) candidate.x = 0;
+    if (typeof candidate.y !== 'number' || !Number.isFinite(candidate.y)) candidate.y = 0;
+    if (typeof candidate.width !== 'number' || !Number.isFinite(candidate.width)) candidate.width = 220;
+    if (typeof candidate.height !== 'number' || !Number.isFinite(candidate.height)) candidate.height = 180;
+    if (typeof candidate.fill !== 'string' || !candidate.fill.trim()) candidate.fill = '#fef08a';
+    if (typeof candidate.text !== 'string') candidate.text = '';
+    return { ok: true, shape: candidate };
+  }
+
+  if (type === 'frame') {
+    if (typeof candidate.x !== 'number' || !Number.isFinite(candidate.x)) candidate.x = 0;
+    if (typeof candidate.y !== 'number' || !Number.isFinite(candidate.y)) candidate.y = 0;
+    if (typeof candidate.width !== 'number' || !Number.isFinite(candidate.width)) candidate.width = 640;
+    if (typeof candidate.height !== 'number' || !Number.isFinite(candidate.height)) candidate.height = 420;
+    if (typeof candidate.title !== 'string' || !candidate.title.trim()) candidate.title = 'Frame';
+    if (typeof candidate.fill !== 'string' || !candidate.fill.trim()) candidate.fill = '#f8fafc';
+    if (typeof candidate.stroke !== 'string' || !candidate.stroke.trim()) candidate.stroke = '#cbd5e1';
+    return { ok: true, shape: candidate };
+  }
+
+  if (type === 'text') {
+    if (typeof candidate.x !== 'number' || !Number.isFinite(candidate.x)) candidate.x = 0;
+    if (typeof candidate.y !== 'number' || !Number.isFinite(candidate.y)) candidate.y = 0;
+    if (typeof candidate.text !== 'string') candidate.text = '';
+    if (typeof candidate.fill !== 'string' || !candidate.fill.trim()) candidate.fill = '#0f172a';
+    if (typeof candidate.fontSize !== 'number' || !Number.isFinite(candidate.fontSize) || candidate.fontSize <= 0) {
+      candidate.fontSize = 20;
+    }
+    return { ok: true, shape: candidate };
+  }
+
+  if (type === 'connector') {
+    const rawPoints = Array.isArray(candidate.points)
+      ? candidate.points.filter((p): p is number => typeof p === 'number' && Number.isFinite(p))
+      : [];
+    candidate.points = rawPoints.length >= 4 && rawPoints.length % 2 === 0 ? rawPoints : [0, 0, 160, 0];
+    if (typeof candidate.stroke !== 'string' || !candidate.stroke.trim()) candidate.stroke = '#475569';
+    if (typeof candidate.strokeWidth !== 'number' || !Number.isFinite(candidate.strokeWidth)) candidate.strokeWidth = 2;
+    return { ok: true, shape: candidate };
+  }
+
+  if (type === 'pen') {
+    const rawPoints = Array.isArray(candidate.points)
+      ? candidate.points.filter((p): p is number => typeof p === 'number' && Number.isFinite(p))
+      : [];
+    candidate.points = rawPoints.length >= 2 && rawPoints.length % 2 === 0 ? rawPoints : [0, 0, 10, 10];
+    if (typeof candidate.stroke !== 'string' || !candidate.stroke.trim()) candidate.stroke = '#0f172a';
+    if (typeof candidate.strokeWidth !== 'number' || !Number.isFinite(candidate.strokeWidth)) candidate.strokeWidth = 2;
+    return { ok: true, shape: candidate };
+  }
+
+  return { ok: true, shape: candidate };
+}
+
+function validateAndNormalizeDraftShapes(
+  rawShapes: unknown,
+): { ok: true; shapes: Record<string, unknown>[] } | { ok: false; error: string } {
+  if (!Array.isArray(rawShapes)) {
+    return { ok: false, error: 'shapes must be an array' };
+  }
+  if (rawShapes.length > MAX_DRAFT_SHAPES) {
+    return { ok: false, error: `Draft cannot exceed ${MAX_DRAFT_SHAPES} shapes` };
+  }
+  const usedIds = new Set<string>();
+  const normalized: Record<string, unknown>[] = [];
+  for (let i = 0; i < rawShapes.length; i += 1) {
+    const res = normalizeSingleDraftShape(rawShapes[i], i, usedIds);
+    if (!res.ok) return res;
+    normalized.push(res.shape);
+  }
+  return { ok: true, shapes: normalized };
+}
+
+function applyDraftShapeOps(
+  currentShapes: readonly Record<string, unknown>[],
+  rawOps: unknown,
+): { ok: true; shapes: Record<string, unknown>[] } | { ok: false; error: string } {
+  if (!rawOps || typeof rawOps !== 'object' || Array.isArray(rawOps)) {
+    return { ok: false, error: 'ops must be an object' };
+  }
+  const ops = rawOps as {
+    deleteShapeIds?: unknown;
+    updateShapes?: unknown;
+    addShapes?: unknown;
+  };
+
+  let nextShapes = currentShapes.map((s) => cloneShapeValue(s));
+
+  // 1. deleteShapeIds
+  if (ops.deleteShapeIds !== undefined) {
+    if (!Array.isArray(ops.deleteShapeIds)) {
+      return { ok: false, error: 'ops.deleteShapeIds must be an array of shape IDs' };
+    }
+    const toDelete = new Set<string>();
+    for (const rawId of ops.deleteShapeIds) {
+      if (typeof rawId === 'string' && rawId.trim()) {
+        toDelete.add(rawId.trim());
+      }
+    }
+    if (toDelete.size > 0) {
+      nextShapes = nextShapes.filter((shape) => {
+        const id = typeof shape.id === 'string' ? shape.id : '';
+        return !toDelete.has(id);
+      });
+    }
+  }
+
+  // 2. updateShapes (shallow merge by id, preserving id)
+  if (ops.updateShapes !== undefined) {
+    if (!Array.isArray(ops.updateShapes)) {
+      return { ok: false, error: 'ops.updateShapes must be an array of shape patch objects' };
+    }
+    const indexById = new Map<string, number>();
+    nextShapes.forEach((shape, idx) => {
+      if (typeof shape.id === 'string') indexById.set(shape.id, idx);
+    });
+
+    for (let i = 0; i < ops.updateShapes.length; i += 1) {
+      const rawPatch = ops.updateShapes[i];
+      if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) {
+        return { ok: false, error: `ops.updateShapes[${i}] must be an object` };
+      }
+      const patch = rawPatch as Record<string, unknown>;
+      const targetId = typeof patch.id === 'string' ? patch.id.trim() : '';
+      if (!targetId) {
+        return { ok: false, error: `ops.updateShapes[${i}] requires a non-empty string id` };
+      }
+      const existingIdx = indexById.get(targetId);
+      if (existingIdx === undefined) {
+        return { ok: false, error: `Shape "${targetId}" not found in draft` };
+      }
+      const merged: Record<string, unknown> = {
+        ...nextShapes[existingIdx],
+        ...cloneShapeValue(patch),
+        id: targetId,
+      };
+      const normalized = normalizeSingleDraftShape(merged, i, new Set<string>(), {
+        preserveExistingId: true,
+      });
+      if (!normalized.ok) return normalized;
+      nextShapes[existingIdx] = normalized.shape;
+    }
+  }
+
+  // 3. addShapes
+  if (ops.addShapes !== undefined) {
+    if (!Array.isArray(ops.addShapes)) {
+      return { ok: false, error: 'ops.addShapes must be an array of shape objects' };
+    }
+    if (nextShapes.length + ops.addShapes.length > MAX_DRAFT_SHAPES) {
+      return { ok: false, error: `Draft cannot exceed ${MAX_DRAFT_SHAPES} shapes` };
+    }
+    const usedIds = new Set<string>();
+    for (const shape of nextShapes) {
+      if (typeof shape.id === 'string') usedIds.add(shape.id);
+    }
+    for (let i = 0; i < ops.addShapes.length; i += 1) {
+      const normalized = normalizeSingleDraftShape(ops.addShapes[i], i, usedIds);
+      if (!normalized.ok) return normalized;
+      nextShapes.push(normalized.shape);
+    }
+  }
+
+  return { ok: true, shapes: nextShapes };
+}
+
+function mapDraftListStatusFilter(
+  raw: unknown,
+): { ok: true; status: DraftStatus | 'active' | undefined } | { ok: false; error: string } {
+  if (raw === undefined || raw === null || raw === '') {
+    return { ok: true, status: undefined };
+  }
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'status must be a string' };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, status: undefined };
+  if (trimmed === 'active') return { ok: true, status: 'active' };
+  if (trimmed === 'pending_review') return { ok: true, status: 'ready_for_review' };
+  if (trimmed === 'rejected') return { ok: true, status: 'changes_requested' };
+  if (isDraftStatus(trimmed)) return { ok: true, status: trimmed };
+  return {
+    ok: false,
+    error: `Invalid status filter "${trimmed}". Expected one of: active, editing, ready_for_review, changes_requested, merged, discarded`,
+  };
+}
+
+async function resolveMcpFallbackRole(
+  scope: AuthScope,
+  rbac: McpRbacContext,
+): Promise<BoardRole> {
+  const defaultRole =
+    scope.orgId && rbac.findWorkspaceDefaultMemberRole
+      ? await rbac.findWorkspaceDefaultMemberRole(scope.dataOwnerId, scope.workspaceId)
+      : ('editor' as BoardRole);
+  return resolveScopeDefaultBoardRole(scope, defaultRole);
+}
 
 async function checkMcpWorkspaceWrite(
   scope: AuthScope,
@@ -759,11 +1283,7 @@ async function checkMcpWorkspaceWrite(
   if (!options.allowDraftToken && scope.authType === 'api_token' && scope.apiTokenAllowDirectWrite === false) {
     return 'Forbidden: direct write is disabled for this API token';
   }
-  const defaultRole =
-    scope.orgId && rbac.findWorkspaceDefaultMemberRole
-      ? await rbac.findWorkspaceDefaultMemberRole(scope.dataOwnerId, scope.workspaceId)
-      : ('editor' as BoardRole);
-  const effectiveRole = resolveScopeDefaultBoardRole(scope, defaultRole);
+  const effectiveRole = await resolveMcpFallbackRole(scope, rbac);
   if (!canEditBoard(effectiveRole)) {
     return 'Forbidden: write permission required';
   }
@@ -775,21 +1295,33 @@ async function checkMcpBoardAction(
   boardId: string,
   action: 'view' | 'edit',
   rbac: McpRbacContext,
-  options: { allowDraftToken?: boolean } = {},
+  options: {
+    allowDraftToken?: boolean;
+    boardOwnerId?: string;
+    requireExistingBoard?: boolean;
+  } = {},
 ): Promise<{ error: string | null; access?: Extract<ResolveBoardAccessResult, { ok: true }> }> {
   if (action === 'edit' && !options.allowDraftToken) {
     if (scope.authType === 'api_token' && scope.apiTokenAllowDirectWrite === false) {
       return { error: 'Forbidden: direct write is disabled for this API token' };
     }
   }
+  const requestedOwnerId =
+    typeof options.boardOwnerId === 'string' && options.boardOwnerId.trim()
+      ? options.boardOwnerId.trim()
+      : undefined;
+
   if (rbac.accessService) {
     const access = await rbac.accessService.resolveBoardAccess({
       boardId,
       actor: scope,
-      requestedOwnerId: scope.dataOwnerId,
+      requestedOwnerId,
     });
     if (!access.ok) {
       if (access.code === 'board_not_found') {
+        if (options.requireExistingBoard) {
+          return { error: `Board "${boardId}" not found` };
+        }
         const err = action === 'edit' ? await checkMcpWorkspaceWrite(scope, rbac, options) : null;
         return { error: err };
       }
@@ -800,10 +1332,223 @@ async function checkMcpBoardAction(
     }
     return { error: null, access };
   }
+
+  if (requestedOwnerId && requestedOwnerId !== scope.dataOwnerId) {
+    return { error: 'Forbidden: cross-tenant board access denied' };
+  }
   if (action === 'edit') {
     return { error: await checkMcpWorkspaceWrite(scope, rbac, options) };
   }
   return { error: null };
+}
+
+type LoadedMcpBoard = {
+  boardId: string;
+  boardOwnerId: string;
+  workspaceId: string;
+  projectId: string;
+  name: string;
+  snapshot: Record<string, unknown>;
+  revision: number;
+  updatedAt: Date;
+  source: 'live_room' | 'board_snapshot';
+};
+
+async function loadMcpAuthoritativeBoard(params: {
+  scope: AuthScope;
+  boardId: string;
+  backend: McpWorkspaceBackend;
+  rbac: McpRbacContext;
+  access?: Extract<ResolveBoardAccessResult, { ok: true }>;
+}): Promise<LoadedMcpBoard | null> {
+  const { scope, boardId, backend, rbac, access } = params;
+  const targetOwnerId = access?.boardOwnerId ?? scope.dataOwnerId;
+
+  let stored: {
+    workspaceId: string;
+    projectId: string;
+    name: string;
+    snapshot: Record<string, unknown>;
+    revision: number;
+    updatedAt: Date;
+  } | null = null;
+
+  if (access?.board) {
+    const rawSnap =
+      access.board.snapshot && typeof access.board.snapshot === 'object' && !Array.isArray(access.board.snapshot)
+        ? (access.board.snapshot as Record<string, unknown>)
+        : { version: 1, boardId, name: access.board.name, shapes: [] };
+    stored = {
+      workspaceId: access.workspaceId,
+      projectId: access.projectId,
+      name: access.board.name,
+      snapshot: rawSnap,
+      revision: access.board.revision,
+      updatedAt: access.board.updatedAt,
+    };
+  } else {
+    const fromBackend = await backend.getBoard(scope, boardId);
+    if (fromBackend) {
+      stored = {
+        workspaceId: fromBackend.workspaceId,
+        projectId: fromBackend.projectId,
+        name: fromBackend.name,
+        snapshot: fromBackend.snapshot,
+        revision: fromBackend.revision,
+        updatedAt: fromBackend.updatedAt,
+      };
+    }
+  }
+
+  if (rbac.roomManager.hasActiveRoom(targetOwnerId, boardId)) {
+    const live = await rbac.roomManager.getAuthoritativeBoardSnapshot(targetOwnerId, boardId);
+    if (live) {
+      return {
+        boardId,
+        boardOwnerId: targetOwnerId,
+        workspaceId: live.workspaceId || stored?.workspaceId || scope.workspaceId,
+        projectId: live.projectId || stored?.projectId || 'default',
+        name: live.name || stored?.name || boardId,
+        snapshot: live.snapshot,
+        revision: live.revision,
+        updatedAt: stored?.updatedAt ?? new Date(),
+        source: 'live_room',
+      };
+    }
+  }
+
+  if (!stored) return null;
+  return {
+    boardId,
+    boardOwnerId: targetOwnerId,
+    ...stored,
+    source: 'board_snapshot',
+  };
+}
+
+export type ResolveMcpBoardOrDraftShapesInput = {
+  scope: AuthScope;
+  boardId: string;
+  draftId?: string;
+  boardOwnerId?: string;
+  deps: {
+    backend: McpWorkspaceBackend;
+    rbac: McpRbacContext;
+  };
+};
+
+export type ResolveMcpBoardOrDraftShapesResult =
+  | {
+      ok: true;
+      boardId: string;
+      boardOwnerId: string;
+      boardName: string;
+      revision: number;
+      role: BoardRole;
+      canEdit: boolean;
+      source: 'draft' | 'live_room' | 'board_snapshot';
+      shapes: Record<string, unknown>[];
+      snapshot: Record<string, unknown>;
+      draft?: BoardDraftRecord;
+      access?: Extract<ResolveBoardAccessResult, { ok: true }>;
+      rlsCtx: DbRlsContext;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+/**
+ * Shared MCP RBAC + live-room/draft resolution helper used by `check_board_layout`
+ * and exposed as the integration seam for Wave 2 `render_board_preview`.
+ */
+export async function resolveMcpBoardOrDraftShapes(
+  input: ResolveMcpBoardOrDraftShapesInput,
+): Promise<ResolveMcpBoardOrDraftShapesResult> {
+  const rawBoardId = typeof input.boardId === 'string' ? input.boardId.trim() : '';
+  if (!rawBoardId) return { ok: false, error: 'boardId is required' };
+  const boardId = normalizeBoardId(rawBoardId);
+  const requestedOwnerId =
+    typeof input.boardOwnerId === 'string' && input.boardOwnerId.trim()
+      ? input.boardOwnerId.trim()
+      : undefined;
+
+  const rbacCheck = await checkMcpBoardAction(input.scope, boardId, 'view', input.deps.rbac, {
+    boardOwnerId: requestedOwnerId,
+    requireExistingBoard: true,
+  });
+  if (rbacCheck.error) return { ok: false, error: rbacCheck.error };
+
+  const boardOwnerId = rbacCheck.access?.boardOwnerId ?? input.scope.dataOwnerId;
+  const role = rbacCheck.access?.role ?? (await resolveMcpFallbackRole(input.scope, input.deps.rbac));
+  const canEdit = canEditBoard(role);
+  const rlsCtx = buildMcpDraftRlsCtx(input.scope, boardOwnerId, rbacCheck.access);
+
+  const trimmedDraftId =
+    typeof input.draftId === 'string' && input.draftId.trim() ? input.draftId.trim() : undefined;
+
+  if (trimmedDraftId) {
+    const draft = await input.deps.rbac.draftService.getDraft(
+      boardOwnerId,
+      boardId,
+      trimmedDraftId,
+      rlsCtx,
+    );
+    if (!draft) {
+      return { ok: false, error: `Draft "${trimmedDraftId}" not found on board "${rawBoardId}"` };
+    }
+    const snapshot =
+      draft.draftSnapshot && typeof draft.draftSnapshot === 'object' && !Array.isArray(draft.draftSnapshot)
+        ? (draft.draftSnapshot as Record<string, unknown>)
+        : { version: 1, boardId, shapes: extractShapesFromSnapshot(draft.draftSnapshot) };
+    const shapes = extractShapesFromSnapshot(draft.draftSnapshot);
+    const boardName =
+      (typeof snapshot.name === 'string' && snapshot.name.trim()) ||
+      rbacCheck.access?.board.name ||
+      draft.title ||
+      boardId;
+    return {
+      ok: true,
+      boardId,
+      boardOwnerId,
+      boardName,
+      revision: draft.baseRevision,
+      role,
+      canEdit,
+      source: 'draft',
+      shapes,
+      snapshot,
+      draft,
+      access: rbacCheck.access,
+      rlsCtx,
+    };
+  }
+
+  const board = await loadMcpAuthoritativeBoard({
+    scope: input.scope,
+    boardId,
+    backend: input.deps.backend,
+    rbac: input.deps.rbac,
+    access: rbacCheck.access,
+  });
+  if (!board) {
+    return { ok: false, error: `Board "${rawBoardId}" not found` };
+  }
+  const shapes = extractShapesFromSnapshot(board.snapshot);
+  return {
+    ok: true,
+    boardId,
+    boardOwnerId,
+    boardName: board.name,
+    revision: board.revision,
+    role,
+    canEdit,
+    source: board.source,
+    shapes,
+    snapshot: board.snapshot,
+    access: rbacCheck.access,
+    rlsCtx,
+  };
 }
 
 function extractArticleBaseMarkdown(article: McpArticleStored | null): string {
@@ -828,6 +1573,7 @@ async function executeMcpTool(
   toolName: string,
   args: Record<string, unknown>,
   rbac: McpRbacContext,
+  requestOrigin?: string,
 ) {
   switch (toolName) {
     case 'search_workspace': {
@@ -854,9 +1600,22 @@ async function executeMcpTool(
       const rawBoardId = typeof args.boardId === 'string' ? args.boardId.trim() : '';
       if (!rawBoardId) return toolError('boardId is required');
       const normalizedBoardId = normalizeBoardId(rawBoardId);
-      const rbacCheck = await checkMcpBoardAction(scope, normalizedBoardId, 'view', rbac);
+      const requestedOwnerId =
+        typeof args.boardOwnerId === 'string' && args.boardOwnerId.trim()
+          ? args.boardOwnerId.trim()
+          : undefined;
+      const rbacCheck = await checkMcpBoardAction(scope, normalizedBoardId, 'view', rbac, {
+        boardOwnerId: requestedOwnerId,
+        requireExistingBoard: true,
+      });
       if (rbacCheck.error) return toolError(rbacCheck.error);
-      const board = await backend.getBoard(scope, normalizedBoardId);
+      const board = await loadMcpAuthoritativeBoard({
+        scope,
+        boardId: normalizedBoardId,
+        backend,
+        rbac,
+        access: rbacCheck.access,
+      });
       if (!board) return toolError(`Board "${rawBoardId}" not found`);
 
       const { summary, mermaid } = serializeBoardToMermaid(board.snapshot);
@@ -1280,6 +2039,415 @@ async function executeMcpTool(
       return toolSuccess({ ok: true, ...saved });
     }
 
+    case 'create_draft': {
+      const rawBoardId = typeof args.boardId === 'string' ? args.boardId.trim() : '';
+      if (!rawBoardId) return toolError('boardId is required');
+      const boardId = normalizeBoardId(rawBoardId);
+      const requestedOwnerId =
+        typeof args.boardOwnerId === 'string' && args.boardOwnerId.trim()
+          ? args.boardOwnerId.trim()
+          : undefined;
+
+      const rbacCheck = await checkMcpBoardAction(scope, boardId, 'edit', rbac, {
+        allowDraftToken: true,
+        boardOwnerId: requestedOwnerId,
+        requireExistingBoard: true,
+      });
+      if (rbacCheck.error) return toolError(rbacCheck.error);
+
+      const board = await loadMcpAuthoritativeBoard({
+        scope,
+        boardId,
+        backend,
+        rbac,
+        access: rbacCheck.access,
+      });
+      if (!board) return toolError(`Board "${rawBoardId}" not found`);
+
+      const baseSnapshot = cloneShapeValue(board.snapshot);
+      let draftSnapshot: Record<string, unknown>;
+      if (args.shapes !== undefined) {
+        const validated = validateAndNormalizeDraftShapes(args.shapes);
+        if (!validated.ok) return toolError(validated.error);
+        draftSnapshot = {
+          ...cloneShapeValue(board.snapshot),
+          version: 1,
+          boardId,
+          workspaceId: board.workspaceId,
+          projectId: board.projectId,
+          name: board.name,
+          savedAt: new Date().toISOString(),
+          shapes: validated.shapes,
+        };
+      } else {
+        draftSnapshot = cloneShapeValue(board.snapshot);
+      }
+
+      if (args.articleDiffs !== undefined && !Array.isArray(args.articleDiffs)) {
+        return toolError('articleDiffs must be an array');
+      }
+      const articleDiffs =
+        args.articleDiffs !== undefined ? normalizeArticleDraftDiffs(args.articleDiffs) : null;
+
+      const actor = resolveMcpDraftActor(scope);
+      const maxActiveDrafts = await rbac.getMaxActiveDrafts(board.boardOwnerId, rbacCheck.access);
+      const rlsCtx = buildMcpDraftRlsCtx(scope, board.boardOwnerId, rbacCheck.access);
+
+      const created = await rbac.draftService.createDraft({
+        boardOwnerId: board.boardOwnerId,
+        boardId,
+        baseRevision: board.revision,
+        baseSnapshot,
+        draftSnapshot,
+        articleDiffs,
+        title: typeof args.title === 'string' ? args.title : '',
+        summary: typeof args.summary === 'string' ? args.summary : '',
+        status: 'editing',
+        actorType: actor.actorType,
+        actorUserId: actor.actorUserId,
+        actorName: actor.actorName,
+        maxActiveDrafts,
+        rlsCtx,
+      });
+
+      if (!created.ok) {
+        return toolError(
+          `draft_limit_reached: Free workspace allows at most ${created.maxActiveDrafts} active draft per board. Update or discard the existing active draft, or upgrade to Premium for unlimited parallel drafts.`,
+        );
+      }
+
+      rbac.roomManager.broadcastDraftEvent(board.boardOwnerId, boardId, {
+        action: 'created',
+        draft: created.summary,
+        activeDraftCount: created.activeDraftCount,
+      });
+
+      const reviewUrl = buildMcpDraftReviewUrl({
+        boardId,
+        draftId: created.summary.draftId,
+        boardOwnerId: board.boardOwnerId,
+        actorUserId: scope.actorUserId,
+        requestOrigin,
+      });
+
+      return toolSuccess({
+        draftId: created.summary.draftId,
+        boardId,
+        boardOwnerId: board.boardOwnerId,
+        status: created.summary.status,
+        baseRevision: created.summary.baseRevision,
+        title: created.summary.title,
+        summary: created.summary.summary,
+        actorType: created.summary.actorType,
+        actorName: created.summary.actorName,
+        changeSummary: created.summary.changeSummary,
+        reviewUrl,
+        activeDraftCount: created.activeDraftCount,
+      });
+    }
+
+    case 'update_draft': {
+      const rawBoardId = typeof args.boardId === 'string' ? args.boardId.trim() : '';
+      if (!rawBoardId) return toolError('boardId is required');
+      const draftId = typeof args.draftId === 'string' ? args.draftId.trim() : '';
+      if (!draftId) return toolError('draftId is required');
+
+      const boardId = normalizeBoardId(rawBoardId);
+      const requestedOwnerId =
+        typeof args.boardOwnerId === 'string' && args.boardOwnerId.trim()
+          ? args.boardOwnerId.trim()
+          : undefined;
+
+      const rbacCheck = await checkMcpBoardAction(scope, boardId, 'edit', rbac, {
+        allowDraftToken: true,
+        boardOwnerId: requestedOwnerId,
+        requireExistingBoard: true,
+      });
+      if (rbacCheck.error) return toolError(rbacCheck.error);
+
+      const targetOwnerId = rbacCheck.access?.boardOwnerId ?? scope.dataOwnerId;
+      const rlsCtx = buildMcpDraftRlsCtx(scope, targetOwnerId, rbacCheck.access);
+      const existing = await rbac.draftService.getDraft(targetOwnerId, boardId, draftId, rlsCtx);
+      if (!existing) {
+        return toolError(`Draft "${draftId}" not found on board "${rawBoardId}"`);
+      }
+
+      if (existing.status === 'merged' || existing.status === 'discarded') {
+        return toolError(`Draft "${draftId}" has status "${existing.status}" and cannot be edited`);
+      }
+
+      let nextShapes = extractShapesFromSnapshot(existing.draftSnapshot);
+      let shapesChanged = false;
+
+      if (args.shapes !== undefined) {
+        const validated = validateAndNormalizeDraftShapes(args.shapes);
+        if (!validated.ok) return toolError(validated.error);
+        nextShapes = validated.shapes;
+        shapesChanged = true;
+      }
+
+      if (args.ops !== undefined) {
+        const applied = applyDraftShapeOps(nextShapes, args.ops);
+        if (!applied.ok) return toolError(applied.error);
+        nextShapes = applied.shapes;
+        shapesChanged = true;
+      }
+
+      if (args.articleDiffs !== undefined && !Array.isArray(args.articleDiffs)) {
+        return toolError('articleDiffs must be an array');
+      }
+
+      const existingSnapObj =
+        existing.draftSnapshot &&
+        typeof existing.draftSnapshot === 'object' &&
+        !Array.isArray(existing.draftSnapshot)
+          ? (existing.draftSnapshot as Record<string, unknown>)
+          : { version: 1, boardId };
+
+      const nextDraftSnapshot = shapesChanged
+        ? {
+            ...cloneShapeValue(existingSnapObj),
+            version: 1,
+            boardId,
+            savedAt: new Date().toISOString(),
+            shapes: nextShapes,
+          }
+        : undefined;
+
+      const updated = await rbac.draftService.updateDraft(
+        targetOwnerId,
+        boardId,
+        draftId,
+        {
+          ...(nextDraftSnapshot !== undefined ? { draftSnapshot: nextDraftSnapshot } : {}),
+          ...(args.articleDiffs !== undefined
+            ? { articleDiffs: normalizeArticleDraftDiffs(args.articleDiffs) }
+            : {}),
+          ...(typeof args.title === 'string' ? { title: args.title } : {}),
+          ...(typeof args.summary === 'string' ? { summary: args.summary } : {}),
+          status: 'editing',
+        },
+        rlsCtx,
+      );
+
+      if (!updated.ok) {
+        return toolError(updated.error);
+      }
+
+      rbac.roomManager.broadcastDraftEvent(targetOwnerId, boardId, {
+        action: 'updated',
+        draft: updated.summary,
+        activeDraftCount: updated.activeDraftCount,
+      });
+
+      const reviewUrl = buildMcpDraftReviewUrl({
+        boardId,
+        draftId: updated.summary.draftId,
+        boardOwnerId: targetOwnerId,
+        actorUserId: scope.actorUserId,
+        requestOrigin,
+      });
+
+      return toolSuccess({
+        draftId: updated.summary.draftId,
+        boardId,
+        boardOwnerId: targetOwnerId,
+        status: updated.summary.status,
+        baseRevision: updated.summary.baseRevision,
+        title: updated.summary.title,
+        summary: updated.summary.summary,
+        actorType: updated.summary.actorType,
+        actorName: updated.summary.actorName,
+        shapeCount: nextShapes.length,
+        changeSummary: updated.summary.changeSummary,
+        reviewUrl,
+        updatedAt: updated.summary.updatedAt,
+        activeDraftCount: updated.activeDraftCount,
+      });
+    }
+
+    case 'list_drafts': {
+      const rawBoardId = typeof args.boardId === 'string' ? args.boardId.trim() : '';
+      if (!rawBoardId) return toolError('boardId is required');
+      const boardId = normalizeBoardId(rawBoardId);
+      const requestedOwnerId =
+        typeof args.boardOwnerId === 'string' && args.boardOwnerId.trim()
+          ? args.boardOwnerId.trim()
+          : undefined;
+
+      const statusParsed = mapDraftListStatusFilter(args.status);
+      if (!statusParsed.ok) return toolError(statusParsed.error);
+
+      const rbacCheck = await checkMcpBoardAction(scope, boardId, 'view', rbac, {
+        boardOwnerId: requestedOwnerId,
+        requireExistingBoard: true,
+      });
+      if (rbacCheck.error) return toolError(rbacCheck.error);
+
+      const targetOwnerId = rbacCheck.access?.boardOwnerId ?? scope.dataOwnerId;
+      const rlsCtx = buildMcpDraftRlsCtx(scope, targetOwnerId, rbacCheck.access);
+
+      const { drafts, activeDraftCount } = await rbac.draftService.listDrafts(
+        targetOwnerId,
+        boardId,
+        {
+          status: statusParsed.status,
+          rlsCtx,
+        },
+      );
+
+      return toolSuccess({
+        boardId,
+        boardOwnerId: targetOwnerId,
+        activeDraftCount,
+        drafts: drafts.map((draft) => ({
+          draftId: draft.draftId,
+          boardId: draft.boardId,
+          boardOwnerId: draft.boardOwnerId,
+          status: draft.status,
+          title: draft.title,
+          summary: draft.summary,
+          actorType: draft.actorType,
+          actorName: draft.actorName,
+          baseRevision: draft.baseRevision,
+          changeSummary: draft.changeSummary,
+          layoutReport: draft.layoutReport ?? null,
+          reviewNote: draft.reviewNote ?? null,
+          reviewUrl: buildMcpDraftReviewUrl({
+            boardId: draft.boardId,
+            draftId: draft.draftId,
+            boardOwnerId: draft.boardOwnerId,
+            actorUserId: scope.actorUserId,
+            requestOrigin,
+          }),
+          createdAt: draft.createdAt,
+          updatedAt: draft.updatedAt,
+        })),
+      });
+    }
+
+    case 'submit_draft': {
+      const rawBoardId = typeof args.boardId === 'string' ? args.boardId.trim() : '';
+      if (!rawBoardId) return toolError('boardId is required');
+      const draftId = typeof args.draftId === 'string' ? args.draftId.trim() : '';
+      if (!draftId) return toolError('draftId is required');
+
+      const boardId = normalizeBoardId(rawBoardId);
+      const requestedOwnerId =
+        typeof args.boardOwnerId === 'string' && args.boardOwnerId.trim()
+          ? args.boardOwnerId.trim()
+          : undefined;
+
+      const rbacCheck = await checkMcpBoardAction(scope, boardId, 'edit', rbac, {
+        allowDraftToken: true,
+        boardOwnerId: requestedOwnerId,
+        requireExistingBoard: true,
+      });
+      if (rbacCheck.error) return toolError(rbacCheck.error);
+
+      const targetOwnerId = rbacCheck.access?.boardOwnerId ?? scope.dataOwnerId;
+      const rlsCtx = buildMcpDraftRlsCtx(scope, targetOwnerId, rbacCheck.access);
+      const existing = await rbac.draftService.getDraft(targetOwnerId, boardId, draftId, rlsCtx);
+      if (!existing) {
+        return toolError(`Draft "${draftId}" not found on board "${rawBoardId}"`);
+      }
+
+      if (existing.status !== 'editing' && existing.status !== 'ready_for_review') {
+        return toolError(
+          `Draft "${draftId}" has status "${existing.status}" and cannot be submitted directly. Only drafts in "editing" or "ready_for_review" status may be submitted.`,
+        );
+      }
+
+      const draftShapes = extractShapesFromSnapshot(existing.draftSnapshot);
+      const layoutReport = checkBoardLayout(draftShapes);
+
+      const updated = await rbac.draftService.updateDraft(
+        targetOwnerId,
+        boardId,
+        draftId,
+        {
+          ...(typeof args.title === 'string' ? { title: args.title } : {}),
+          ...(typeof args.summary === 'string' ? { summary: args.summary } : {}),
+          status: 'ready_for_review',
+          layoutReport,
+        },
+        rlsCtx,
+      );
+
+      if (!updated.ok) {
+        return toolError(updated.error);
+      }
+
+      rbac.roomManager.broadcastDraftEvent(targetOwnerId, boardId, {
+        action: 'ready_for_review',
+        draft: updated.summary,
+        activeDraftCount: updated.activeDraftCount,
+      });
+
+      const reviewUrl = buildMcpDraftReviewUrl({
+        boardId,
+        draftId: updated.summary.draftId,
+        boardOwnerId: targetOwnerId,
+        actorUserId: scope.actorUserId,
+        requestOrigin,
+      });
+
+      return toolSuccess({
+        draftId: updated.summary.draftId,
+        boardId,
+        boardOwnerId: targetOwnerId,
+        status: updated.summary.status,
+        title: updated.summary.title,
+        summary: updated.summary.summary,
+        reviewUrl,
+        changeSummary: updated.summary.changeSummary,
+        layoutReport,
+        activeDraftCount: updated.activeDraftCount,
+      });
+    }
+
+    case 'check_board_layout': {
+      const rawBoardId = typeof args.boardId === 'string' ? args.boardId.trim() : '';
+      if (!rawBoardId) return toolError('boardId is required');
+      const draftId =
+        typeof args.draftId === 'string' && args.draftId.trim() ? args.draftId.trim() : undefined;
+      const requestedOwnerId =
+        typeof args.boardOwnerId === 'string' && args.boardOwnerId.trim()
+          ? args.boardOwnerId.trim()
+          : undefined;
+      const frameId =
+        typeof args.frameId === 'string' && args.frameId.trim() ? args.frameId.trim() : undefined;
+
+      const resolved = await resolveMcpBoardOrDraftShapes({
+        scope,
+        boardId: rawBoardId,
+        draftId,
+        boardOwnerId: requestedOwnerId,
+        deps: { backend, rbac },
+      });
+      if (!resolved.ok) return toolError(resolved.error);
+
+      const report = checkBoardLayout(resolved.shapes, { frameId });
+
+      if (resolved.draft && resolved.canEdit && isActiveDraftStatus(resolved.draft.status)) {
+        await rbac.draftService.updateDraft(
+          resolved.boardOwnerId,
+          resolved.boardId,
+          resolved.draft.draftId,
+          { layoutReport: report },
+          resolved.rlsCtx,
+        );
+      }
+
+      return toolSuccess({
+        ...report,
+        boardId: resolved.boardId,
+        boardOwnerId: resolved.boardOwnerId,
+        ...(resolved.draft ? { draftId: resolved.draft.draftId } : {}),
+        ...(frameId ? { frameId } : {}),
+      });
+    }
+
     default:
       return null;
   }
@@ -1309,6 +2477,7 @@ async function handleSingleRpcMessage(
   scope: AuthScope,
   backend: McpWorkspaceBackend,
   rbac: McpRbacContext,
+  requestOrigin?: string,
 ): Promise<JsonRpcResponse | null> {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
     return {
@@ -1389,7 +2558,14 @@ async function handleSingleRpcMessage(
           ? (params.arguments as Record<string, unknown>)
           : {};
 
-      const toolResult = await executeMcpTool(backend, scope, toolName, toolArgs, rbac);
+      const toolResult = await executeMcpTool(
+        backend,
+        scope,
+        toolName,
+        toolArgs,
+        rbac,
+        requestOrigin,
+      );
       if (toolResult === null) {
         return {
           jsonrpc: '2.0',
@@ -1497,6 +2673,8 @@ export function createMcpRoutes(deps: McpRoutesDeps = {}) {
         );
       }
 
+      const requestOrigin = extractRequestOriginFromContext(context.req);
+
       if (Array.isArray(payload)) {
         if (payload.length === 0) {
           return context.json(
@@ -1510,7 +2688,11 @@ export function createMcpRoutes(deps: McpRoutesDeps = {}) {
         }
 
         const responses = (
-          await Promise.all(payload.map((item) => handleSingleRpcMessage(item, auth.scope, backend, rbac)))
+          await Promise.all(
+            payload.map((item) =>
+              handleSingleRpcMessage(item, auth.scope, backend, rbac, requestOrigin),
+            ),
+          )
         ).filter((res): res is JsonRpcResponse => res !== null);
 
         if (responses.length === 0) {
@@ -1519,7 +2701,13 @@ export function createMcpRoutes(deps: McpRoutesDeps = {}) {
         return context.json(responses);
       }
 
-      const response = await handleSingleRpcMessage(payload, auth.scope, backend, rbac);
+      const response = await handleSingleRpcMessage(
+        payload,
+        auth.scope,
+        backend,
+        rbac,
+        requestOrigin,
+      );
       if (response === null) {
         return context.body(null, 202);
       }
