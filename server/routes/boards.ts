@@ -682,7 +682,8 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
       const workspaceId = auth.scope.workspaceId;
       const projectId = normalizeProjectId(typeof body.projectId === 'string' ? body.projectId : undefined);
       const agentId = readRequestedAgentId(body);
-      const generationAgent = await resolveGenerationAgent(userId, agentId, workspaceId, projectId);
+      const resolveAgent = deps.aiDeps?.resolveGenerationAgent ?? resolveGenerationAgent;
+      const generationAgent = await resolveAgent(userId, agentId, workspaceId, projectId);
       const language = body.language === 'en' ? 'English' : body.language === 'zh' ? 'Chinese' : 'the same language as the user request';
 
       if (!prompt) {

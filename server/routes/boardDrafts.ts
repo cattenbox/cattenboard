@@ -337,8 +337,8 @@ export function createBoardDraftsRoutes(deps: BoardDraftsRoutesDeps = {}) {
         scope = auth.scope;
       }
 
-      const boardId = normalizeBoardId(context.req.param('boardId'));
-      const draftId = context.req.param('draftId').trim();
+      const boardId = normalizeBoardId(context.req.param('boardId') ?? '');
+      const draftId = (context.req.param('draftId') ?? '').trim();
       const access = await resolveAccess({
         boardId,
         actor: scope,
@@ -472,6 +472,7 @@ export function createBoardDraftsRoutes(deps: BoardDraftsRoutesDeps = {}) {
         {
           draft: serializeBoardDraftDetail(created.record, diffPlan),
           activeDraftCount: created.activeDraftCount,
+          maxActiveDrafts: access.entitlements.maxActiveDrafts,
         },
         201,
       );
@@ -496,8 +497,8 @@ export function createBoardDraftsRoutes(deps: BoardDraftsRoutesDeps = {}) {
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
-      const boardId = normalizeBoardId(context.req.param('boardId'));
-      const draftId = context.req.param('draftId').trim();
+      const boardId = normalizeBoardId(context.req.param('boardId') ?? '');
+      const draftId = (context.req.param('draftId') ?? '').trim();
       const access = await resolveAccess({
         boardId,
         actor: auth.scope,
@@ -601,8 +602,8 @@ export function createBoardDraftsRoutes(deps: BoardDraftsRoutesDeps = {}) {
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
-      const boardId = normalizeBoardId(context.req.param('boardId'));
-      const draftId = context.req.param('draftId').trim();
+      const boardId = normalizeBoardId(context.req.param('boardId') ?? '');
+      const draftId = (context.req.param('draftId') ?? '').trim();
       const access = await resolveAccess({
         boardId,
         actor: auth.scope,
@@ -846,8 +847,8 @@ export function createBoardDraftsRoutes(deps: BoardDraftsRoutesDeps = {}) {
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
-      const boardId = normalizeBoardId(context.req.param('boardId'));
-      const draftId = context.req.param('draftId').trim();
+      const boardId = normalizeBoardId(context.req.param('boardId') ?? '');
+      const draftId = (context.req.param('draftId') ?? '').trim();
       const access = await resolveAccess({
         boardId,
         actor: auth.scope,
@@ -861,13 +862,37 @@ export function createBoardDraftsRoutes(deps: BoardDraftsRoutesDeps = {}) {
         return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
       }
 
+      const rlsCtx = buildDraftRlsCtx(auth.scope, access, shareToken);
+      if (body.discard === true) {
+        const discarded = await service.discardDraft(
+          access.boardOwnerId,
+          boardId,
+          draftId,
+          rlsCtx,
+        );
+        if (!discarded.ok) {
+          return context.json({ error: discarded.error, code: discarded.error }, discarded.status);
+        }
+
+        roomManager.broadcastDraftEvent(access.boardOwnerId, boardId, {
+          action: 'discarded',
+          draft: discarded.summary,
+          activeDraftCount: discarded.activeDraftCount,
+        });
+
+        return context.json({
+          ok: true,
+          draft: discarded.summary,
+          activeDraftCount: discarded.activeDraftCount,
+        });
+      }
+
       const rawNote =
         typeof body.reviewNote === 'string'
           ? body.reviewNote
           : typeof body.note === 'string'
             ? body.note
             : null;
-      const rlsCtx = buildDraftRlsCtx(auth.scope, access, shareToken);
       const rejected = await service.rejectDraft(
         access.boardOwnerId,
         boardId,
@@ -910,8 +935,8 @@ export function createBoardDraftsRoutes(deps: BoardDraftsRoutesDeps = {}) {
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
-      const boardId = normalizeBoardId(context.req.param('boardId'));
-      const draftId = context.req.param('draftId').trim();
+      const boardId = normalizeBoardId(context.req.param('boardId') ?? '');
+      const draftId = (context.req.param('draftId') ?? '').trim();
       const access = await resolveAccess({
         boardId,
         actor: auth.scope,
@@ -944,6 +969,7 @@ export function createBoardDraftsRoutes(deps: BoardDraftsRoutesDeps = {}) {
 
       return context.json({
         ok: true,
+        draftId,
         draft: discarded.summary,
         activeDraftCount: discarded.activeDraftCount,
       });

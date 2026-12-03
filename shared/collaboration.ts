@@ -36,6 +36,7 @@ export function isActiveDraftStatus(status: DraftStatus | string | null | undefi
 
 export type ActorType = 'human' | 'ai_builtin' | 'mcp_agent';
 export type DraftActorType = ActorType;
+export type DraftConflictResolution = 'keep_main' | 'accept_draft';
 export type PresenceActorType = 'human' | 'mcp_agent';
 
 export type ArticleDraftDiffEntry = {
@@ -370,6 +371,8 @@ export type DraftControlEvent = {
   activeDraftCount: number;
   revision?: number;
 };
+
+export type DraftEventControlEvent = DraftControlEvent;
 
 export type ArticleMetaUpdatedControlEvent = {
   type: 'article_meta_updated';

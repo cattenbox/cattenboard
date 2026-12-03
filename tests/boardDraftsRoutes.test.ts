@@ -1146,4 +1146,83 @@ describe('MCP & Built-in AI Draft Isolation Routing (P2-T2)', () => {
 
     await h.roomManager.shutdown();
   });
+
+  test('supports POST /boards/:boardId/drafts/:draftId/reject with { discard: true } and frees active draft quota', async () => {
+    const h = createHarness();
+    const sock = createMockSocket();
+    await h.roomManager.handlePeerOpen(sock.ws, {
+      connId: 'discard_peer',
+      boardId: 'board_1',
+      boardOwnerId: 'org_a',
+      userId: 'user_owner',
+      displayName: 'Owner',
+      avatarUrl: null,
+      role: 'owner',
+      shareLinkId: null,
+      isAuthenticated: true,
+      connectedAt: Date.now(),
+    });
+
+    const createRes = await h.app.request('/api/boards/board_1/drafts', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer owner-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Discardable Draft',
+        status: 'ready_for_review',
+        draftSnapshot: {
+          version: 1,
+          boardId: 'board_1',
+          shapes: [
+            { id: 's1', type: 'sticky', x: 10, y: 20, width: 140, height: 90, text: 'Hello' },
+            { id: 's2', type: 'sticky', x: 200, y: 20, width: 140, height: 90, text: 'Extra' },
+          ],
+        },
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as {
+      draft: { draftId: string };
+      activeDraftCount: number;
+      maxActiveDrafts: number | null;
+    };
+    expect(created.activeDraftCount).toBe(1);
+    expect(created.maxActiveDrafts).toBe(1);
+
+    const discardRes = await h.app.request(`/api/boards/board_1/drafts/${created.draft.draftId}/reject`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer owner-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ discard: true }),
+    });
+    expect(discardRes.status).toBe(200);
+    const discardBody = (await discardRes.json()) as {
+      ok: boolean;
+      draft: { status: string };
+      activeDraftCount: number;
+    };
+    expect(discardBody.ok).toBe(true);
+    expect(discardBody.draft.status).toBe('discarded');
+    expect(discardBody.activeDraftCount).toBe(0);
+
+    const events = sock.controlEvents.filter((e) => e.type === 'draft_event');
+    expect(events.some((e) => e.action === 'discarded' && e.activeDraftCount === 0)).toBe(true);
+
+    // Quota is now freed so another draft can be created immediately on Free tier
+    const secondRes = await h.app.request('/api/boards/board_1/drafts', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer owner-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Replacement Draft',
+        status: 'ready_for_review',
+        draftSnapshot: {
+          version: 1,
+          boardId: 'board_1',
+          shapes: [
+            { id: 's1', type: 'sticky', x: 10, y: 20, width: 140, height: 90, text: 'Hello' },
+          ],
+        },
+      }),
+    });
+    expect(secondRes.status).toBe(201);
+    await h.roomManager.shutdown();
+  });
 });

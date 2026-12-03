@@ -31,6 +31,7 @@ import { getAuthScope, resolveScopeDefaultBoardRole, type AuthScope } from './au
 import { normalizeGeneratedDiagramContent, type GeneratedDiagramContent } from './diagram';
 import { computeDraftThreeWayDiff, extractShapesFromSnapshot } from './draftMerge';
 import { checkActiveDraftQuota, evaluateBuiltInAiDraftPolicy } from './draftPolicy';
+import type { resolveGenerationAgent } from './generationAgents';
 import { buildDiagramShapesForBoard } from './mermaidBoard';
 import { extractJsonObject, readMessageContent } from './openRouter';
 import { makeExcerpt, normalizeArticleId, normalizeBoardId } from './validation';
@@ -89,6 +90,7 @@ export type CanvasAiDeps = {
   enforceUsage?: typeof enforceAiUsageLimit;
   callOpenRouter?: typeof fetchOpenRouter;
   getApiKey?: () => string | undefined;
+  resolveGenerationAgent?: typeof resolveGenerationAgent;
   draftService?: BoardDraftService;
   roomManager?: CollaborationRoomManager;
 };

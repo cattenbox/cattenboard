@@ -1,9 +1,10 @@
-import type { BoardSnapshot } from '@/types';
+import type { BoardSnapshot, BoardVersionSummary } from '@/types';
 import type {
   ArticleDraftDiffEntry,
   BoardDraftDetail,
   BoardDraftSummary,
   DraftActorType,
+  DraftChangeSummary,
   DraftConflictResolution,
   DraftStatus,
   DraftThreeWayDiffResult,
@@ -81,7 +82,9 @@ export type MergeBoardDraftResponse = {
   draft: BoardDraftSummary;
   revision?: number;
   versionId?: string;
-  mergedVersionId?: string;
+  mergedVersionId?: string | null;
+  version?: BoardVersionSummary | null;
+  appliedSummary?: DraftChangeSummary;
   snapshot?: BoardSnapshot;
   activeDraftCount?: number;
 };
@@ -100,6 +103,7 @@ export type RejectBoardDraftResponse = {
 export type DeleteBoardDraftResponse = {
   ok: true;
   draftId: string;
+  draft?: BoardDraftSummary;
   activeDraftCount?: number;
 };
 

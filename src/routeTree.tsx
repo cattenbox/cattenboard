@@ -278,11 +278,25 @@ const boardRoute = createRoute({
         autoOpenedDraftRef.current = null;
         return;
       }
+      // Wait until the route's board & collaboration scope have finished loading before
+      // opening the deep-linked draft, avoiding a race against the initial default boardId.
+      if (ctx.snapshot.boardId !== routeBoardId) return;
+      if (targetOwner && ctx.activeBoardOwnerId !== targetOwner) return;
+      if (targetShare && ctx.activeShareToken !== targetShare) return;
       const key = `${routeBoardId}:${targetDraftId}`;
       if (autoOpenedDraftRef.current === key) return;
       autoOpenedDraftRef.current = key;
       ctx.onOpenDraftReview(targetDraftId);
-    }, [ctx.onOpenDraftReview, routeBoardId, targetDraftId]);
+    }, [
+      ctx.activeBoardOwnerId,
+      ctx.activeShareToken,
+      ctx.onOpenDraftReview,
+      ctx.snapshot.boardId,
+      routeBoardId,
+      targetDraftId,
+      targetOwner,
+      targetShare,
+    ]);
 
     useEffect(() => {
       if (!targetFrameId) return;

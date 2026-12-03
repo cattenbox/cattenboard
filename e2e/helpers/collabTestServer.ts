@@ -12,6 +12,10 @@ import {
   createBoardCommentService,
   createInMemoryBoardCommentRepository,
 } from '../../server/boardComments';
+import {
+  createBoardDraftService,
+  createInMemoryBoardDraftRepository,
+} from '../../server/boardDrafts';
 import type { SaveBoardInput, SaveBoardResult } from '../../server/boardSave';
 import {
   createBoardVersionService,
@@ -26,13 +30,22 @@ import {
   type LegacyArticleRow,
   type LegacyBoardRow,
 } from '../../server/collaboration/yjsPersistence';
+import {
+  createApiTokenService,
+  createInMemoryApiTokenRepository,
+  isApiTokenFormat,
+} from '../../server/lib/apiTokens';
 import type { AuthResult, AuthScope } from '../../server/lib/auth';
-import { normalizeWorkspaceId } from '../../server/lib/validation';
+import type { CanvasAiDeps } from '../../server/lib/canvasAi';
+import { normalizeProjectId, normalizeWorkspaceId } from '../../server/lib/validation';
+import { createApiTokensRoutes } from '../../server/routes/apiTokens';
 import { createArticlesRoutes, type StoredArticleRow } from '../../server/routes/articles';
 import { createBoardCommentsRoutes } from '../../server/routes/boardComments';
+import { createBoardDraftsRoutes } from '../../server/routes/boardDrafts';
 import { createBoardsRoutes } from '../../server/routes/boards';
 import { createBoardVersionsRoutes } from '../../server/routes/boardVersions';
 import { createCollaborationRoutes } from '../../server/routes/collaboration';
+import { createMcpRoutes, type McpWorkspaceBackend } from '../../server/routes/mcp';
 import { createWsTicketStore } from '../../server/wsTicket';
 import type { BoardRole, ShareLinkRole } from '../../shared/collaboration';
 import type { BoardShape, BoardSnapshot } from '../../src/types';
@@ -276,6 +289,9 @@ const accessRepo = createInMemoryBoardAccessRepository({
 const yjsRepo = createInMemoryYjsPersistenceRepository({ boards: [], articles: [] });
 const commentRepo = createInMemoryBoardCommentRepository([]);
 const versionRepo = createInMemoryBoardVersionRepository([]);
+const draftRepo = createInMemoryBoardDraftRepository([]);
+const apiTokenRepo = createInMemoryApiTokenRepository([]);
+const apiTokenService = createApiTokenService(apiTokenRepo);
 const ticketStore = createWsTicketStore();
 const roomBus = createInMemoryRoomBus();
 
@@ -300,6 +316,7 @@ function syncBoardAcrossStores(record: BoardAccessBoardRecord) {
     boardId: record.boardId,
     publicShareId: record.publicShareId,
     sharedAt: record.sharedAt,
+    shareIncludesArticles: record.shareIncludesArticles,
     allowPublicComments: record.allowPublicComments,
   });
   versionRepo.setBoard({
@@ -434,6 +451,9 @@ const authenticate = async (
   requestedWorkspaceId?: string | null,
 ): Promise<AuthResult> => {
   const raw = (authHeader ?? '').replace(/^Bearer\s+/i, '').trim();
+  if (isApiTokenFormat(raw)) {
+    return apiTokenService.verifyToken(raw, requestedWorkspaceId);
+  }
   const scope = TEST_ACTORS[raw];
   if (!scope) return { ok: false, status: 401, error: 'Unauthorized' };
 
@@ -488,63 +508,73 @@ roomManagerRef = roomManager;
 
 const commentService = createBoardCommentService(commentRepo);
 const versionService = createBoardVersionService(versionRepo);
+const draftService = createBoardDraftService(draftRepo);
 
 // In-memory board save enforcing real baseRevision / 409 board_conflict semantics!
-const saveBoard = async (input: SaveBoardInput): Promise<SaveBoardResult> => {
-  const key = `${input.userId}:${input.boardId}`;
-  const existing = boardsByKey.get(key);
-  const now = new Date();
-  const snap = input.snapshot as BoardSnapshot;
-  const name = (typeof snap?.name === 'string' && snap.name.trim()) || existing?.name || 'Untitled Board';
+const createInMemoryBoardSaver = (recordAutoCheckpoint: boolean) => {
+  return async (input: SaveBoardInput): Promise<SaveBoardResult> => {
+    const key = `${input.userId}:${input.boardId}`;
+    const existing = boardsByKey.get(key);
+    const now = new Date();
+    const snap = input.snapshot as BoardSnapshot;
+    const name =
+      (typeof snap?.name === 'string' && snap.name.trim()) || existing?.name || 'Untitled Board';
 
-  if (input.baseRevision !== undefined) {
-    if (input.baseRevision === 0 && existing) {
-      return {
-        status: 'conflict',
-        revision: existing.revision,
-        updatedAt: existing.updatedAt,
-      };
+    if (input.baseRevision !== undefined) {
+      if (input.baseRevision === 0 && existing) {
+        return {
+          ok: false,
+          conflict: true,
+          revision: existing.revision,
+          updatedAt: existing.updatedAt,
+        };
+      }
+      if (input.baseRevision > 0 && existing && existing.revision !== input.baseRevision) {
+        return {
+          ok: false,
+          conflict: true,
+          revision: existing.revision,
+          updatedAt: existing.updatedAt,
+        };
+      }
     }
-    if (input.baseRevision > 0 && existing && existing.revision !== input.baseRevision) {
-      return {
-        status: 'conflict',
-        revision: existing.revision,
-        updatedAt: existing.updatedAt,
-      };
+
+    const nextRevision = existing ? existing.revision + 1 : 1;
+    const record: BoardAccessBoardRecord = {
+      userId: input.userId,
+      workspaceId: input.workspaceId,
+      projectId: input.projectId,
+      boardId: input.boardId,
+      name,
+      revision: nextRevision,
+      snapshot: input.snapshot,
+      publicShareId: existing?.publicShareId ?? null,
+      sharedAt: existing?.sharedAt ?? null,
+      shareIncludesArticles: existing?.shareIncludesArticles ?? false,
+      allowPublicComments: existing?.allowPublicComments ?? false,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    syncBoardAcrossStores(record);
+    if (recordAutoCheckpoint) {
+      await versionService.recordCheckpointIfNeeded({
+        userId: record.userId,
+        boardId: record.boardId,
+        revision: record.revision,
+        snapshot: record.snapshot,
+        checkpointLabel: input.checkpointLabel,
+      });
     }
-  }
 
-  const nextRevision = existing ? existing.revision + 1 : 1;
-  const record: BoardAccessBoardRecord = {
-    userId: input.userId,
-    workspaceId: input.workspaceId,
-    projectId: input.projectId,
-    boardId: input.boardId,
-    name,
-    revision: nextRevision,
-    snapshot: input.snapshot,
-    publicShareId: existing?.publicShareId ?? null,
-    sharedAt: existing?.sharedAt ?? null,
-    shareIncludesArticles: existing?.shareIncludesArticles ?? false,
-    allowPublicComments: existing?.allowPublicComments ?? false,
-    createdAt: existing?.createdAt ?? now,
-    updatedAt: now,
-  };
-  syncBoardAcrossStores(record);
-  await versionService.recordVersionIfNeeded({
-    userId: record.userId,
-    boardId: record.boardId,
-    revision: record.revision,
-    snapshot: record.snapshot,
-    checkpointLabel: input.checkpointLabel,
-  });
-
-  return {
-    status: 'saved',
-    revision: nextRevision,
-    updatedAt: now,
+    return {
+      ok: true,
+      revision: nextRevision,
+    };
   };
 };
+
+const saveBoard = createInMemoryBoardSaver(true);
+const saveBoardForDraftMerge = createInMemoryBoardSaver(false);
 
 const deleteBoard = async (ownerId: string, boardId: string): Promise<void> => {
   boardsByKey.delete(`${ownerId}:${boardId}`);
@@ -624,7 +654,7 @@ const verifyOrgMembership = async (
 const app = new Hono();
 
 app.use(
-  '/api/*',
+  '*',
   cors({
     origin: (origin) => origin || '*',
     allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
@@ -811,6 +841,202 @@ app.get('/api/articles', async (c) => {
   return c.json({ articles: list });
 });
 
+app.get('/api/agents', async (c) => {
+  const auth = await authenticate(c.req.header('authorization'), c.req.query('workspaceId'));
+  if (!auth.ok) return c.json({ error: auth.error }, auth.status);
+  return c.json({ agents: [] });
+});
+
+// Deterministic offline AI stub so E2E tests exercise the REAL Draft routing & merge logic!
+const e2eAiDeps: CanvasAiDeps = {
+  getApiKey: () => 'e2e-deterministic-ai-key',
+  moderate: async () => 'allow',
+  enforceUsage: async () => undefined,
+  resolveGenerationAgent: async (_userId, agentId) => ({
+    agentId: agentId || 'default',
+    name: 'E2E AI Assistant',
+    description: 'Deterministic E2E AI agent',
+    prompt: 'Generate structured diagrams.',
+    layout: 'generic',
+  }),
+  callOpenRouter: async (context, init) => {
+    const reqPath = context.req.path;
+    let payload: unknown;
+
+    if (reqPath.endsWith('/ai-cluster')) {
+      let itemIds: string[] = [];
+      try {
+        const parsed = JSON.parse(String(init.body ?? '{}')) as {
+          messages?: Array<{ role?: string; content?: string }>;
+        };
+        const userMsg = parsed.messages?.find((m) => m.role === 'user')?.content ?? '';
+        const matches = Array.from(userMsg.matchAll(/"id"\s*:\s*"([^"]+)"/g)).map((m) => m[1]);
+        itemIds = matches;
+      } catch {
+        itemIds = [];
+      }
+      payload = {
+        clusters: [
+          {
+            title: 'AI Cluster Group',
+            color: '#fef08a',
+            itemIds,
+          },
+        ],
+        summary: 'Grouped selected items automatically.',
+        actionItems: ['Review grouped cards'],
+      };
+    } else if (reqPath.endsWith('/ai-synthesize-article')) {
+      payload = {
+        title: 'AI Synthesized Architecture Spec',
+        markdown: '# Architecture Overview\n\n- Edge gateway routes traffic\n- Workers execute async jobs',
+      };
+    } else {
+      payload = {
+        name: 'AI Generated Flow',
+        type: 'flowchart',
+        nodes: [
+          { id: 'ai-gateway', title: 'API Gateway', description: 'Auth & Rate Limit', kind: 'gateway' },
+          { id: 'ai-worker', title: 'Async Worker', description: 'Job Runner', kind: 'service' },
+        ],
+        edges: [{ from: 'ai-gateway', to: 'ai-worker', label: 'enqueue' }],
+      };
+    }
+
+    return new Response(
+      JSON.stringify({
+        choices: [{ message: { content: JSON.stringify(payload) } }],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  },
+};
+
+// In-memory MCP backend backed by the SAME boardsByKey / articlesByKey / roomManager stores.
+const mcpBackend: McpWorkspaceBackend = {
+  async searchWorkspace() {
+    return [];
+  },
+  async listBoards(scope, projectId) {
+    return Array.from(boardsByKey.values())
+      .filter(
+        (b) =>
+          b.userId === scope.dataOwnerId &&
+          b.workspaceId === scope.workspaceId &&
+          (!projectId || b.projectId === normalizeProjectId(projectId)),
+      )
+      .map((b) => ({
+        workspaceId: b.workspaceId,
+        projectId: b.projectId,
+        boardId: b.boardId,
+        name: b.name,
+        revision: b.revision,
+        createdAt: b.createdAt,
+        updatedAt: b.updatedAt,
+      }));
+  },
+  async getBoard(scope, boardId) {
+    const row = boardsByKey.get(`${scope.dataOwnerId}:${boardId}`);
+    if (!row) return null;
+    return {
+      userId: row.userId,
+      workspaceId: row.workspaceId,
+      projectId: row.projectId,
+      boardId: row.boardId,
+      name: row.name,
+      snapshot: (row.snapshot ?? {}) as Record<string, unknown>,
+      revision: row.revision,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+  },
+  async saveBoard(scope, input) {
+    const res = await saveBoard({
+      userId: scope.dataOwnerId,
+      workspaceId: scope.workspaceId,
+      projectId: input.projectId,
+      boardId: input.boardId,
+      name: input.name,
+      snapshot: input.snapshot,
+      baseRevision: input.baseRevision,
+    });
+    if (!res.ok) return { ok: false, revision: res.revision };
+    await roomManager.applyServerSnapshotToRoom(scope.dataOwnerId, input.boardId, input.snapshot, {
+      workspaceId: scope.workspaceId,
+      projectId: input.projectId,
+      name: input.name,
+      actorUserId: scope.actorUserId,
+      revision: res.revision,
+    });
+    return { ok: true, revision: res.revision };
+  },
+  async listArticles(scope, projectId) {
+    return Array.from(articlesByKey.values())
+      .filter(
+        (a) =>
+          a.userId === scope.dataOwnerId &&
+          a.workspaceId === scope.workspaceId &&
+          (!projectId || a.projectId === normalizeProjectId(projectId)),
+      )
+      .map((a) => ({
+        workspaceId: a.workspaceId,
+        projectId: a.projectId,
+        articleId: a.articleId,
+        title: a.title,
+        excerpt: a.excerpt,
+        boardId: a.boardId,
+        createdAt: a.createdAt ?? new Date(),
+        updatedAt: a.updatedAt ?? new Date(),
+      }));
+  },
+  async getArticle(scope, articleId) {
+    const row = articlesByKey.get(`${scope.dataOwnerId}:${articleId}`);
+    if (!row) return null;
+    return {
+      userId: row.userId,
+      workspaceId: row.workspaceId,
+      projectId: row.projectId,
+      articleId: row.articleId,
+      title: row.title,
+      excerpt: row.excerpt,
+      content: row.content,
+      html: row.html,
+      boardId: row.boardId,
+      createdAt: row.createdAt ?? new Date(),
+      updatedAt: row.updatedAt ?? new Date(),
+    };
+  },
+  async upsertArticle(scope, input) {
+    const now = new Date();
+    await upsertArticle({
+      userId: scope.dataOwnerId,
+      workspaceId: scope.workspaceId,
+      projectId: input.projectId,
+      articleId: input.articleId,
+      title: input.title,
+      excerpt: input.excerpt,
+      content: input.content,
+      html: input.html,
+      boardId: input.boardId,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await roomManager.applyExternalArticleUpdate(scope.dataOwnerId, input.articleId, {
+      title: input.title,
+      excerpt: input.excerpt,
+      content: input.content,
+      html: input.html,
+      boardId: input.boardId,
+      actorUserId: scope.actorUserId,
+    });
+    return {
+      articleId: input.articleId,
+      title: input.title,
+      excerpt: input.excerpt,
+    };
+  },
+};
+
 // Mount REAL production routes!
 const collabRoutes = createCollaborationRoutes({
   accessService,
@@ -826,6 +1052,8 @@ const boardsRoutes = createBoardsRoutes({
   deleteBoard,
   saveShareState,
   roomManager,
+  draftService,
+  aiDeps: e2eAiDeps,
 });
 const articlesRoutes = createArticlesRoutes({
   authenticate,
@@ -850,12 +1078,52 @@ const versionRoutes = createBoardVersionsRoutes({
   saveBoard,
   roomManager,
 });
+const draftRoutes = createBoardDraftsRoutes({
+  service: draftService,
+  versionService,
+  authenticate,
+  resolveAccess: accessService.resolveBoardAccess,
+  saveBoard: saveBoardForDraftMerge,
+  upsertArticle: async (params) => {
+    const now = new Date();
+    await upsertArticle({
+      userId: params.userId,
+      workspaceId: params.workspaceId,
+      projectId: params.projectId,
+      articleId: params.articleId,
+      title: params.title,
+      excerpt: params.excerpt,
+      content: params.content,
+      html: params.html,
+      boardId: params.boardId,
+      createdAt: now,
+      updatedAt: now,
+    });
+  },
+  roomManager,
+});
+const apiTokensRoutes = createApiTokensRoutes({
+  service: apiTokenService,
+  authenticate,
+  findWorkspaceDefaultMemberRole: accessRepo.findWorkspaceDefaultMemberRole,
+});
+const mcpRoutes = createMcpRoutes({
+  backend: mcpBackend,
+  authenticate,
+  accessService,
+  draftService,
+  roomManager,
+});
 
 app.route('/api', collabRoutes);
 app.route('/api', boardsRoutes);
 app.route('/api', articlesRoutes);
 app.route('/api', commentRoutes);
 app.route('/api', versionRoutes);
+app.route('/api', draftRoutes);
+app.route('/api', apiTokensRoutes);
+app.route('/api', mcpRoutes);
+app.route('/', mcpRoutes);
 
 const server = createCollabBunServer({
   port: 0,
