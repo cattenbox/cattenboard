@@ -166,10 +166,10 @@ Cattenbox exposes a Streamable HTTP MCP server at `/mcp` (also mounted at `/api/
 | --- | --- |
 | `create_draft` | Create an isolated `editing` draft on an existing board without mutating the live canvas (`{ boardId, boardOwnerId?, title?, summary?, shapes?, articleDiffs? }`). |
 | `update_draft` | Replace draft shapes or apply incremental `ops` (`addShapes`, `updateShapes`, `deleteShapeIds`) and/or `articleDiffs` (`{ boardId, draftId, ... }`). |
-| `list_drafts` | List drafts on a board with status, actor provenance, `+N/~M/-K` summary, `layoutReport`, and `reviewUrl` (`{ boardId, boardOwnerId?, status? }`). |
+| `list_drafts` | List drafts on a board with status, actor provenance, `+N/~M/-K` summary, `layoutReport`, and `reviewUrl` (`{ boardId, boardOwnerId?, status?: 'active' \| 'editing' \| 'ready_for_review' \| 'changes_requested' \| 'merged' \| 'discarded' }`; optional aliases `'pending_review'` and `'rejected'` also accepted). |
 | `check_board_layout` | Deterministic geometry check returning `{ ok, issueCount, issues }` across `node_overlap`, `text_overflow`, `frame_out_of_bounds`, `dangling_connector`, and `extreme_aspect_ratio` with concrete numeric `suggestion` fixes (`{ boardId, draftId?, boardOwnerId?, frameId? }`). |
 | `render_board_preview` | Zero-Chromium headless SVG → PNG rasterizer (`@resvg/resvg-js`, `<= 1280x800`, zero external network I/O) returning an MCP `image/png` block (`{ boardId, draftId?, boardOwnerId?, frameId?, bbox?, theme? }`). |
-| `submit_draft` | Run final layout check, transition draft to `pending_review`, broadcast real-time `draft_event` to online collaborators, and return `{ draftId, status, reviewUrl, changeSummary, layoutReport }` (`{ boardId, draftId, boardOwnerId?, title?, summary? }`). |
+| `submit_draft` | Run final layout check, transition draft to `ready_for_review`, broadcast real-time `draft_event` to online collaborators, and return `{ draftId, status: 'ready_for_review', reviewUrl, changeSummary, layoutReport }` (`{ boardId, draftId, boardOwnerId?, title?, summary? }`). |
 
 ## API
 

@@ -69,11 +69,11 @@ Use `update_draft({ boardId, draftId, ops: { addShapes, updateShapes, deleteShap
 
 ### 6. Submit for Human Review (`submit_draft`)
 - Call `submit_draft({ boardId, draftId, boardOwnerId?, title, summary })`.
-- `submit_draft` executes a final layout check, transitions the draft to `pending_review`, broadcasts a real-time `draft_event` to online collaborators, and returns:
+- `submit_draft` executes a final layout check, transitions the draft to `ready_for_review`, broadcasts a real-time `draft_event` to online collaborators, and returns:
   ```json
   {
     "draftId": "drf_...",
-    "status": "pending_review",
+    "status": "ready_for_review",
     "reviewUrl": "/boards/<boardId>?draft=<draftId>",
     "changeSummary": { "added": 6, "modified": 2, "deleted": 0 },
     "layoutReport": { "ok": true, "issueCount": 0, "issues": [] }
@@ -107,10 +107,10 @@ Use `update_draft({ boardId, draftId, ops: { addShapes, updateShapes, deleteShap
 | --- | --- | --- |
 | `create_draft` | `{ boardId: string, boardOwnerId?: string, title?: string, summary?: string, shapes?: BoardShape[], articleDiffs?: ArticleDraftDiffEntry[] }` | Create an isolated `editing` draft on an existing board without mutating the live canvas. |
 | `update_draft` | `{ boardId: string, draftId: string, boardOwnerId?: string, title?: string, summary?: string, shapes?: BoardShape[], ops?: { addShapes?: BoardShape[], updateShapes?: Array<{ id: string } & Record<string, unknown>>, deleteShapeIds?: string[] }, articleDiffs?: ArticleDraftDiffEntry[] }` | Replace draft shapes or apply incremental `ops` (`addShapes`, `updateShapes`, `deleteShapeIds`) and/or `articleDiffs` inside the isolated draft. |
-| `list_drafts` | `{ boardId: string, boardOwnerId?: string, status?: 'active' \| 'editing' \| 'pending_review' \| 'merged' \| 'rejected' \| 'discarded' }` | List drafts on a board with status, actor provenance, `+N/~M/-K` summary, `layoutReport`, and `reviewUrl`. |
+| `list_drafts` | `{ boardId: string, boardOwnerId?: string, status?: 'active' \| 'editing' \| 'ready_for_review' \| 'changes_requested' \| 'merged' \| 'discarded' }` | List drafts on a board with status, actor provenance, `+N/~M/-K` summary, `layoutReport`, and `reviewUrl`. Optional status aliases `'pending_review'` and `'rejected'` are also accepted. |
 | `check_board_layout` | `{ boardId: string, draftId?: string, boardOwnerId?: string, frameId?: string }` | Deterministic geometry check returning `{ ok, issueCount, issues }` across `node_overlap`, `text_overflow`, `frame_out_of_bounds`, `dangling_connector`, and `extreme_aspect_ratio`, each with affected `shapeIds` and numeric `suggestion`. |
 | `render_board_preview` | `{ boardId: string, draftId?: string, boardOwnerId?: string, frameId?: string, bbox?: { x: number, y: number, width: number, height: number }, theme?: 'light' \| 'dark' }` | Headless SVG → PNG rasterizer returning an MCP `image/png` block (`<= 1280x800`) for visual self-inspection before submission. |
-| `submit_draft` | `{ boardId: string, draftId: string, boardOwnerId?: string, title?: string, summary?: string }` | Run final layout check, transition draft to `pending_review`, broadcast real-time `draft_event` to collaborators, and return `{ draftId, status: 'pending_review', reviewUrl, changeSummary, layoutReport }`. |
+| `submit_draft` | `{ boardId: string, draftId: string, boardOwnerId?: string, title?: string, summary?: string }` | Run final layout check, transition draft to `ready_for_review`, broadcast real-time `draft_event` to collaborators, and return `{ draftId, status: 'ready_for_review', reviewUrl, changeSummary, layoutReport }`. |
 
 ---
 
@@ -191,7 +191,7 @@ When adding shapes via `create_draft` or `update_draft`, provide deterministic, 
 
 ## Error Handling & Collaboration Guardrails
 
-- **Resuming after human feedback**: Call `list_drafts({ boardId, status: 'active' })`, read any `reviewNote` left by the reviewer, apply targeted `update_draft` changes, re-run `check_board_layout` + `render_board_preview`, and call `submit_draft` again.
+- **Resuming after human feedback**: Call `list_drafts({ boardId, status: 'changes_requested' })` (or `status: 'active'`), read any `reviewNote` left by the reviewer, apply targeted `update_draft` changes, re-run `check_board_layout` + `render_board_preview`, and call `submit_draft` again.
 - **Free workspace draft limit (`draft_limit_reached`)**: Free workspaces allow 1 active draft per board. If `create_draft` returns a draft-limit error, call `list_drafts({ boardId, status: 'active' })` and either reuse your existing `editing` draft or ask the human to merge/discard the pending draft before creating a new one.
 - **Permission errors (RBAC)**: If a call returns `Forbidden`, stop and inform the user which board/permission (`Editor` or `Owner`) is needed—never attempt workarounds or direct writes against read-only boards.
 - **Zero-SSRF image safety**: `render_board_preview` intentionally renders structured placeholders for external images and web bookmarks without fetching external URLs. Judge image/bookmark cards by their placement, dimensions, and labels.

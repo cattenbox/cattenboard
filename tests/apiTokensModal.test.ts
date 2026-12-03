@@ -382,6 +382,11 @@ describe('Official skills/cattenbox-whiteboard/SKILL.md contract (AC-19)', () =>
       expect(content, `Missing layout issue code ${code} in SKILL.md`).toContain(code);
     }
 
+    // Canonical DraftStatus alignment (shared/collaboration.ts)
+    expect(content).toContain('"status": "ready_for_review"');
+    expect(content).not.toContain('"status": "pending_review"');
+    expect(content).toContain('changes_requested');
+
     // Review URL deep-link pattern
     expect(content).toContain('/boards/:boardId?draft=:draftId');
     expect(content).toContain('reviewUrl');

@@ -67,10 +67,10 @@ docker compose up -d
 - **Endpoint**: Streamable HTTP at `/mcp` and `/api/mcp` (`server/routes/mcp.ts`), authenticated with workspace API tokens (`Bearer cbx_...`).
 - **8 Workspace / Board / Article Tools**: `search_workspace`, `list_boards`, `read_board`, `create_diagram_board`, `append_shapes_to_board` (routes to Draft by default unless solo `allow_direct_write`), `list_articles`, `read_article`, `upsert_article`.
 - **6 Phase 3 AI Harness Tools**:
-  - `create_draft`, `update_draft` (full replacement or incremental `ops: { addShapes, updateShapes, deleteShapeIds }` + `articleDiffs`), `list_drafts`
+  - `create_draft`, `update_draft` (full replacement or incremental `ops: { addShapes, updateShapes, deleteShapeIds }` + `articleDiffs`), `list_drafts` (canonical statuses: `active`, `editing`, `ready_for_review`, `changes_requested`, `merged`, `discarded`, with optional aliases `pending_review` and `rejected`)
   - `check_board_layout` (`server/lib/boardLayoutCheck.ts`) — deterministic geometry checks (`node_overlap`, `text_overflow`, `frame_out_of_bounds`, `dangling_connector`, `extreme_aspect_ratio`) with numeric `suggestion` payloads
   - `render_board_preview` (`server/lib/boardSvgRenderer.ts` + `@resvg/resvg-js`) — zero-Chromium, zero-network-I/O (SSRF-safe) SVG → PNG rasterizer returning MCP `image/png` (`<= 1280x800`)
-  - `submit_draft` — final layout check, transitions to `pending_review`, broadcasts `draft_event`, returns `reviewUrl` (`/boards/:boardId?draft=:draftId`)
+  - `submit_draft` — final layout check, transitions to `ready_for_review`, broadcasts `draft_event`, returns `{ draftId, status: 'ready_for_review', reviewUrl, changeSummary, layoutReport }` (`/boards/:boardId?draft=:draftId`)
 - **Official Agent Skill**: `skills/cattenbox-whiteboard/SKILL.md` — portable skill teaching external agents (Claude Code, Codex, Cursor, Orca) the mandatory `read_board` → `create_draft` → `update_draft` → `check_board_layout` → `render_board_preview` → `submit_draft` loop.
 
 ### Database Schema (Drizzle, `server/db/schema.ts`)
