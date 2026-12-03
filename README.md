@@ -156,9 +156,9 @@ Cattenbox exposes a Streamable HTTP MCP server at `/mcp` (also mounted at `/api/
 | `read_board` | Read board metadata, current `revision`, shape summary, and Mermaid representation (`{ boardId, boardOwnerId? }`). |
 | `create_diagram_board` | Create a brand-new `flowchart`, `sequence`, or `mindmap` board (`{ name, projectId?, diagramType, nodes, edges? }`). |
 | `append_shapes_to_board` | Append validated shapes to an existing board; automatically routes to an isolated Draft unless solo `allow_direct_write` applies (`{ boardId, shapes, baseRevision? }`). |
-| `list_articles` | List articles in the workspace (`{ boardId?, projectId? }`). |
-| `read_article` | Read full article content and HTML (`{ articleId, boardId? }`). |
-| `upsert_article` | Create or update an article from Markdown (`{ boardId, articleId?, title, markdown }`). |
+| `list_articles` | List articles in the workspace (`{ projectId? }`). |
+| `read_article` | Read full article content and HTML (`{ articleId }`). |
+| `upsert_article` | Create or update an article from Markdown (`{ title, markdown, articleId?, boardId?, projectId? }`). |
 
 **Phase 3 AI Harness Tools (6)**
 

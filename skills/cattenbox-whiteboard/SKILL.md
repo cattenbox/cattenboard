@@ -97,9 +97,9 @@ Use `update_draft({ boardId, draftId, ops: { addShapes, updateShapes, deleteShap
 | `read_board` | `{ boardId: string, boardOwnerId?: string }` | Read board metadata, current `revision`, shape summary, and Mermaid representation. |
 | `create_diagram_board` | `{ name: string, projectId?: string, diagramType: 'flowchart' \| 'sequence' \| 'mindmap', nodes: [...], edges?: [...] }` | Create a **brand-new** diagram board (`flowchart`, `sequence` with `participants`/`messages`, or `mindmap` with `root` or `nodes`/`edges`). |
 | `append_shapes_to_board` | `{ boardId: string, shapes: [...], baseRevision?: number }` | Append validated shapes to an existing board. Automatically routes to an isolated Draft unless solo-board `allow_direct_write` applies. |
-| `list_articles` | `{ boardId?: string, projectId?: string }` | List long-form articles in the workspace (optionally filtered by board or project). |
-| `read_article` | `{ articleId: string, boardId?: string }` | Read full TipTap/HTML content and metadata of an article. |
-| `upsert_article` | `{ boardId: string, articleId?: string, title: string, markdown: string }` | Create or update an article from Markdown (routed to Draft when draft protection is active on an existing linked board). |
+| `list_articles` | `{ projectId?: string }` | List long-form articles in the workspace (optionally filtered by project). |
+| `read_article` | `{ articleId: string }` | Read full TipTap/HTML content and metadata of an article. |
+| `upsert_article` | `{ title: string, markdown: string, articleId?: string, boardId?: string, projectId?: string }` | Create or update an article from Markdown (routed to Draft when draft protection is active on an existing linked board). |
 
 ### Phase 3 AI Harness Tools (6)
 
