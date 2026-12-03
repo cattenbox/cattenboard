@@ -68,6 +68,10 @@ export type CanvasBoardProps = {
   onActiveGestureChange?: (busy: boolean) => void;
   /** Emits pointer world coordinates for multiplayer cursor presence (`null` on pointer leave). */
   onCursorWorldMove?: (point: Point | null) => void;
+  /** When true (Draft / Version Diff review mode), unchanged shapes dim to 0.45 opacity. */
+  diffDimActive?: boolean;
+  /** Shape IDs actively highlighted in Diff review mode (kept at full opacity when `diffDimActive` is true). */
+  diffHighlightedShapeIds?: ReadonlySet<string>;
 };
 
 

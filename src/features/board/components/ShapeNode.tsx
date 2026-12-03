@@ -41,6 +41,8 @@ type ShapeNodeProps = {
   openArticleText: string;
   /** Marked by the eraser: drawn faded until the stroke ends. */
   erasing?: boolean;
+  /** Dimmed in Draft / Version Diff review mode (unchanged background shape → 0.45 opacity). */
+  dimmed?: boolean;
   callbacks: ShapeNodeCallbacks;
 };
 
@@ -57,8 +59,8 @@ function isPrimaryClick(event: PointerLikeEvent) {
   return button === undefined || button === 0;
 }
 
-export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, image, connectorPoints, emptyArticleText, openArticleText, erasing, callbacks }: ShapeNodeProps) {
-  const fade = erasing ? 0.25 : 1;
+export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, image, connectorPoints, emptyArticleText, openArticleText, erasing, dimmed, callbacks }: ShapeNodeProps) {
+  const fade = erasing ? 0.25 : dimmed ? 0.45 : 1;
   const common = {
     id: shape.id,
     ref: (node: Konva.Node | null) => {

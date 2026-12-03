@@ -9,7 +9,13 @@ import {
   type ResolveBoardAccessResult,
 } from '../boardAccess';
 import { parseBaseRevision, type SaveBoardInput, type SaveBoardResult } from '../boardSave';
-import { defaultBoardVersionService, type BoardVersionService } from '../boardVersions';
+import {
+  defaultBoardVersionService,
+  type BoardVersionService,
+  type VersionActorProvenance,
+} from '../boardVersions';
+import { computeDraftThreeWayDiff, extractShapesFromSnapshot } from '../lib/draftMerge';
+import { deriveAuthorName } from '../boardComments';
 import {
   defaultCollaborationRoomManager,
   type CollaborationRoomManager,
@@ -235,7 +241,29 @@ export function createBoardVersionsRoutes(deps: BoardVersionsRoutesDeps = {}) {
         return context.json({ error: 'Board version not found' }, 404);
       }
 
-      return context.json({ version });
+      // Compute an optional diff against the current board state so the frontend
+      // can preview what restoring this version would change.
+      let currentShapes = extractShapesFromSnapshot(access.board.snapshot);
+      let currentMainRevision = access.board.revision;
+      if (roomManager.hasActiveRoom(access.boardOwnerId, boardId)) {
+        const authoritative = await roomManager.getAuthoritativeBoardSnapshot(
+          access.boardOwnerId,
+          boardId,
+        );
+        if (authoritative) {
+          currentShapes = extractShapesFromSnapshot(authoritative.snapshot);
+          currentMainRevision = authoritative.revision;
+        }
+      }
+      const versionShapes = extractShapesFromSnapshot(version.snapshot);
+      const diffAgainstCurrent = computeDraftThreeWayDiff({
+        baseShapes: currentShapes,
+        draftShapes: versionShapes,
+        mainShapes: currentShapes,
+        currentMainRevision,
+      });
+
+      return context.json({ version, diffAgainstCurrent });
     } catch (error) {
       logger.error(error);
       Sentry.captureException(error);
@@ -276,7 +304,15 @@ export function createBoardVersionsRoutes(deps: BoardVersionsRoutesDeps = {}) {
       }
 
       const label = typeof body.label === 'string' ? body.label : undefined;
-      const version = await service.createManualCheckpoint(access.boardOwnerId, boardId, label);
+      const actor: VersionActorProvenance = {
+        actorType: auth.scope.authType === 'api_token' ? 'mcp_agent' : 'human',
+        actorUserId: auth.scope.actorUserId,
+        actorName:
+          auth.scope.authType === 'api_token'
+            ? (auth.scope.apiTokenName || 'MCP Agent')
+            : deriveAuthorName(auth.scope.actorName, auth.scope.claims),
+      };
+      const version = await service.createManualCheckpoint(access.boardOwnerId, boardId, label, actor);
       if (!version) {
         return context.json({ error: 'No saved board' }, 404);
       }
@@ -367,12 +403,21 @@ export function createBoardVersionsRoutes(deps: BoardVersionsRoutesDeps = {}) {
         );
       }
 
+      const restoreActor: VersionActorProvenance = {
+        actorType: auth.scope.authType === 'api_token' ? 'mcp_agent' : 'human',
+        actorUserId: auth.scope.actorUserId,
+        actorName:
+          auth.scope.authType === 'api_token'
+            ? (auth.scope.apiTokenName || 'MCP Agent')
+            : deriveAuthorName(auth.scope.actorName, auth.scope.claims),
+      };
       const restored = await service.restoreVersion(
         access.boardOwnerId,
         boardId,
         versionId,
         base.baseRevision,
         saveBoard,
+        restoreActor,
       );
 
       if (restored.status === 'not_found') {

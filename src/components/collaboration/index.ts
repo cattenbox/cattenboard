@@ -34,6 +34,20 @@ export {
   type LegacyPublicShareControls,
 } from './CollaborationShareModal';
 export {
+  CanvasDiffOverlay,
+  type CanvasDiffOverlayProps,
+} from './CanvasDiffOverlay';
+export {
+  DraftActorBadge,
+  DraftReviewBanner,
+  type DraftReviewBannerProps,
+} from './DraftReviewBanner';
+export {
+  countUnresolvedSelectedConflicts,
+  DraftReviewDrawer,
+  type DraftReviewDrawerProps,
+} from './DraftReviewDrawer';
+export {
   buildLocalViewportPresence,
   computeFollowedViewportPosition,
   getBoardRoleLabel,

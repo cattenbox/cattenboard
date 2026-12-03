@@ -24,8 +24,10 @@ import { BoardArticleSplitPane } from '@/features/board/components/BoardArticleS
 import { CommentPinsLayer } from '@/features/board/components/CommentPinsLayer';
 import { ShortcutsDialog } from '@/features/board/components/ShortcutsDialog';
 import {
+  CanvasDiffOverlay,
   CollaboratorsAvatarStack,
   ConnectionStatusPill,
+  DraftReviewDrawer,
   ReadonlySeatBanner,
   RemoteCursorsOverlay,
   ViewportFollowBanner,
@@ -217,10 +219,13 @@ const appRoute = createRoute({
 const boardRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/boards/$boardId',
-  validateSearch: (search: Record<string, unknown>): { frame?: string; owner?: string; share?: string } => ({
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { frame?: string; owner?: string; share?: string; draft?: string } => ({
     frame: typeof search.frame === 'string' ? search.frame : undefined,
     owner: typeof search.owner === 'string' ? search.owner : undefined,
     share: typeof search.share === 'string' ? search.share : undefined,
+    draft: typeof search.draft === 'string' ? search.draft : undefined,
   }),
   beforeLoad: ({ context, search }) => {
     if (search.share) return;
@@ -230,11 +235,17 @@ const boardRoute = createRoute({
     const ctx = useAppContext();
     const navigate = useNavigate();
     const { boardId: routeBoardId } = boardRoute.useParams();
-    const { frame: targetFrameId, owner: targetOwner, share: targetShare } = boardRoute.useSearch();
+    const {
+      frame: targetFrameId,
+      owner: targetOwner,
+      share: targetShare,
+      draft: targetDraftId,
+    } = boardRoute.useSearch();
     const [toolLocked, setToolLocked] = useState(false);
     const [shortcutsOpen, setShortcutsOpen] = useState(false);
     const [activeGesture, setActiveGesture] = useState(false);
     const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
+    const autoOpenedDraftRef = useRef<string | null>(null);
 
     const commandRunnerRef = useRef<((command: BoardCommand) => void) | null>(null);
     const registerCommandRunner = useCallback((run: ((command: BoardCommand) => void) | null) => {
@@ -261,6 +272,31 @@ const boardRoute = createRoute({
         ctx.onLeaveBoardRoute();
       };
     }, [ctx.onLeaveBoardRoute]);
+
+    useEffect(() => {
+      if (!targetDraftId) {
+        autoOpenedDraftRef.current = null;
+        return;
+      }
+      // Wait until the route's board & collaboration scope have finished loading before
+      // opening the deep-linked draft, avoiding a race against the initial default boardId.
+      if (ctx.snapshot.boardId !== routeBoardId) return;
+      if (targetOwner && ctx.activeBoardOwnerId !== targetOwner) return;
+      if (targetShare && ctx.activeShareToken !== targetShare) return;
+      const key = `${routeBoardId}:${targetDraftId}`;
+      if (autoOpenedDraftRef.current === key) return;
+      autoOpenedDraftRef.current = key;
+      ctx.onOpenDraftReview(targetDraftId);
+    }, [
+      ctx.activeBoardOwnerId,
+      ctx.activeShareToken,
+      ctx.onOpenDraftReview,
+      ctx.snapshot.boardId,
+      routeBoardId,
+      targetDraftId,
+      targetOwner,
+      targetShare,
+    ]);
 
     useEffect(() => {
       if (!targetFrameId) return;
@@ -324,7 +360,12 @@ const boardRoute = createRoute({
               onNavigateParentBoard={ctx.onNavigateParentBoard}
               canUndo={ctx.canUndo}
               canRedo={ctx.canRedo}
-              readOnly={ctx.collabReadOnly}
+              readOnly={ctx.collabReadOnly || ctx.draftReviewOpen}
+              activeDraftCount={ctx.activeDraftCount}
+              draftReviewActive={ctx.draftReviewOpen && ctx.draftReviewMode === 'draft'}
+              onOpenDraftReview={() => ctx.onOpenDraftReview()}
+              alwaysPreviewAiDraft={ctx.alwaysPreviewAiDraft}
+              onToggleAlwaysPreviewAiDraft={ctx.onToggleAlwaysPreviewAiDraft}
               collabControls={
                 ctx.remoteSyncActive ? (
                   <>
@@ -357,29 +398,33 @@ const boardRoute = createRoute({
               }
               userControls={ctx.authEnabled ? <ClerkUserMenu /> : null}
             />
-            <Toolbar
-              activeTool={ctx.activeTool}
-              t={ctx.t}
-              onToolChange={ctx.onToolChange}
-              toolLocked={toolLocked}
-              onToolLockChange={setToolLocked}
-              onImageInsert={ctx.onImageInsert}
-              onArticleInsert={ctx.onArticleInsert}
-              readOnly={ctx.collabReadOnly}
-              canComment={ctx.collabCanComment}
-              placingComment={ctx.placingComment}
-              onTogglePlacingComment={() => {
-                if (!ctx.placingComment && !ctx.commentsVisible) {
-                  ctx.onToggleComments();
-                }
-                ctx.onPlacingCommentChange(!ctx.placingComment);
-              }}
-            />
+            {!ctx.draftReviewOpen ? (
+              <Toolbar
+                activeTool={ctx.activeTool}
+                t={ctx.t}
+                onToolChange={ctx.onToolChange}
+                toolLocked={toolLocked}
+                onToolLockChange={setToolLocked}
+                onImageInsert={ctx.onImageInsert}
+                onArticleInsert={ctx.onArticleInsert}
+                readOnly={ctx.collabReadOnly}
+                canComment={ctx.collabCanComment}
+                placingComment={ctx.placingComment}
+                onTogglePlacingComment={() => {
+                  if (!ctx.placingComment && !ctx.commentsVisible) {
+                    ctx.onToggleComments();
+                  }
+                  ctx.onPlacingCommentChange(!ctx.placingComment);
+                }}
+              />
+            ) : null}
           </>
         ) : null}
 
         <CanvasBoard
-          readOnly={ctx.presenting || ctx.collabReadOnly}
+          readOnly={ctx.presenting || ctx.collabReadOnly || ctx.draftReviewOpen}
+          diffDimActive={ctx.draftReviewOpen}
+          diffHighlightedShapeIds={ctx.selectedDiffShapeIds}
           activeTool={ctx.activeTool}
           shapes={ctx.renderedShapes}
           canonicalShapes={ctx.shapes}
@@ -451,6 +496,50 @@ const boardRoute = createRoute({
           </>
         ) : null}
 
+        {ctx.draftReviewOpen && ctx.activeDiffResult && !ctx.presenting ? (
+          <>
+            <CanvasDiffOverlay
+              items={ctx.activeDiffResult.items}
+              selectedIds={ctx.selectedDiffShapeIds}
+              conflictResolutions={ctx.diffConflictResolutions}
+              focusedShapeId={ctx.focusedDiffShapeId}
+              viewport={{ x: ctx.position.x, y: ctx.position.y, scale: ctx.scale }}
+              t={ctx.t}
+              onSelectItem={(shapeId) => {
+                const match = ctx.activeDiffResult?.items.find((item) => item.shapeId === shapeId);
+                if (match) ctx.onFocusDiffShape(match);
+              }}
+            />
+            <DraftReviewDrawer
+              open={ctx.draftReviewOpen}
+              mode={ctx.draftReviewMode}
+              drafts={ctx.activeDrafts}
+              activeDraft={ctx.activeDraftDetail}
+              versionPreviewMeta={ctx.versionDiffMeta}
+              diffResult={ctx.activeDiffResult}
+              selectedShapeIds={ctx.selectedDiffShapeIds}
+              selectedArticleIds={ctx.selectedDiffArticleIds}
+              conflictResolutions={ctx.diffConflictResolutions}
+              focusedShapeId={ctx.focusedDiffShapeId}
+              canReview={ctx.canReviewDraft}
+              busy={ctx.draftActionBusy}
+              t={ctx.t}
+              onSelectDraft={(draftId) => ctx.onOpenDraftReview(draftId)}
+              onToggleShapeIncluded={ctx.onToggleDiffShapeIncluded}
+              onToggleAllShapes={ctx.onToggleAllDiffShapes}
+              onToggleArticleIncluded={ctx.onToggleDiffArticleIncluded}
+              onResolveConflict={ctx.onResolveDiffConflict}
+              onFocusShape={ctx.onFocusDiffShape}
+              onOpenArticleDiff={ctx.onOpenArticleDiff}
+              onMerge={ctx.onMergeActiveDraft}
+              onRequestChanges={ctx.onRequestChangesActiveDraft}
+              onDiscard={ctx.onDiscardActiveDraft}
+              onRestoreVersion={ctx.onRestorePreviewedVersion}
+              onExit={ctx.onExitDraftReview}
+            />
+          </>
+        ) : null}
+
         {ctx.presenting ? (
           <PresentationOverlay
             frames={orderedFrames}
@@ -462,7 +551,7 @@ const boardRoute = createRoute({
             onViewportChange={ctx.onViewportChange}
             onExit={ctx.onExitPresentation}
           />
-        ) : !ctx.collabReadOnly ? (
+        ) : !ctx.collabReadOnly && !ctx.draftReviewOpen ? (
           <SelectionFloatingBar
             selectedShapes={ctx.selectedShapes}
             defaultStyle={ctx.style}
@@ -502,7 +591,7 @@ const boardRoute = createRoute({
 
         <ShortcutsDialog open={shortcutsOpen} t={ctx.t} onOpenChange={setShortcutsOpen} />
 
-        {!ctx.presenting && !ctx.splitArticleId && !ctx.collabReadOnly ? (
+        {!ctx.presenting && !ctx.splitArticleId && !ctx.activeArticleDiff && !ctx.collabReadOnly && !ctx.draftReviewOpen ? (
           <Inspector
             selectedShapes={ctx.selectedShapes}
             style={ctx.style}
@@ -515,9 +604,9 @@ const boardRoute = createRoute({
           />
         ) : null}
 
-        {!ctx.presenting && ctx.splitArticleId ? (
+        {!ctx.presenting && (ctx.splitArticleId || ctx.activeArticleDiff) ? (
           <BoardArticleSplitPane
-            articleId={ctx.splitArticleId}
+            articleId={ctx.splitArticleId ?? ctx.activeArticleDiff?.articleId ?? ''}
             boardId={routeBoardId}
             boardOwnerId={ctx.activeBoardOwnerId}
             shareToken={ctx.activeShareToken}
@@ -556,6 +645,18 @@ const boardRoute = createRoute({
               name: ctx.collabDisplayName,
               color: ctx.collabColor ?? '#2563EB',
             }}
+            activeArticleDiff={
+              ctx.activeArticleDiff
+                ? {
+                    entry: ctx.activeArticleDiff,
+                    accepted: ctx.selectedDiffArticleIds.has(ctx.activeArticleDiff.articleId),
+                    canToggle: ctx.canReviewDraft && !ctx.draftActionBusy,
+                    onToggleAccepted: () =>
+                      ctx.onToggleDiffArticleIncluded(ctx.activeArticleDiff!.articleId),
+                    onCloseDiff: ctx.onCloseArticleDiff,
+                  }
+                : null
+            }
           />
         ) : null}
 

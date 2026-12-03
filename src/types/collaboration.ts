@@ -1,4 +1,5 @@
 export * from '../../shared/collaboration';
+export type { DraftLayoutIssue, DraftLayoutReport } from './drafts';
 
 import type {
   CollabControlEvent,

@@ -26,6 +26,7 @@ import { mcpRoutes } from './routes/mcp';
 import { unfurlRoutes } from './routes/unfurl';
 import { boardVersionsRoutes } from './routes/boardVersions';
 import { boardCommentsRoutes } from './routes/boardComments';
+import { boardDraftsRoutes } from './routes/boardDrafts';
 import { collaborationRoutes } from './routes/collaboration';
 
 // Block automated scanner probes before they hit CORS, rate-limit, or auth.
@@ -304,6 +305,7 @@ export function createApp(options: CreateAppOptions = {}) {
   apiRoutes.route('/', unfurlRoutes);
   apiRoutes.route('/', boardVersionsRoutes);
   apiRoutes.route('/', boardCommentsRoutes);
+  apiRoutes.route('/', boardDraftsRoutes);
 
   // Canonical same-origin prefix for single-service Railway deployments (zero path overlap with SPA routes).
   app.route('/api', apiRoutes);

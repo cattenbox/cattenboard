@@ -361,10 +361,20 @@ export type ApiTokenSummary = {
   workspaceId: string;
   name: string;
   tokenPrefix: string;
+  allowDirectWrite?: boolean;
   lastUsedAt?: string | null;
   expiresAt?: string | null;
   revokedAt?: string | null;
   createdAt: string;
+};
+
+export type BoardVersionActorType = 'human' | 'ai_builtin' | 'mcp_agent';
+
+export type BoardVersionChangeSummary = {
+  added?: number;
+  modified?: number;
+  deleted?: number;
+  articlesChanged?: number;
 };
 
 export type BoardVersionSummary = {
@@ -373,6 +383,11 @@ export type BoardVersionSummary = {
   revision: number;
   label: string;
   shapeCount: number;
+  actorType?: BoardVersionActorType;
+  actorUserId?: string | null;
+  actorName?: string;
+  changeSummary?: BoardVersionChangeSummary | null;
+  sourceDraftId?: string | null;
   createdAt: string;
 };
 
