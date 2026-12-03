@@ -1,35 +1,41 @@
-# Infinite Whiteboard
+# Infinite Whiteboard (Cattenbox)
 
-An open-source infinite canvas and long-form writing workspace. It combines a visual whiteboard, a Notion-like article editor, reusable media assets, and AI-assisted generation for articles, diagrams, routes, and images.
+An open-source real-time multiplayer infinite canvas, long-form writing workspace, and human-AI collaboration platform. It combines a Yjs-powered Konva whiteboard, a collaborative TipTap v3 Notion-like article editor, reusable media assets, AI-assisted generation, and a 14-tool MCP AI Harness with isolated Drafts, Visual Diff merge, structural layout checking, and headless PNG previews.
 
 ## Features
 
-- Infinite canvas built with React Konva.
-- Drag-to-create board elements: text, sticky notes, shapes, connectors, images, and article references.
-- Connector snapping, dashed/solid lines, elbow/straight routing, and keyboard deletion.
-- Rich article editor powered by TipTap with slash commands, Markdown import, tables, images, links, colors, highlights, and AI writing.
-- Bidirectional references between boards and articles with circular-reference protection.
-- Asset library for uploaded or AI-generated images and videos.
-- AI generation through OpenRouter:
-  - Generate articles.
-  - Generate boards with article nodes.
-  - Travel assistant and architecture assistant agents.
-  - Optimize selected article text.
-  - Optimize image prompts and generate images.
-- Account-backed save with Clerk, Hono, PostgreSQL, and Drizzle ORM.
-- File-based import/export for boards.
-- Chinese and English UI.
+- **Infinite canvas & rich authoring**:
+  - Built with React Konva: text, sticky notes, shapes, frames, connectors (snapping, dashed/solid, elbow/curve/straight routing), images, videos, PDF pages, web bookmarks, sub-boards, and article references.
+  - Rich article editor powered by TipTap v3 with slash commands, Markdown import/export, tables, columns, callouts, collapsible toggles, code blocks, Mermaid preview, and AI writing.
+  - Bidirectional references between boards and articles with circular-reference protection.
+  - Asset library for uploaded or AI-generated images and videos, plus board JSON/PNG/Mermaid import/export.
+- **Real-time Multiplayer & 4-Tier RBAC (Phase 1)**:
+  - Bun native WebSocket + **Yjs CRDT** real-time synchronization for both canvas shapes and split-pane TipTap v3 articles (with offline IndexedDB buffering and automatic reconnect merge).
+  - Personal-scoped `Y.UndoManager` (undoing never reverts another collaborator's work), live multi-color cursors, remote selection boxes, viewport Follow mode, and real-time pin comments.
+  - 4-tier RBAC (`Owner`, `Editor`, `Commenter`, `Viewer`), external email invitations, tiered share links with optional expiration/reset, and Free-tier 3 concurrent editor seats (deduplicated per user across tabs) with graceful read-only spectator overflow.
+- **Human-AI Collaboration Harness — Drafts, Visual Diff & Provenance (Phase 2)**:
+  - Isolated `board_drafts` branches protect the live canvas: external MCP writes and multi-user built-in AI edits route to a Draft instead of mutating live collaborator sessions.
+  - 3-color Canvas Visual Diff (`+` Added in green, `~` Modified in amber, `-` Deleted in red) and inline Article Diff drawer with partial selection, 3-way attribute-level merge, conflict resolution (`Keep Main` / `Accept Draft`), and atomic single-transaction Yjs merge.
+  - Operation-level `board_versions` provenance (`Human`, `AI`, `MCP Agent`) with `+N / ~M / -K` summaries, historical Diff comparison, and one-click rollback.
+- **MCP Server (14 Tools), Verify-Fix Loop & Official Agent Skill (Phase 3)**:
+  - Streamable HTTP MCP endpoint (`/mcp` and `/api/mcp`) authenticated via workspace API tokens (`cbx_...`).
+  - Deterministic geometry engine (`check_board_layout`) and zero-Chromium headless SVG → PNG rasterizer (`render_board_preview` via `@resvg/resvg-js`, zero external network I/O / SSRF-safe).
+  - Portable official Agent Skill at [`skills/cattenbox-whiteboard/SKILL.md`](./skills/cattenbox-whiteboard/SKILL.md) with one-click copy inside **API & MCP Tokens**.
+- **Built-in OpenRouter AI, Auth & Billing**:
+  - Generate articles, diagram boards, sticky clustering, article synthesis, text optimization, and images through OpenRouter.
+  - Account-backed workspaces via Clerk organizations, Hono, PostgreSQL + Drizzle ORM, and Creem billing.
+  - Full English and Chinese (EN/ZH) UI with light and dark themes.
 
 ## Tech Stack
 
-- Frontend: React 19, Vite, React Router, TanStack Query
-- Canvas: Konva + React Konva
-- Editor: TipTap
-- API: Hono on Bun
-- Auth: Clerk
+- Frontend: React 19, Vite, TanStack Router, TanStack Query, Tailwind CSS 4
+- Canvas & Realtime: Konva + React Konva, Yjs CRDT (`yjs`, `y-protocols`, `y-indexeddb`, `fractional-indexing`)
+- Editor: TipTap v3 (`@tiptap/extension-collaboration`, `@tiptap/extension-collaboration-caret`)
+- API & Realtime Server: Hono + Bun native WebSockets
+- Auth & Billing: Clerk, Creem
 - Database: PostgreSQL + Drizzle ORM
-- AI: OpenRouter
-- Deployment: Docker / Docker Compose / Dokploy
+- AI & MCP: OpenRouter, MCP Streamable HTTP (14 tools), `@resvg/resvg-js` headless preview
+- Deployment: Railway / Docker / Docker Compose / Dokploy
 
 ## Requirements
 
@@ -113,33 +119,75 @@ bun run db:migrate   # Apply Drizzle migrations
 bun run db:studio    # Open Drizzle Studio
 ```
 
+## MCP Server & Official Agent Skill (`cattenbox-whiteboard`)
+
+Cattenbox exposes a Streamable HTTP MCP server at `/mcp` (also mounted at `/api/mcp`) so external AI agents (**Claude Code**, **Codex**, **Cursor**, **Orca**, and any MCP client) can read boards, propose changes in isolated Drafts, verify layout geometry and rendered PNG previews, and submit human-reviewable Visual Diffs.
+
+### Quick Setup
+
+1. Open **API & MCP Tokens** in the Cattenbox UI and create a workspace API token (`cbx_...`). Tokens default to **Draft Protected** so external agents never overwrite live boards directly (solo boards can optionally enable `Direct Write`).
+2. Copy the MCP JSON config from the modal into your client:
+
+```json
+{
+  "mcpServers": {
+    "cattenbox": {
+      "url": "https://your-cattenbox-host/mcp",
+      "headers": {
+        "Authorization": "Bearer cbx_YOUR_API_TOKEN"
+      }
+    }
+  }
+}
+```
+
+3. Install the official portable Agent Skill from [`skills/cattenbox-whiteboard/SKILL.md`](./skills/cattenbox-whiteboard/SKILL.md) into `.claude/skills/cattenbox-whiteboard/SKILL.md` (or click **Copy Agent Skill Guide** inside **API & MCP Tokens**). It enforces the closed loop:
+
+   `read_board` → `create_draft` → `update_draft` → `check_board_layout` → `render_board_preview` → `submit_draft` → human reviews `/boards/:boardId?draft=:draftId` and clicks **Merge**.
+
+### Available MCP Tools (14)
+
+**Workspace, Board & Article Tools (8)**
+
+| Tool | Purpose |
+| --- | --- |
+| `search_workspace` | Search boards, articles, agents, and image assets (`{ query, projectId? }`). |
+| `list_boards` | List boards in the active workspace (`{ projectId? }`). |
+| `read_board` | Read board metadata, current `revision`, shape summary, and Mermaid representation (`{ boardId, boardOwnerId? }`). |
+| `create_diagram_board` | Create a brand-new `flowchart`, `sequence`, or `mindmap` board (`{ name, projectId?, diagramType, nodes, edges? }`). |
+| `append_shapes_to_board` | Append validated shapes to an existing board; automatically routes to an isolated Draft unless solo `allow_direct_write` applies (`{ boardId, shapes, baseRevision? }`). |
+| `list_articles` | List articles in the workspace (`{ boardId?, projectId? }`). |
+| `read_article` | Read full article content and HTML (`{ articleId, boardId? }`). |
+| `upsert_article` | Create or update an article from Markdown (`{ boardId, articleId?, title, markdown }`). |
+
+**Phase 3 AI Harness Tools (6)**
+
+| Tool | Purpose |
+| --- | --- |
+| `create_draft` | Create an isolated `editing` draft on an existing board without mutating the live canvas (`{ boardId, boardOwnerId?, title?, summary?, shapes?, articleDiffs? }`). |
+| `update_draft` | Replace draft shapes or apply incremental `ops` (`addShapes`, `updateShapes`, `deleteShapeIds`) and/or `articleDiffs` (`{ boardId, draftId, ... }`). |
+| `list_drafts` | List drafts on a board with status, actor provenance, `+N/~M/-K` summary, `layoutReport`, and `reviewUrl` (`{ boardId, boardOwnerId?, status? }`). |
+| `check_board_layout` | Deterministic geometry check returning `{ ok, issueCount, issues }` across `node_overlap`, `text_overflow`, `frame_out_of_bounds`, `dangling_connector`, and `extreme_aspect_ratio` with concrete numeric `suggestion` fixes (`{ boardId, draftId?, boardOwnerId?, frameId? }`). |
+| `render_board_preview` | Zero-Chromium headless SVG → PNG rasterizer (`@resvg/resvg-js`, `<= 1280x800`, zero external network I/O) returning an MCP `image/png` block (`{ boardId, draftId?, boardOwnerId?, frameId?, bbox?, theme? }`). |
+| `submit_draft` | Run final layout check, transition draft to `pending_review`, broadcast real-time `draft_event` to online collaborators, and return `{ draftId, status, reviewUrl, changeSummary, layoutReport }` (`{ boardId, draftId, boardOwnerId?, title?, summary? }`). |
+
 ## API
 
-The API serves JSON endpoints and, in production, also serves the built frontend from `dist`.
+The API serves JSON endpoints under `/api/*` (plus backward-compatible root paths) and, in production, also serves the built frontend from `dist`.
 
 Public:
 
-- `GET /health`
+- `GET /health` (`/api/health`)
+- `GET /public-boards/:shareId`, `GET /public-articles/:shareId`
 
-Authenticated with a Clerk Bearer token:
+Authenticated with a Clerk Bearer token (or workspace `cbx_...` API token where supported):
 
-- `GET /boards`
-- `GET /boards/:boardId`
-- `PUT /boards/:boardId`
-- `DELETE /boards/:boardId`
-- `POST /boards/generate-content`
-- `GET /articles`
-- `GET /articles/:articleId`
-- `PUT /articles/:articleId`
-- `DELETE /articles/:articleId`
-- `POST /articles/optimize-selection`
-- `POST /articles/generate-document`
-- `POST /articles/generate-content`
-- `GET /assets`
-- `POST /assets`
-- `DELETE /assets/:assetId`
-- `POST /assets/optimize-prompt`
-- `POST /assets/generate-image`
+- Boards & AI: `GET/PUT/DELETE /boards`, `POST /boards/generate-content`, `POST /boards/ai-cluster`, `POST /boards/ai-synthesize-article`
+- Articles & AI: `GET/PUT/DELETE /articles`, `POST /articles/optimize-selection`, `POST /articles/generate-document`, `POST /articles/generate-content`, `POST /articles/ai-selection-to-diagram`
+- Assets & Board Files: `GET/POST/DELETE /assets`, `POST /assets/optimize-prompt`, `POST /assets/generate-image`, `POST/GET /board-files`
+- Realtime Collaboration & RBAC: `POST /boards/:boardId/ws-ticket`, `WS /api/ws/boards/:boardId`, `GET/POST/PATCH/DELETE /boards/:boardId/members`, `GET/POST/DELETE /boards/:boardId/share-links`, `GET /boards/shared-with-me`
+- Drafts, Versions & Comments: `GET/POST /boards/:boardId/drafts`, `GET/PATCH/DELETE /boards/:boardId/drafts/:draftId`, `POST /boards/:boardId/drafts/:draftId/merge`, `POST /boards/:boardId/drafts/:draftId/reject`, `GET/POST /boards/:boardId/versions`, `GET/POST/PATCH/DELETE /boards/:boardId/comments`
+- API Tokens & MCP: `GET/POST/DELETE /api-tokens`, `POST /mcp` (`/api/mcp`)
 
 ## Docker
 
