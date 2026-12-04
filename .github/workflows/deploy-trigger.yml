@@ -1,0 +1,68 @@
+name: Deploy Trigger.dev Workers
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "trigger/**"
+      - "shared/**"
+      - "server/lib/**"
+      - "trigger.config.ts"
+      - "package.json"
+      - "bun.lock"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Trigger.dev target environment"
+        required: true
+        default: "prod"
+        type: choice
+        options:
+          - prod
+          - staging
+
+concurrency:
+  group: deploy-trigger-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Trigger.dev deploy credentials
+        id: check_secret
+        env:
+          TRIGGER_ACCESS_TOKEN: ${{ secrets.TRIGGER_ACCESS_TOKEN }}
+        run: |
+          if [ -z "$TRIGGER_ACCESS_TOKEN" ]; then
+            echo "::notice::TRIGGER_ACCESS_TOKEN secret is not configured yet; skipping Trigger.dev deployment."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.check_secret.outputs.configured == 'true'
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        if: steps.check_secret.outputs.configured == 'true'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+
+      - name: Install dependencies
+        if: steps.check_secret.outputs.configured == 'true'
+        run: bun install --frozen-lockfile
+
+      - name: Type check Trigger.dev worker
+        if: steps.check_secret.outputs.configured == 'true'
+        run: bunx tsc -p tsconfig.trigger.json --noEmit
+
+      - name: Deploy Trigger.dev tasks
+        if: steps.check_secret.outputs.configured == 'true'
+        env:
+          TRIGGER_ACCESS_TOKEN: ${{ secrets.TRIGGER_ACCESS_TOKEN }}
+          TRIGGER_PROJECT_REF: ${{ vars.TRIGGER_PROJECT_REF }}
+          DEPLOY_ENV: ${{ inputs.environment || 'prod' }}
+        run: bunx trigger.dev@latest deploy --env "$DEPLOY_ENV"

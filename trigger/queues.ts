@@ -1,0 +1,35 @@
+import { queue } from '@trigger.dev/sdk';
+
+/**
+ * Concurrency limits across all Durable AI queues.
+ * Total max concurrency is 10 + 4 + 4 = 18 (<= 20 Trigger.dev Free tier cap,
+ * and caps peak upstream OpenRouter pressure to avoid cascading 429s).
+ */
+export const AI_QUEUE_CONCURRENCY_LIMITS = {
+  'ai-premium': 10,
+  'ai-free': 4,
+  'ai-image': 4,
+} as const;
+
+export const TOTAL_AI_QUEUE_CONCURRENCY =
+  AI_QUEUE_CONCURRENCY_LIMITS['ai-premium'] +
+  AI_QUEUE_CONCURRENCY_LIMITS['ai-free'] +
+  AI_QUEUE_CONCURRENCY_LIMITS['ai-image'];
+
+/** Premium-only high-priority queue: Free bursts can never starve Premium slots. */
+export const aiPremiumQueue = queue({
+  name: 'ai-premium',
+  concurrencyLimit: AI_QUEUE_CONCURRENCY_LIMITS['ai-premium'],
+});
+
+/** Free-tier text/diagram queue: bounded total concurrency + per-owner concurrencyKey throttling. */
+export const aiFreeQueue = queue({
+  name: 'ai-free',
+  concurrencyLimit: AI_QUEUE_CONCURRENCY_LIMITS['ai-free'],
+});
+
+/** Dedicated image generation queue so 15–30s image calls never block text/diagram tasks. */
+export const aiImageQueue = queue({
+  name: 'ai-image',
+  concurrencyLimit: AI_QUEUE_CONCURRENCY_LIMITS['ai-image'],
+});
