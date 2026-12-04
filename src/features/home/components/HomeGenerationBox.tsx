@@ -9,8 +9,13 @@ import {
   Send,
   Sparkles,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAppContext } from '@/AppContext';
+import {
+  buildAsyncAiHeaders,
+  parseAiActionResponse,
+} from '@/features/ai-jobs/aiJobApi';
+import { extractCommittedModeFromJob } from '@/features/ai-jobs/useAiJobStream';
 import { EmptyListState } from '@/components/EmptyListState';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
@@ -28,6 +33,7 @@ import {
   buildGeneratedBoardShapes,
   createBoardId,
   getWorkspaceToken,
+  isBoardSnapshot,
 } from '../homeUtils';
 import type {
   BoardHomeProps,
@@ -184,7 +190,7 @@ export function HomeGenerationBox({
   onUsageLimitExceeded,
   scope,
 }: HomeGenerationBoxProps) {
-  const { onOpenTemplates } = useAppContext();
+  const { onOpenTemplates, onEnqueueAiJob, subscribeAiJobSettled } = useAppContext();
   const { getToken } = useAuth();
   const queryClient = useQueryClient();
   const [prompt, setPrompt] = useState('');
@@ -297,83 +303,47 @@ export function HomeGenerationBox({
     [t],
   );
 
-  const generate = async () => {
-    const trimmedPrompt = prompt.trim();
-    if (!endpoint) {
-      setStatus(t.noDatabase);
-      showToast(t.noDatabase, 'error');
-      return;
-    }
-    if (!trimmedPrompt) {
-      setStatus(t.promptRequired);
-      showToast(t.promptRequired, 'warning');
-      return;
-    }
-
-
-    setGenerating(true);
-    setStatus(kind === 'board' ? t.generatingBoard : t.generatingContent);
-    showToast(kind === 'board' ? t.generatingBoard : t.generatingContent, 'loading');
-    try {
-      const token = await getWorkspaceToken(getToken, scope.workspaceId);
-      const response = await fetch(
-        `${endpoint}/${kind === 'board' ? 'boards/generate-content' : 'articles/generate-document'}`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            prompt: trimmedPrompt,
-            language,
-            agentId,
-            workspaceId: scope.workspaceId,
-            projectId: scope.projectId,
-          }),
-        },
-      );
-      if (!response.ok) {
-        const errMsg = await readAiErrorMessage(response, 'Generation failed', t, onUsageLimitExceeded);
-        throw new Error(errMsg);
-      }
-
-      if (kind === 'article') {
-        const data = (await response.json()) as GeneratedArticleResponse;
-        if (!data.article?.articleId)
-          throw new Error('Missing generated article');
-        const article = data.article;
-        setResults((current) => [
-          {
-            id: `article-${article.articleId}`,
-            kind: 'article',
-            title: article.title || t.untitledArticle,
-            excerpt: article.excerpt || t.emptyArticle,
-            articleId: article.articleId,
-            createdAt: new Date().toISOString(),
-          },
-          ...current,
-        ]);
-        void queryClient.invalidateQueries({ queryKey: ['articles'] });
-        setPrompt('');
-        setStatus(t.contentGenerated);
-        showToast(t.contentGenerated, 'success');
+  const appendGeneratedBoardResult = useCallback(
+    (
+      data: GeneratedBoardResponse,
+      fallbackAgentId: string,
+      explicitBoardId?: string,
+      explicitSnapshot?: BoardSnapshot,
+    ) => {
+      if (explicitSnapshot) {
+        const snapBoardId = explicitBoardId || explicitSnapshot.boardId || createBoardId();
+        const normalizedSnapshot: BoardSnapshot = { ...explicitSnapshot, boardId: snapBoardId };
+        setResults((current) => {
+          if (current.some((item) => item.id === `board-${snapBoardId}`)) return current;
+          return [
+            {
+              id: `board-${snapBoardId}`,
+              kind: 'board',
+              title: normalizedSnapshot.name || t.appTitle,
+              excerpt: `${normalizedSnapshot.shapes.length} ${t.objects}`,
+              boardId: snapBoardId,
+              snapshot: normalizedSnapshot,
+              createdAt: new Date().toISOString(),
+            },
+            ...current,
+          ];
+        });
         return;
       }
 
-      const data = (await response.json()) as GeneratedBoardResponse;
       const generatedDiagram = data.board?.diagram;
       const generatedArticles = data.board?.articles ?? [];
       if (
         !hasGeneratedDiagramContent(generatedDiagram) &&
         !generatedArticles.length
-      )
+      ) {
         throw new Error('Missing generated board');
-      const boardId = createBoardId();
+      }
+      const boardId = explicitBoardId || createBoardId();
       const boardName = data.board?.name?.trim() || t.appTitle;
       const generatedLayout =
         data.board?.agentLayout ||
-        getAgentLayout(data.board?.agentId || data.board?.agent || agentId);
+        getAgentLayout(data.board?.agentId || data.board?.agent || fallbackAgentId);
       const generatedShapes = hasGeneratedDiagramContent(generatedDiagram)
         ? buildGeneratedDiagramShapes(
             generatedDiagram,
@@ -402,31 +372,224 @@ export function HomeGenerationBox({
           },
         },
       };
-      setResults((current) => [
+      setResults((current) => {
+        if (current.some((item) => item.id === `board-${boardId}`)) return current;
+        return [
+          {
+            id: `board-${boardId}`,
+            kind: 'board',
+            title: boardName,
+            excerpt: hasGeneratedDiagramContent(generatedDiagram)
+              ? `${generatedDiagram?.type === 'sequence' ? (generatedDiagram.messages?.length ?? 0) : (generatedDiagram?.nodes?.length ?? 0)} ${t.diagramNodes}`
+              : `${generatedArticles.length} ${t.articles}`,
+            boardId,
+            snapshot,
+            createdAt: new Date().toISOString(),
+          },
+          ...current,
+        ];
+      });
+    },
+    [language, scope.projectId, scope.workspaceId, t.appTitle, t.articles, t.diagramNodes, t.objects],
+  );
+
+  // React to async Durable Worker completions (including jobs recovered after page reload)
+  useEffect(() => {
+    return subscribeAiJobSettled((job, meta) => {
+      if (job.status !== 'completed') return;
+      const committedMode = extractCommittedModeFromJob(job);
+      const ref = job.resultRef ?? {};
+
+      if (
+        job.taskType === 'article-generate-document' ||
+        (committedMode === 'article' && !job.boardId)
+      ) {
+        const articleObj = ref.article as
+          | { articleId?: string; title?: string; excerpt?: string }
+          | undefined;
+        const articleId =
+          (typeof ref.articleId === 'string' && ref.articleId) || articleObj?.articleId;
+        if (articleId) {
+          const title =
+            (typeof ref.title === 'string' && ref.title) ||
+            articleObj?.title ||
+            t.untitledArticle;
+          const excerpt =
+            (typeof ref.excerpt === 'string' && ref.excerpt) ||
+            articleObj?.excerpt ||
+            t.emptyArticle;
+          setResults((current) => {
+            if (current.some((item) => item.id === `article-${articleId}`)) return current;
+            return [
+              {
+                id: `article-${articleId}`,
+                kind: 'article',
+                title,
+                excerpt,
+                articleId,
+                createdAt: new Date().toISOString(),
+              },
+              ...current,
+            ];
+          });
+        }
+        void queryClient.invalidateQueries({ queryKey: ['articles'] });
+        if (!meta.isInitialDiscovery) {
+          setStatus(t.contentGenerated);
+          showToast(t.contentGenerated, 'success');
+        }
+        return;
+      }
+
+      if (
+        (job.taskType === 'board-ai-generate' && !job.boardId) ||
+        committedMode === 'new_board'
+      ) {
+        const refBoardId =
+          typeof ref.boardId === 'string' && ref.boardId.trim() ? ref.boardId.trim() : undefined;
+        const refSnapshot = isBoardSnapshot(ref.snapshot) ? ref.snapshot : undefined;
+        const refBoard = ref.board as GeneratedBoardResponse['board'] | undefined;
+        try {
+          if (refSnapshot || refBoard) {
+            appendGeneratedBoardResult(
+              { board: refBoard },
+              agentId,
+              refBoardId,
+              refSnapshot,
+            );
+          }
+        } catch {
+          // Non-fatal if resultRef only contains a persisted boardId
+        }
+        void queryClient.invalidateQueries({ queryKey: ['boards'] });
+        void queryClient.invalidateQueries({ queryKey: ['articles'] });
+        if (!meta.isInitialDiscovery) {
+          setStatus(t.boardGenerated);
+          showToast(t.boardGenerated, 'success');
+        }
+      }
+    });
+  }, [
+    agentId,
+    appendGeneratedBoardResult,
+    queryClient,
+    subscribeAiJobSettled,
+    t.boardGenerated,
+    t.contentGenerated,
+    t.emptyArticle,
+    t.untitledArticle,
+  ]);
+
+  const submitGeneration = async (
+    trimmedPrompt: string,
+    targetKind: GenerationKind,
+    targetAgentId: string,
+  ) => {
+    if (!endpoint) {
+      setStatus(t.noDatabase);
+      showToast(t.noDatabase, 'error');
+      return;
+    }
+
+    setGenerating(true);
+    setStatus(targetKind === 'board' ? t.generatingBoard : t.generatingContent);
+    showToast(targetKind === 'board' ? t.generatingBoard : t.generatingContent, 'loading');
+    try {
+      const token = await getWorkspaceToken(getToken, scope.workspaceId);
+      const headers = buildAsyncAiHeaders({
+        bearerToken: token,
+        callerOrgId: scope.workspaceId !== 'default' ? scope.workspaceId : null,
+      });
+      const response = await fetch(
+        `${endpoint}/${targetKind === 'board' ? 'boards/generate-content' : 'articles/generate-document'}`,
         {
-          id: `board-${boardId}`,
-          kind: 'board',
-          title: boardName,
-          excerpt: hasGeneratedDiagramContent(generatedDiagram)
-            ? `${generatedDiagram?.type === 'sequence' ? (generatedDiagram.messages?.length ?? 0) : (generatedDiagram?.nodes?.length ?? 0)} ${t.diagramNodes}`
-            : `${generatedArticles.length} ${t.articles}`,
-          boardId,
-          snapshot,
-          createdAt: new Date().toISOString(),
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            prompt: trimmedPrompt,
+            language,
+            agentId: targetAgentId,
+            workspaceId: scope.workspaceId,
+            projectId: scope.projectId,
+          }),
         },
-        ...current,
-      ]);
+      );
+      if (!response.ok) {
+        const errMsg = await readAiErrorMessage(response, 'Generation failed', t, onUsageLimitExceeded);
+        throw new Error(errMsg);
+      }
+
+      if (targetKind === 'article') {
+        const parsed = await parseAiActionResponse<GeneratedArticleResponse>(response);
+        if (parsed.kind === 'async') {
+          onEnqueueAiJob(parsed.job, {
+            onRetry: () => void submitGeneration(trimmedPrompt, targetKind, targetAgentId),
+          });
+          setPrompt('');
+          setStatus(t.aiJobStepQueued);
+          showToast(t.aiJobStepQueued, 'info');
+          return;
+        }
+        const data = parsed.data;
+        if (!data.article?.articleId)
+          throw new Error('Missing generated article');
+        const article = data.article;
+        setResults((current) => [
+          {
+            id: `article-${article.articleId}`,
+            kind: 'article',
+            title: article.title || t.untitledArticle,
+            excerpt: article.excerpt || t.emptyArticle,
+            articleId: article.articleId,
+            createdAt: new Date().toISOString(),
+          },
+          ...current,
+        ]);
+        void queryClient.invalidateQueries({ queryKey: ['articles'] });
+        setPrompt('');
+        setStatus(t.contentGenerated);
+        showToast(t.contentGenerated, 'success');
+        return;
+      }
+
+      const parsed = await parseAiActionResponse<GeneratedBoardResponse>(response);
+      if (parsed.kind === 'async') {
+        onEnqueueAiJob(parsed.job, {
+          onRetry: () => void submitGeneration(trimmedPrompt, targetKind, targetAgentId),
+        });
+        setPrompt('');
+        setStatus(t.aiJobStepQueued);
+        showToast(t.aiJobStepQueued, 'info');
+        return;
+      }
+
+      appendGeneratedBoardResult(parsed.data, targetAgentId);
       void queryClient.invalidateQueries({ queryKey: ['articles'] });
       setPrompt('');
       setStatus(t.boardGenerated);
       showToast(t.boardGenerated, 'success');
     } catch (err) {
-      const failedMessage = err instanceof Error ? err.message : (kind === 'board' ? t.boardGenerateFailed : t.contentGenerateFailed);
+      const failedMessage = err instanceof Error ? err.message : (targetKind === 'board' ? t.boardGenerateFailed : t.contentGenerateFailed);
       setStatus(failedMessage);
       showToast(failedMessage, 'error');
     } finally {
       setGenerating(false);
     }
+  };
+
+  const generate = async () => {
+    const trimmedPrompt = prompt.trim();
+    if (!endpoint) {
+      setStatus(t.noDatabase);
+      showToast(t.noDatabase, 'error');
+      return;
+    }
+    if (!trimmedPrompt) {
+      setStatus(t.promptRequired);
+      showToast(t.promptRequired, 'warning');
+      return;
+    }
+    await submitGeneration(trimmedPrompt, kind, agentId);
   };
 
   return (

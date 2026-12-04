@@ -1,6 +1,12 @@
 import { SignedIn, SignedOut, SignInButton, SignUpButton, useAuth } from '@clerk/clerk-react';
 import { ImagePlus, RefreshCw, Sparkles, Upload, WandSparkles, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import type { AiJobPublicSummary } from '../../../../shared/aiJobs';
+import { useOptionalAppContext } from '@/AppContext';
+import {
+  buildAsyncAiHeaders,
+  parseAiActionResponse,
+} from '@/features/ai-jobs/aiJobApi';
 import { IMAGE_ACCEPT, validateFile } from '@/lib/fileValidation';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -39,10 +45,15 @@ type ImageInsertModalProps = {
   onInsert: (src: string, name: string) => void;
   /** Batch-aware board insertion; callers without it (articles) keep their original single-image path. */
   onInsertFiles?: (files: File[]) => void;
+  /** Called when `POST /assets/generate-image` returns `202 Accepted` so the caller can auto-insert on completion. */
+  onAsyncImageJobAccepted?: (job: AiJobPublicSummary) => void;
   onUsageLimitExceeded: () => void;
 };
 
-type AuthenticatedImageTabsProps = Pick<ImageInsertModalProps, 'apiEndpoint' | 't' | 'onInsert' | 'onClose'> & {
+type AuthenticatedImageTabsProps = Pick<
+  ImageInsertModalProps,
+  'apiEndpoint' | 't' | 'onInsert' | 'onClose' | 'onAsyncImageJobAccepted'
+> & {
   activeTab: 'library' | 'upload' | 'generate';
   loading: boolean;
   prompt: string;
@@ -94,6 +105,7 @@ function AuthenticatedImageTabs({
   t,
   onClose,
   onInsert,
+  onAsyncImageJobAccepted,
   setLoading,
   setPrompt,
   setSize,
@@ -101,6 +113,7 @@ function AuthenticatedImageTabs({
   onUsageLimitExceeded,
 }: AuthenticatedImageTabsProps) {
   const { getToken } = useAuth();
+  const appCtx = useOptionalAppContext();
   const [assets, setAssets] = useState<AssetItem[]>([]);
   const endpoint = apiEndpoint?.replace(/\/$/, '');
 
@@ -173,6 +186,53 @@ function AuthenticatedImageTabs({
     }
   };
 
+  const submitGenerateImage = async (trimmedPrompt: string, targetSize: string) => {
+    if (!endpoint) {
+      setStatus(t.noDatabase, 'error');
+      return;
+    }
+
+    setLoading(true);
+    setStatus(t.generating);
+    try {
+      const token = await getToken();
+      const headers = buildAsyncAiHeaders({ bearerToken: token });
+      const response = await fetch(`${endpoint}/assets/generate-image`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ prompt: trimmedPrompt, size: targetSize }),
+      });
+      if (!response.ok) {
+        const errMsg = await readAiErrorMessage(response, 'Failed to generate image', t, onUsageLimitExceeded);
+        throw new Error(errMsg);
+      }
+
+      const parsed = await parseAiActionResponse<{ asset?: AssetItem }>(response);
+      if (parsed.kind === 'async') {
+        onAsyncImageJobAccepted?.(parsed.job);
+        appCtx?.onEnqueueAiJob(parsed.job, {
+          onRetry: () => void submitGenerateImage(trimmedPrompt, targetSize),
+        });
+        setPrompt('');
+        setStatus(t.aiJobStepQueued, 'info');
+        onClose();
+        return;
+      }
+
+      const data = parsed.data;
+      if (!data.asset) throw new Error('Missing generated asset');
+
+      onInsert(data.asset.url || data.asset.dataUrl, data.asset.name);
+      setPrompt('');
+      setStatus(t.generated, 'success');
+      onClose();
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : t.generateFailed, 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const generateImage = async () => {
     if (!endpoint) {
       setStatus(t.noDatabase, 'error');
@@ -185,35 +245,7 @@ function AuthenticatedImageTabs({
       return;
     }
 
-    setLoading(true);
-    setStatus(t.generating);
-    try {
-      const token = await getToken();
-      const response = await fetch(`${endpoint}/assets/generate-image`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ prompt: trimmedPrompt, size }),
-      });
-      if (!response.ok) {
-        const errMsg = await readAiErrorMessage(response, 'Failed to generate image', t, onUsageLimitExceeded);
-        throw new Error(errMsg);
-      }
-
-      const data = (await response.json()) as { asset?: AssetItem };
-      if (!data.asset) throw new Error('Missing generated asset');
-
-      onInsert(data.asset.url || data.asset.dataUrl, data.asset.name);
-      setPrompt('');
-      setStatus(t.generated, 'success');
-      onClose();
-    } catch (err) {
-      setStatus(err instanceof Error ? err.message : t.generateFailed, 'error');
-    } finally {
-      setLoading(false);
-    }
+    await submitGenerateImage(trimmedPrompt, size);
   };
 
   useEffect(() => {
@@ -279,7 +311,7 @@ function AuthenticatedImageTabs({
   return null;
 }
 
-export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInsert, onInsertFiles, onUsageLimitExceeded }: ImageInsertModalProps) {
+export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInsert, onInsertFiles, onAsyncImageJobAccepted, onUsageLimitExceeded }: ImageInsertModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [activeTab, setActiveTab] = useState<'library' | 'upload' | 'generate'>('library');
   const [dragActive, setDragActive] = useState(false);
@@ -416,6 +448,7 @@ export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInser
                 t={t}
                 onClose={onClose}
                 onInsert={onInsert}
+                onAsyncImageJobAccepted={onAsyncImageJobAccepted}
                 setLoading={setLoading}
               setPrompt={setPrompt}
               setSize={setSize}

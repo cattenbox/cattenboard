@@ -22,6 +22,9 @@ import type {
 import type { Messages } from './i18n';
 import type { ToastKind } from '@/lib/notifications';
 import type { PngExportResult } from '@/features/board/pngExport';
+import type { AiJobPublicSummary } from '../shared/aiJobs';
+import type { CapsuleJobItem } from '@/components/ai-jobs/AiJobProgressCapsule';
+import type { AiJobSettledListener } from '@/features/ai-jobs/useActiveBoardAiJobs';
 
 export type AppContextValue = {
   // Auth & config
@@ -210,6 +213,18 @@ export type AppContextValue = {
   resetView: () => void;
   clearBoard: () => void;
 
+  // Durable AI Jobs (Trigger.dev v4 Realtime & Reload Recovery)
+  aiJobCapsuleItems: CapsuleJobItem[];
+  aiJobCancelingIds: ReadonlySet<string>;
+  onEnqueueAiJob: (job: AiJobPublicSummary, options?: { onRetry?: () => void }) => void;
+  onCancelAiJob: (jobId: string) => void | Promise<void>;
+  onDismissAiJob: (jobId: string) => void;
+  onReviewAiJobDraft: (job: CapsuleJobItem) => void;
+  onOpenAiJobResult: (job: CapsuleJobItem) => void;
+  onUndoAiDirectResult: (job: CapsuleJobItem) => void;
+  onRetryAiJob: (job: CapsuleJobItem) => void;
+  subscribeAiJobSettled: (listener: AiJobSettledListener) => () => void;
+
   // Navigation helpers
   /** `revision` is the server revision the snapshot was loaded at, when it came from the server. */
   onOpenBoard: (boardId: string, snapshot: BoardSnapshot, revision?: number) => void;
@@ -223,4 +238,8 @@ export function useAppContext(): AppContextValue {
   const ctx = useContext(AppContext);
   if (!ctx) throw new Error('useAppContext must be used within AppContext.Provider');
   return ctx;
+}
+
+export function useOptionalAppContext(): AppContextValue | null {
+  return useContext(AppContext);
 }
