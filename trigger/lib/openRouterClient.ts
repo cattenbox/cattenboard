@@ -7,7 +7,11 @@ import {
 
 const DEFAULT_OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const DEFAULT_OPENROUTER_TIMEOUT_MS = 85_000;
-const NON_RETRYABLE_OPENROUTER_STATUSES = new Set([400, 401, 402, 403]);
+const RETRYABLE_4XX_OPENROUTER_STATUSES = new Set([408, 429]);
+
+function isNonRetryableOpenRouterStatus(status: number): boolean {
+  return status >= 400 && status < 500 && !RETRYABLE_4XX_OPENROUTER_STATUSES.has(status);
+}
 
 export type OpenRouterMessage = {
   role: 'system' | 'user' | 'assistant';
@@ -104,7 +108,7 @@ async function handleFailedOpenRouterResponse(response: Response): Promise<never
   const rawText = await response.text().catch(() => '');
   const snippet = rawText.trim().slice(0, 400) || `HTTP ${response.status}`;
 
-  if (NON_RETRYABLE_OPENROUTER_STATUSES.has(response.status)) {
+  if (isNonRetryableOpenRouterStatus(response.status)) {
     throw new AbortTaskRunError(
       `OpenRouter non-retryable error (${response.status}): ${snippet}`,
     );
