@@ -1,0 +1,27 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM"],
+    "allowJs": false,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "strict": true,
+    "forceConsistentCasingInFileNames": true,
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true
+  },
+  "include": [
+    "trigger.config.ts",
+    "trigger/**/*.ts",
+    "shared/**/*.ts",
+    "server/lib/boardLayoutCheck.ts",
+    "server/lib/diagram.ts",
+    "server/lib/mermaidBoard.ts",
+    "server/lib/openRouter.ts",
+    "server/lib/validation.ts"
+  ]
+}

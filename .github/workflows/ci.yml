@@ -21,6 +21,9 @@ jobs:
       - name: Type check
         run: bunx tsc --noEmit
 
+      - name: Type check Trigger.dev worker
+        run: bunx tsc -p tsconfig.trigger.json --noEmit
+
       - name: Run tests
         run: bun test
 
