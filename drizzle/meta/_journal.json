@@ -127,6 +127,13 @@
       "when": 1795570120000,
       "tag": "0017_collab_and_harness",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1795570180000,
+      "tag": "0018_ai_jobs",
+      "breakpoints": true
     }
   ]
 }
