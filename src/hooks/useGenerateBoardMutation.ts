@@ -1,4 +1,9 @@
 import { useMutation } from '@tanstack/react-query';
+import type { AiJobPublicSummary } from '../../shared/aiJobs';
+import {
+  buildAsyncAiHeaders,
+  parseAiActionResponse,
+} from '@/features/ai-jobs/aiJobApi';
 import { readAiErrorMessage } from '@/lib/apiErrors';
 import type { Messages } from '@/i18n';
 import type { AgentLayout, ArticleSummary, Language } from '@/types';
@@ -6,7 +11,7 @@ import type { BoardDraftDetail, BoardDraftSummary } from '@/types/drafts';
 import type { GeneratedDiagram } from '@/diagramGeneration';
 import { DraftApiError } from '@/features/collaboration/draftApi';
 
-type GenerateBoardParams = {
+export type GenerateBoardParams = {
   prompt: string;
   language: Language;
   agentId: string;
@@ -16,9 +21,13 @@ type GenerateBoardParams = {
   boardOwnerId?: string;
   shareToken?: string;
   preferDraft?: boolean;
+  idempotencyKey?: string;
 };
 
 export type GeneratedBoardResponse = {
+  accepted?: boolean;
+  deduplicated?: boolean;
+  job?: AiJobPublicSummary;
   routedToDraft?: boolean;
   draft?: BoardDraftSummary | BoardDraftDetail;
   board?: {
@@ -34,6 +43,7 @@ export type GeneratedBoardResponse = {
 export function useGenerateBoardMutation(options: {
   apiEndpoint?: string;
   getToken: () => Promise<string | null>;
+  callerOrgId?: string | null;
   t: Messages;
   onUsageLimitExceeded?: () => void;
 }) {
@@ -44,13 +54,15 @@ export function useGenerateBoardMutation(options: {
       if (!endpoint) throw new Error('No API endpoint');
 
       const token = await options.getToken();
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-      };
-      if (token) headers.Authorization = `Bearer ${token}`;
-      if (params.shareToken) headers['X-Share-Token'] = params.shareToken;
+      const headers = buildAsyncAiHeaders({
+        bearerToken: token,
+        shareToken: params.shareToken,
+        boardOwnerId: params.boardOwnerId,
+        callerOrgId: options.callerOrgId,
+        idempotencyKey: params.idempotencyKey,
+      });
 
-      const { shareToken: _shareToken, ...bodyParams } = params;
+      const { shareToken: _shareToken, idempotencyKey: _idempotencyKey, ...bodyParams } = params;
       const response = await fetch(`${endpoint}/boards/generate-content`, {
         method: 'POST',
         headers,
@@ -84,7 +96,15 @@ export function useGenerateBoardMutation(options: {
         throw new Error(errMsg);
       }
 
-      return response.json() as Promise<GeneratedBoardResponse>;
+      const parsed = await parseAiActionResponse<GeneratedBoardResponse>(response);
+      if (parsed.kind === 'async') {
+        return {
+          accepted: true,
+          deduplicated: parsed.deduplicated,
+          job: parsed.job,
+        };
+      }
+      return parsed.data;
     },
   });
 }

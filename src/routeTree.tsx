@@ -23,6 +23,7 @@ import { PresentationOverlay } from '@/features/board/components/PresentationOve
 import { BoardArticleSplitPane } from '@/features/board/components/BoardArticleSplitPane';
 import { CommentPinsLayer } from '@/features/board/components/CommentPinsLayer';
 import { ShortcutsDialog } from '@/features/board/components/ShortcutsDialog';
+import { AiJobProgressCapsule } from '@/components/ai-jobs/AiJobProgressCapsule';
 import {
   CanvasDiffOverlay,
   CollaboratorsAvatarStack,
@@ -175,6 +176,7 @@ const appRoute = createRoute({
     const ctx = useAppContext();
     const navigate = useNavigate();
     return (
+      <>
       <BoardHome
         authEnabled={ctx.authEnabled}
         apiEndpoint={ctx.apiEndpoint}
@@ -212,6 +214,18 @@ const appRoute = createRoute({
         }
         onUsageLimitExceeded={ctx.onUsageLimitExceeded}
       />
+      <AiJobProgressCapsule
+        jobs={ctx.aiJobCapsuleItems}
+        t={ctx.t}
+        cancelingJobIds={ctx.aiJobCancelingIds}
+        onCancelJob={ctx.onCancelAiJob}
+        onReviewDraft={ctx.onReviewAiJobDraft}
+        onOpenResult={ctx.onOpenAiJobResult}
+        onUndoDirectResult={ctx.onUndoAiDirectResult}
+        onRetryJob={ctx.onRetryAiJob}
+        onDismissJob={ctx.onDismissAiJob}
+      />
+      </>
     );
   },
 });
@@ -681,6 +695,21 @@ const boardRoute = createRoute({
         </Sheet>
 
         {!ctx.presenting ? (
+          <AiJobProgressCapsule
+            jobs={ctx.aiJobCapsuleItems}
+            t={ctx.t}
+            splitPaneOpen={Boolean(ctx.splitArticleId || ctx.activeArticleDiff)}
+            cancelingJobIds={ctx.aiJobCancelingIds}
+            onCancelJob={ctx.onCancelAiJob}
+            onReviewDraft={ctx.onReviewAiJobDraft}
+            onOpenResult={ctx.onOpenAiJobResult}
+            onUndoDirectResult={ctx.onUndoAiDirectResult}
+            onRetryJob={ctx.onRetryAiJob}
+            onDismissJob={ctx.onDismissAiJob}
+          />
+        ) : null}
+
+        {!ctx.presenting ? (
           <div role="group" aria-label={ctx.t.boardStatus} className="fixed bottom-4 left-5 z-40 flex items-center gap-3 rounded-lg glass-subtle px-4 py-2 text-sm font-semibold text-slate-500 dark:text-slate-400">
             <span className="text-cyan-700">{ctx.t.tools[ctx.activeTool]}</span>
             <span>{Math.round(ctx.scale * 100)}%</span>
@@ -724,6 +753,7 @@ const articleRoute = createRoute({
     const { articleId } = articleRoute.useParams();
     const { boardId, owner, share } = articleRoute.useSearch();
     return (
+      <>
       <ArticleLibrary
         authEnabled={ctx.authEnabled}
         apiEndpoint={ctx.apiEndpoint}
@@ -740,6 +770,18 @@ const articleRoute = createRoute({
         onLanguageChange={ctx.onLanguageChange}
         onUsageLimitExceeded={ctx.onUsageLimitExceeded}
       />
+      <AiJobProgressCapsule
+        jobs={ctx.aiJobCapsuleItems}
+        t={ctx.t}
+        cancelingJobIds={ctx.aiJobCancelingIds}
+        onCancelJob={ctx.onCancelAiJob}
+        onReviewDraft={ctx.onReviewAiJobDraft}
+        onOpenResult={ctx.onOpenAiJobResult}
+        onUndoDirectResult={ctx.onUndoAiDirectResult}
+        onRetryJob={ctx.onRetryAiJob}
+        onDismissJob={ctx.onDismissAiJob}
+      />
+      </>
     );
   },
 });
@@ -799,6 +841,7 @@ const assetsRoute = createRoute({
     const ctx = useAppContext();
     const navigate = useNavigate();
     return (
+      <>
       <AssetLibrary
         authEnabled={ctx.authEnabled}
         apiEndpoint={ctx.apiEndpoint}
@@ -808,6 +851,18 @@ const assetsRoute = createRoute({
         onLanguageChange={ctx.onLanguageChange}
         onUsageLimitExceeded={ctx.onUsageLimitExceeded}
       />
+      <AiJobProgressCapsule
+        jobs={ctx.aiJobCapsuleItems}
+        t={ctx.t}
+        cancelingJobIds={ctx.aiJobCancelingIds}
+        onCancelJob={ctx.onCancelAiJob}
+        onReviewDraft={ctx.onReviewAiJobDraft}
+        onOpenResult={ctx.onOpenAiJobResult}
+        onUndoDirectResult={ctx.onUndoAiDirectResult}
+        onRetryJob={ctx.onRetryAiJob}
+        onDismissJob={ctx.onDismissAiJob}
+      />
+      </>
     );
   },
 });
