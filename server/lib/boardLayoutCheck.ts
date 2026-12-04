@@ -19,6 +19,21 @@ import type { BoardShape } from '../../src/types';
 
 export type LayoutCheckShapeInput = BoardShape | Record<string, unknown>;
 
+export class LayoutTargetNotFoundError extends Error {
+  readonly code = 'layout_target_not_found' as const;
+  readonly frameId: string;
+
+  constructor(frameId: string) {
+    super(
+      frameId
+        ? `Frame "${frameId}" was not found on this board`
+        : 'Frame target ID must be a non-empty string',
+    );
+    this.name = 'LayoutTargetNotFoundError';
+    this.frameId = frameId;
+  }
+}
+
 type Aabb = {
   left: number;
   top: number;
@@ -54,9 +69,18 @@ const BOUNDED_NODE_TYPES = new Set([
 const TEXT_BOUNDED_TYPES = new Set(['rectangle', 'ellipse', 'diamond', 'sticky']);
 
 const ELLIPSE_INSCRIBED_FACTOR = 0.76;
+const STANDALONE_TEXT_MAX_WRAP_WIDTH_PX = 420;
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
+}
+
+function asFiniteNumber(value: unknown, fallback = 0): number {
+  return isFiniteNumber(value) ? value : fallback;
+}
+
+function asSafeString(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback;
 }
 
 function readOptionalTrimmedString(value: unknown): string | null {
@@ -103,22 +127,6 @@ function cleanMarkdownLinePrefix(rawLine: string): string {
   const quote = trimmedEnd.match(/^>\s*(.+)$/);
   if (quote) return stripInlineMarkdownForMetrics(quote[1]);
   return stripInlineMarkdownForMetrics(trimmedEnd);
-}
-
-function measureCharWidth(char: string, fontSize: number): number {
-  const code = char.codePointAt(0) ?? 0;
-  if (isFullwidthOrCjkCodePoint(code)) {
-    return fontSize * TEXT_CJK_WIDTH_FACTOR;
-  }
-  return fontSize * TEXT_LATIN_WIDTH_FACTOR;
-}
-
-function measureStringWidth(text: string, fontSize: number): number {
-  let width = 0;
-  for (const ch of text) {
-    width += measureCharWidth(ch, fontSize);
-  }
-  return width;
 }
 
 function getDefaultFontSize(shapeType: string): number {
@@ -217,7 +225,7 @@ function computePointsAabb(points: unknown): Aabb | null {
 function estimateTextShapeAabb(raw: Record<string, unknown>): Aabb | null {
   if (!isFiniteNumber(raw.x) || !isFiniteNumber(raw.y)) return null;
   const fontSize = readFontSize(raw, 'text');
-  const rotation = isFiniteNumber(raw.rotation) ? raw.rotation : 0;
+  const rotation = asFiniteNumber(raw.rotation, 0);
 
   const explicitWidth = isFiniteNumber(raw.width) && Math.abs(raw.width) > 0 ? raw.width : null;
   const explicitHeight = isFiniteNumber(raw.height) && Math.abs(raw.height) > 0 ? raw.height : null;
@@ -226,18 +234,19 @@ function estimateTextShapeAabb(raw: Record<string, unknown>): Aabb | null {
     return computeRotatedBoxAabb(raw.x, raw.y, explicitWidth, explicitHeight, rotation);
   }
 
-  const text = typeof raw.text === 'string' ? raw.text : '';
-  const rawLines = text.split('\n');
-  let maxLineWidth = 0;
-  for (const line of rawLines) {
-    const cleaned = cleanMarkdownLinePrefix(line);
-    const lineWidth = measureStringWidth(cleaned, fontSize);
-    if (lineWidth > maxLineWidth) maxLineWidth = lineWidth;
-  }
+  const text = asSafeString(raw.text);
+  const wrapLimit =
+    explicitWidth !== null ? Math.abs(explicitWidth) : STANDALONE_TEXT_MAX_WRAP_WIDTH_PX;
+  const metrics = estimateWrappedTextMetrics(text, fontSize, wrapLimit);
+  const naturalWidth = Math.max(fontSize, Math.ceil(Math.min(wrapLimit, metrics.maxLineWidth)));
 
-  const estimatedWidth = explicitWidth ?? Math.max(fontSize, Math.ceil(maxLineWidth));
-  const lineCount = Math.max(1, rawLines.length);
-  const estimatedHeight = explicitHeight ?? Math.ceil(lineCount * fontSize * TEXT_LINE_HEIGHT_FACTOR);
+  const estimatedWidth = explicitWidth ?? naturalWidth;
+  const estimatedHeight =
+    explicitHeight ??
+    Math.max(
+      Math.ceil(fontSize * TEXT_LINE_HEIGHT_FACTOR),
+      Math.ceil(metrics.estimatedHeight),
+    );
 
   return computeRotatedBoxAabb(raw.x, raw.y, estimatedWidth, estimatedHeight, rotation);
 }
@@ -502,11 +511,10 @@ function scopeShapesToFrame(
   frameId: string,
 ): NormalizedShape[] {
   const targetFrame = allShapes.find((s) => s.type === 'frame' && s.id === frameId) ?? null;
-  const selectedIds = new Set<string>();
-
-  if (targetFrame) {
-    selectedIds.add(targetFrame.id);
+  if (!targetFrame) {
+    throw new LayoutTargetNotFoundError(frameId);
   }
+  const selectedIds = new Set<string>([targetFrame.id]);
 
   for (const shape of allShapes) {
     if (shape.id === frameId) {
@@ -518,7 +526,7 @@ function scopeShapesToFrame(
       continue;
     }
     if (
-      targetFrame?.aabb &&
+      targetFrame.aabb &&
       shape.type !== 'frame' &&
       shape.type !== 'connector' &&
       shape.aabb &&
@@ -536,7 +544,7 @@ function scopeShapesToFrame(
     if (
       (startId && selectedIds.has(startId)) ||
       (endId && selectedIds.has(endId)) ||
-      (targetFrame?.aabb && shape.aabb && aabbIntersects(shape.aabb, targetFrame.aabb))
+      (targetFrame.aabb && shape.aabb && aabbIntersects(shape.aabb, targetFrame.aabb))
     ) {
       selectedIds.add(shape.id);
     }
@@ -567,7 +575,14 @@ export function checkBoardLayout(
     }
   }
 
-  const scopeFrameId = readOptionalTrimmedString(options.frameId);
+  let scopeFrameId: string | null = null;
+  if (options.frameId !== undefined) {
+    const trimmed = typeof options.frameId === 'string' ? options.frameId.trim() : '';
+    if (!trimmed || !allFramesById.has(trimmed)) {
+      throw new LayoutTargetNotFoundError(trimmed);
+    }
+    scopeFrameId = trimmed;
+  }
   const scopedShapes = scopeFrameId ? scopeShapesToFrame(allShapes, scopeFrameId) : allShapes;
 
   const issues: LayoutCheckIssue[] = [];
@@ -578,58 +593,55 @@ export function checkBoardLayout(
     countsByCode[issue.code] += 1;
   };
 
-  // ── 1. node_overlap (sibling non-frame, non-connector, non-pen shapes) ──
-  const siblingsByContainer = new Map<string, NormalizedShape[]>();
+  // ── 1. node_overlap (all non-frame, non-connector, non-pen content nodes in world coordinates) ──
+  // Frame containers themselves are excluded because they intentionally enclose children
+  // (and child containment is enforced by `frame_out_of_bounds`). Comparing across all
+  // content nodes regardless of `frameId` catches unparented nodes colliding visually with
+  // frame children at the same world coordinates.
+  const contentNodes: NormalizedShape[] = [];
   for (const shape of scopedShapes) {
     if (shape.type === 'frame' || shape.type === 'connector' || shape.type === 'pen') {
       continue;
     }
     if (!shape.aabb || shape.aabb.area <= 0) continue;
-    const containerKey = shape.frameId ?? '__root__';
-    const bucket = siblingsByContainer.get(containerKey);
-    if (bucket) {
-      bucket.push(shape);
-    } else {
-      siblingsByContainer.set(containerKey, [shape]);
-    }
+    contentNodes.push(shape);
   }
 
-  for (const siblings of siblingsByContainer.values()) {
-    for (let i = 0; i < siblings.length; i += 1) {
-      const a = siblings[i];
-      const boxA = a.aabb!;
-      for (let j = i + 1; j < siblings.length; j += 1) {
-        const b = siblings[j];
-        const boxB = b.aabb!;
+  for (let i = 0; i < contentNodes.length; i += 1) {
+    const a = contentNodes[i];
+    const boxA = a.aabb!;
+    for (let j = i + 1; j < contentNodes.length; j += 1) {
+      const b = contentNodes[j];
+      const boxB = b.aabb!;
 
-        const interW = Math.min(boxA.right, boxB.right) - Math.max(boxA.left, boxB.left);
-        const interH = Math.min(boxA.bottom, boxB.bottom) - Math.max(boxA.top, boxB.top);
-        if (interW <= 0 || interH <= 0) continue;
+      const interW = Math.min(boxA.right, boxB.right) - Math.max(boxA.left, boxB.left);
+      const interH = Math.min(boxA.bottom, boxB.bottom) - Math.max(boxA.top, boxB.top);
+      if (interW <= 0 || interH <= 0) continue;
 
-        const overlapArea = interW * interH;
-        const minArea = Math.min(boxA.area, boxB.area);
-        if (minArea <= 0) continue;
+      const overlapArea = interW * interH;
+      const minArea = Math.min(boxA.area, boxB.area);
+      if (minArea <= 0) continue;
 
-        const overlapRatio = overlapArea / minArea;
-        if (overlapRatio > NODE_OVERLAP_RATIO_THRESHOLD) {
-          const translate = computeMinimalSeparationVector(boxA, boxB);
-          const roundedArea = Math.round(overlapArea);
-          const roundedRatio = Number(overlapRatio.toFixed(3));
-          const pct = Math.round(overlapRatio * 100);
-          recordIssue({
-            code: 'node_overlap',
-            severity: 'error',
-            shapeIds: [a.id, b.id],
-            ...(a.frameId ? { frameId: a.frameId } : {}),
-            overlapArea: roundedArea,
-            overlapRatio: roundedRatio,
-            message: `Shapes "${a.id}" and "${b.id}" overlap by ${roundedArea}px² (${pct}% of smaller shape).`,
-            suggestion: {
-              action: `Translate "${b.id}" by (dx: ${translate.dx}, dy: ${translate.dy}) to separate with a ${NODE_SEPARATION_GAP_PX}px gap.`,
-              translate,
-            },
-          });
-        }
+      const overlapRatio = overlapArea / minArea;
+      if (overlapRatio > NODE_OVERLAP_RATIO_THRESHOLD) {
+        const translate = computeMinimalSeparationVector(boxA, boxB);
+        const roundedArea = Math.round(overlapArea);
+        const roundedRatio = Number(overlapRatio.toFixed(3));
+        const pct = Math.round(overlapRatio * 100);
+        const issueFrameId = a.frameId ?? b.frameId;
+        recordIssue({
+          code: 'node_overlap',
+          severity: 'error',
+          shapeIds: [a.id, b.id],
+          ...(issueFrameId ? { frameId: issueFrameId } : {}),
+          overlapArea: roundedArea,
+          overlapRatio: roundedRatio,
+          message: `Shapes "${a.id}" and "${b.id}" overlap by ${roundedArea}px² (${pct}% of smaller shape).`,
+          suggestion: {
+            action: `Translate "${b.id}" by (dx: ${translate.dx}, dy: ${translate.dy}) to separate with a ${NODE_SEPARATION_GAP_PX}px gap.`,
+            translate,
+          },
+        });
       }
     }
   }
@@ -637,7 +649,7 @@ export function checkBoardLayout(
   // ── 2. text_overflow (bounded shapes with non-empty text) ──
   for (const shape of scopedShapes) {
     if (!TEXT_BOUNDED_TYPES.has(shape.type)) continue;
-    const rawText = typeof shape.raw.text === 'string' ? shape.raw.text : '';
+    const rawText = asSafeString(shape.raw.text);
     if (!rawText.trim()) continue;
     if (!isFiniteNumber(shape.raw.width) || !isFiniteNumber(shape.raw.height)) continue;
 

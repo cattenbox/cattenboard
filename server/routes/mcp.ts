@@ -31,7 +31,8 @@ import { buildRlsContextFromAuth, type DbRlsContext } from '../db/rls';
 import { agents, articles, assets, boards } from '../db/schema';
 import { articleContentToHtml, textToArticleContent } from '../lib/articleContent';
 import { getAuthScope, resolveScopeDefaultBoardRole, type AuthScope } from '../lib/auth';
-import { checkBoardLayout } from '../lib/boardLayoutCheck';
+import type { BoardLayoutCheckReport } from '../../shared/boardLayout';
+import { checkBoardLayout, LayoutTargetNotFoundError } from '../lib/boardLayoutCheck';
 import {
   PreviewTargetNotFoundError,
   renderBoardPreview,
@@ -950,25 +951,34 @@ const VALID_BOARD_SHAPE_TYPES = new Set([
   'pdfPage',
 ]);
 
+const HAS_CONTROL_CHAR_PATTERN = /[\r\n\u0000-\u001f\u007f]/;
+
 function parseHttpBaseUrl(raw: string | undefined): string | null {
-  if (!raw || !raw.trim()) return null;
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || HAS_CONTROL_CHAR_PATTERN.test(trimmed) || /\s/.test(trimmed)) {
+    return null;
+  }
   try {
-    const parsed = new URL(raw.trim());
+    const parsed = new URL(trimmed);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-    const normalizedPath = parsed.pathname.replace(/\/+$/, '');
-    return `${parsed.origin}${normalizedPath}`;
+    if (!parsed.hostname || parsed.username || parsed.password) return null;
+    return parsed.origin;
   } catch {
     return null;
   }
 }
 
-export function resolveMcpPublicBaseUrl(requestOrigin?: string): string {
+export function resolveMcpPublicBaseUrl(): string {
   const fromEnv = parseHttpBaseUrl(process.env.PUBLIC_APP_URL);
   if (fromEnv) return fromEnv;
 
-  const fromReq = parseHttpBaseUrl(requestOrigin);
-  if (fromReq && fromReq !== 'http://localhost') {
-    return fromReq;
+  const corsRaw = process.env.CORS_ORIGIN || process.env.CORS_ORIGINS;
+  if (corsRaw) {
+    for (const entry of corsRaw.split(',')) {
+      const parsed = parseHttpBaseUrl(entry);
+      if (parsed) return parsed;
+    }
   }
 
   return DEFAULT_PUBLIC_APP_URL;
@@ -978,40 +988,14 @@ export function buildMcpDraftReviewUrl(params: {
   boardId: string;
   draftId: string;
   boardOwnerId: string;
-  actorUserId: string;
-  requestOrigin?: string;
+  actorUserId?: string;
 }): string {
-  const baseUrl = resolveMcpPublicBaseUrl(params.requestOrigin);
-  const ownerQuery =
-    params.boardOwnerId !== params.actorUserId
-      ? `&owner=${encodeURIComponent(params.boardOwnerId)}`
-      : '';
+  const baseUrl = resolveMcpPublicBaseUrl();
+  const trimmedOwner = params.boardOwnerId.trim();
+  const ownerQuery = trimmedOwner
+    ? `&owner=${encodeURIComponent(trimmedOwner)}`
+    : '';
   return `${baseUrl}/boards/${encodeURIComponent(params.boardId)}?draft=${encodeURIComponent(params.draftId)}${ownerQuery}`;
-}
-
-function extractRequestOriginFromContext(req: {
-  url: string;
-  header: (name: string) => string | undefined;
-}): string | undefined {
-  const originHeader = req.header('origin');
-  if (originHeader && parseHttpBaseUrl(originHeader)) {
-    return originHeader;
-  }
-  const forwardedHost = req.header('x-forwarded-host')?.split(',')[0]?.trim();
-  if (forwardedHost) {
-    const forwardedProto = req.header('x-forwarded-proto')?.split(',')[0]?.trim() || 'https';
-    const candidate = `${forwardedProto}://${forwardedHost}`;
-    if (parseHttpBaseUrl(candidate)) return candidate;
-  }
-  try {
-    const parsed = new URL(req.url);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return parsed.origin;
-    }
-  } catch {
-    // Ignore malformed URLs and fall back to default base URL.
-  }
-  return undefined;
 }
 
 function buildMcpDraftRlsCtx(
@@ -1020,8 +1004,11 @@ function buildMcpDraftRlsCtx(
   access?: Extract<ResolveBoardAccessResult, { ok: true }>,
 ): DbRlsContext {
   if (scope.authType === 'api_token') {
+    if (boardOwnerId !== scope.dataOwnerId) {
+      throw new Error('Forbidden: API token cannot access another workspace');
+    }
     return {
-      ownerId: boardOwnerId,
+      ownerId: scope.dataOwnerId,
       actorUserId: scope.actorUserId,
       systemBypass: true,
     };
@@ -1051,6 +1038,140 @@ function resolveMcpDraftActor(scope: AuthScope): {
   };
 }
 
+const DRAFT_SHAPE_STRING_FIELDS = [
+  'id',
+  'groupId',
+  'frameId',
+  '_z',
+  'text',
+  'title',
+  'label',
+  'excerpt',
+  'excerptText',
+  'description',
+  'siteName',
+  'name',
+  'fileName',
+  'stroke',
+  'fill',
+  'textColor',
+  'fontFamily',
+  'startBindingId',
+  'endBindingId',
+  'startBindingPoint',
+  'endBindingPoint',
+  'routing',
+  'lineStyle',
+  'arrowHead',
+  'textAlign',
+  'verticalAlign',
+  'strokeStyle',
+  'fileId',
+  'assetId',
+  'mimeType',
+  'articleId',
+  'targetBoardId',
+  'url',
+  'src',
+  'posterUrl',
+  'faviconUrl',
+  'imageUrl',
+  'dataUrl',
+] as const;
+
+const DRAFT_SHAPE_NUMERIC_FIELDS = [
+  'x',
+  'y',
+  'width',
+  'height',
+  'rotation',
+  'opacity',
+  'strokeWidth',
+  'fontSize',
+  'order',
+  'pageNumber',
+  'totalPages',
+  'pageCount',
+  'shapeCount',
+  'naturalWidth',
+  'naturalHeight',
+  'duration',
+] as const;
+
+const DRAFT_SHAPE_BOOLEAN_FIELDS = ['locked', 'sharpCorners', 'loading'] as const;
+
+function validateSafeShapeUrl(
+  raw: unknown,
+  options: { allowRelativePath: boolean; fieldLabel: string; index: number },
+): { ok: true; url: string } | { ok: false; error: string } {
+  if (typeof raw !== 'string') {
+    return {
+      ok: false,
+      error: `${options.fieldLabel} at index ${options.index} must be a string`,
+    };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      error: `${options.fieldLabel} at index ${options.index} is required`,
+    };
+  }
+  if (HAS_CONTROL_CHAR_PATTERN.test(trimmed) || trimmed.includes('\\')) {
+    return {
+      ok: false,
+      error: `${options.fieldLabel} at index ${options.index} contains illegal characters`,
+    };
+  }
+  if (options.allowRelativePath && trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//')) {
+      return {
+        ok: false,
+        error: `${options.fieldLabel} at index ${options.index} cannot use protocol-relative URLs`,
+      };
+    }
+    return { ok: true, url: trimmed };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return {
+      ok: false,
+      error: `Invalid ${options.fieldLabel} at index ${options.index}`,
+    };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return {
+      ok: false,
+      error: `${options.fieldLabel} at index ${options.index} must use http or https${options.allowRelativePath ? ' (or a safe / relative path)' : ''}`,
+    };
+  }
+  return { ok: true, url: parsed.toString() };
+}
+
+function normalizePositiveGeometry(
+  candidate: Record<string, unknown>,
+  defaults: { width: number; height: number },
+  index: number,
+  shapeType: string,
+): { ok: true } | { ok: false; error: string } {
+  if (candidate.x === undefined || candidate.x === null) candidate.x = 0;
+  if (candidate.y === undefined || candidate.y === null) candidate.y = 0;
+  if (candidate.width === undefined || candidate.width === null) candidate.width = defaults.width;
+  if (candidate.height === undefined || candidate.height === null) candidate.height = defaults.height;
+
+  const w = candidate.width as number;
+  const h = candidate.height as number;
+  if (w <= 0 || h <= 0) {
+    return {
+      ok: false,
+      error: `${shapeType} shape at index ${index} must have positive width and height`,
+    };
+  }
+  return { ok: true };
+}
+
 function normalizeSingleDraftShape(
   raw: unknown,
   index: number,
@@ -1069,6 +1190,58 @@ function normalizeSingleDraftShape(
     };
   }
 
+  // Strip null/empty optional binding/container keys so patches can cleanly unbind.
+  for (const nullableKey of ['frameId', 'groupId', 'startBindingId', 'endBindingId'] as const) {
+    if (candidate[nullableKey] === null || candidate[nullableKey] === '') {
+      delete candidate[nullableKey];
+    }
+  }
+
+  // Strictly validate all string fields across all 14 shape variants.
+  for (const field of DRAFT_SHAPE_STRING_FIELDS) {
+    const val = candidate[field];
+    if (val === undefined || val === null) {
+      if (val === null) delete candidate[field];
+      continue;
+    }
+    if (typeof val !== 'string') {
+      return {
+        ok: false,
+        error: `Shape at index ${index} has invalid "${field}" (expected string)`,
+      };
+    }
+  }
+
+  // Strictly validate all numeric fields across all 14 shape variants.
+  for (const field of DRAFT_SHAPE_NUMERIC_FIELDS) {
+    const val = candidate[field];
+    if (val === undefined || val === null) {
+      if (val === null) delete candidate[field];
+      continue;
+    }
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+      return {
+        ok: false,
+        error: `Shape at index ${index} has invalid "${field}" (expected finite number)`,
+      };
+    }
+  }
+
+  // Strictly validate optional boolean fields.
+  for (const field of DRAFT_SHAPE_BOOLEAN_FIELDS) {
+    const val = candidate[field];
+    if (val === undefined || val === null) {
+      if (val === null) delete candidate[field];
+      continue;
+    }
+    if (typeof val !== 'boolean') {
+      return {
+        ok: false,
+        error: `Shape at index ${index} has invalid "${field}" (expected boolean)`,
+      };
+    }
+  }
+
   let id =
     typeof candidate.id === 'string' && candidate.id.trim()
       ? candidate.id.trim().slice(0, 120)
@@ -1083,61 +1256,64 @@ function normalizeSingleDraftShape(
   candidate.id = id;
   candidate.type = type;
 
-  // Strip null optional binding/container keys so patches can cleanly unbind.
-  for (const nullableKey of ['frameId', 'groupId', 'startBindingId', 'endBindingId'] as const) {
-    if (candidate[nullableKey] === null || candidate[nullableKey] === '') {
-      delete candidate[nullableKey];
-    }
-  }
-
   if (type === 'bookmark') {
-    const rawUrl = typeof candidate.url === 'string' ? candidate.url.trim() : '';
-    let parsedUrl: URL;
-    try {
-      parsedUrl = new URL(rawUrl);
-    } catch {
-      return { ok: false, error: `Invalid bookmark URL at index ${index}` };
+    const urlCheck = validateSafeShapeUrl(candidate.url, {
+      allowRelativePath: false,
+      fieldLabel: 'Bookmark URL',
+      index,
+    });
+    if (!urlCheck.ok) return urlCheck;
+    candidate.url = urlCheck.url;
+    const parsedUrl = new URL(urlCheck.url);
+
+    for (const optUrlField of ['faviconUrl', 'imageUrl'] as const) {
+      if (typeof candidate[optUrlField] === 'string' && candidate[optUrlField].trim()) {
+        const optCheck = validateSafeShapeUrl(candidate[optUrlField], {
+          allowRelativePath: true,
+          fieldLabel: `Bookmark ${optUrlField}`,
+          index,
+        });
+        if (!optCheck.ok) return optCheck;
+        candidate[optUrlField] = optCheck.url;
+      }
     }
-    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-      return { ok: false, error: `Bookmark URL at index ${index} must use http or https` };
+
+    const geom = normalizePositiveGeometry(candidate, { width: 320, height: 140 }, index, type);
+    if (!geom.ok) return geom;
+    if (typeof candidate.title !== 'string' || !candidate.title.trim()) {
+      candidate.title = parsedUrl.hostname;
     }
-    candidate.url = parsedUrl.toString();
-    if (typeof candidate.x !== 'number' || !Number.isFinite(candidate.x)) candidate.x = 0;
-    if (typeof candidate.y !== 'number' || !Number.isFinite(candidate.y)) candidate.y = 0;
-    if (typeof candidate.width !== 'number' || !Number.isFinite(candidate.width)) candidate.width = 320;
-    if (typeof candidate.height !== 'number' || !Number.isFinite(candidate.height)) candidate.height = 140;
-    if (typeof candidate.title !== 'string' || !candidate.title.trim()) candidate.title = parsedUrl.hostname;
     if (typeof candidate.description !== 'string') candidate.description = '';
     return { ok: true, shape: candidate };
   }
 
   if (type === 'rectangle' || type === 'ellipse' || type === 'diamond') {
-    if (typeof candidate.x !== 'number' || !Number.isFinite(candidate.x)) candidate.x = 0;
-    if (typeof candidate.y !== 'number' || !Number.isFinite(candidate.y)) candidate.y = 0;
-    if (typeof candidate.width !== 'number' || !Number.isFinite(candidate.width)) candidate.width = 240;
-    if (typeof candidate.height !== 'number' || !Number.isFinite(candidate.height)) candidate.height = 120;
+    if (candidate.x === undefined) candidate.x = 0;
+    if (candidate.y === undefined) candidate.y = 0;
+    if (candidate.width === undefined) candidate.width = 240;
+    if (candidate.height === undefined) candidate.height = 120;
     if (typeof candidate.fill !== 'string' || !candidate.fill.trim()) candidate.fill = '#f8fafc';
     if (typeof candidate.stroke !== 'string' || !candidate.stroke.trim()) candidate.stroke = '#475569';
-    if (typeof candidate.strokeWidth !== 'number' || !Number.isFinite(candidate.strokeWidth)) candidate.strokeWidth = 2;
-    if (typeof candidate.opacity !== 'number' || !Number.isFinite(candidate.opacity)) candidate.opacity = 1;
+    if (candidate.strokeWidth === undefined) candidate.strokeWidth = 2;
+    if (candidate.opacity === undefined) candidate.opacity = 1;
     return { ok: true, shape: candidate };
   }
 
   if (type === 'sticky') {
-    if (typeof candidate.x !== 'number' || !Number.isFinite(candidate.x)) candidate.x = 0;
-    if (typeof candidate.y !== 'number' || !Number.isFinite(candidate.y)) candidate.y = 0;
-    if (typeof candidate.width !== 'number' || !Number.isFinite(candidate.width)) candidate.width = 220;
-    if (typeof candidate.height !== 'number' || !Number.isFinite(candidate.height)) candidate.height = 180;
+    if (candidate.x === undefined) candidate.x = 0;
+    if (candidate.y === undefined) candidate.y = 0;
+    if (candidate.width === undefined) candidate.width = 220;
+    if (candidate.height === undefined) candidate.height = 180;
     if (typeof candidate.fill !== 'string' || !candidate.fill.trim()) candidate.fill = '#fef08a';
     if (typeof candidate.text !== 'string') candidate.text = '';
     return { ok: true, shape: candidate };
   }
 
   if (type === 'frame') {
-    if (typeof candidate.x !== 'number' || !Number.isFinite(candidate.x)) candidate.x = 0;
-    if (typeof candidate.y !== 'number' || !Number.isFinite(candidate.y)) candidate.y = 0;
-    if (typeof candidate.width !== 'number' || !Number.isFinite(candidate.width)) candidate.width = 640;
-    if (typeof candidate.height !== 'number' || !Number.isFinite(candidate.height)) candidate.height = 420;
+    if (candidate.x === undefined) candidate.x = 0;
+    if (candidate.y === undefined) candidate.y = 0;
+    if (candidate.width === undefined) candidate.width = 640;
+    if (candidate.height === undefined) candidate.height = 420;
     if (typeof candidate.title !== 'string' || !candidate.title.trim()) candidate.title = 'Frame';
     if (typeof candidate.fill !== 'string' || !candidate.fill.trim()) candidate.fill = '#f8fafc';
     if (typeof candidate.stroke !== 'string' || !candidate.stroke.trim()) candidate.stroke = '#cbd5e1';
@@ -1145,33 +1321,166 @@ function normalizeSingleDraftShape(
   }
 
   if (type === 'text') {
-    if (typeof candidate.x !== 'number' || !Number.isFinite(candidate.x)) candidate.x = 0;
-    if (typeof candidate.y !== 'number' || !Number.isFinite(candidate.y)) candidate.y = 0;
+    if (candidate.x === undefined) candidate.x = 0;
+    if (candidate.y === undefined) candidate.y = 0;
     if (typeof candidate.text !== 'string') candidate.text = '';
     if (typeof candidate.fill !== 'string' || !candidate.fill.trim()) candidate.fill = '#0f172a';
-    if (typeof candidate.fontSize !== 'number' || !Number.isFinite(candidate.fontSize) || candidate.fontSize <= 0) {
+    if (candidate.fontSize === undefined) {
       candidate.fontSize = 20;
+    } else if ((candidate.fontSize as number) <= 0) {
+      return { ok: false, error: `Text shape at index ${index} must have positive fontSize` };
     }
     return { ok: true, shape: candidate };
   }
 
   if (type === 'connector') {
-    const rawPoints = Array.isArray(candidate.points)
-      ? candidate.points.filter((p): p is number => typeof p === 'number' && Number.isFinite(p))
-      : [];
-    candidate.points = rawPoints.length >= 4 && rawPoints.length % 2 === 0 ? rawPoints : [0, 0, 160, 0];
+    if (candidate.points !== undefined) {
+      if (
+        !Array.isArray(candidate.points) ||
+        candidate.points.some((p) => typeof p !== 'number' || !Number.isFinite(p))
+      ) {
+        return {
+          ok: false,
+          error: `Connector shape at index ${index} has invalid points (expected array of finite numbers)`,
+        };
+      }
+      if (candidate.points.length < 4 || candidate.points.length % 2 !== 0) {
+        candidate.points = [0, 0, 160, 0];
+      }
+    } else {
+      candidate.points = [0, 0, 160, 0];
+    }
     if (typeof candidate.stroke !== 'string' || !candidate.stroke.trim()) candidate.stroke = '#475569';
-    if (typeof candidate.strokeWidth !== 'number' || !Number.isFinite(candidate.strokeWidth)) candidate.strokeWidth = 2;
+    if (candidate.strokeWidth === undefined) candidate.strokeWidth = 2;
     return { ok: true, shape: candidate };
   }
 
   if (type === 'pen') {
-    const rawPoints = Array.isArray(candidate.points)
-      ? candidate.points.filter((p): p is number => typeof p === 'number' && Number.isFinite(p))
-      : [];
-    candidate.points = rawPoints.length >= 2 && rawPoints.length % 2 === 0 ? rawPoints : [0, 0, 10, 10];
+    if (candidate.points !== undefined) {
+      if (
+        !Array.isArray(candidate.points) ||
+        candidate.points.some((p) => typeof p !== 'number' || !Number.isFinite(p))
+      ) {
+        return {
+          ok: false,
+          error: `Pen shape at index ${index} has invalid points (expected array of finite numbers)`,
+        };
+      }
+      if (candidate.points.length < 2 || candidate.points.length % 2 !== 0) {
+        candidate.points = [0, 0, 10, 10];
+      }
+    } else {
+      candidate.points = [0, 0, 10, 10];
+    }
     if (typeof candidate.stroke !== 'string' || !candidate.stroke.trim()) candidate.stroke = '#0f172a';
-    if (typeof candidate.strokeWidth !== 'number' || !Number.isFinite(candidate.strokeWidth)) candidate.strokeWidth = 2;
+    if (candidate.strokeWidth === undefined) candidate.strokeWidth = 2;
+    return { ok: true, shape: candidate };
+  }
+
+  if (type === 'image') {
+    const srcCheck = validateSafeShapeUrl(candidate.src, {
+      allowRelativePath: true,
+      fieldLabel: 'Image src',
+      index,
+    });
+    if (!srcCheck.ok) return srcCheck;
+    candidate.src = srcCheck.url;
+    const geom = normalizePositiveGeometry(candidate, { width: 280, height: 180 }, index, type);
+    if (!geom.ok) return geom;
+    if (typeof candidate.name !== 'string' || !candidate.name.trim()) candidate.name = 'Image';
+    if (candidate.opacity === undefined) candidate.opacity = 1;
+    return { ok: true, shape: candidate };
+  }
+
+  if (type === 'video') {
+    const srcCheck = validateSafeShapeUrl(candidate.src, {
+      allowRelativePath: true,
+      fieldLabel: 'Video src',
+      index,
+    });
+    if (!srcCheck.ok) return srcCheck;
+    candidate.src = srcCheck.url;
+    if (typeof candidate.posterUrl === 'string' && candidate.posterUrl.trim()) {
+      const posterCheck = validateSafeShapeUrl(candidate.posterUrl, {
+        allowRelativePath: true,
+        fieldLabel: 'Video posterUrl',
+        index,
+      });
+      if (!posterCheck.ok) return posterCheck;
+      candidate.posterUrl = posterCheck.url;
+    }
+    const geom = normalizePositiveGeometry(candidate, { width: 280, height: 170 }, index, type);
+    if (!geom.ok) return geom;
+    if (typeof candidate.name !== 'string' || !candidate.name.trim()) candidate.name = 'Video';
+    if (candidate.opacity === undefined) candidate.opacity = 1;
+    return { ok: true, shape: candidate };
+  }
+
+  if (type === 'article') {
+    if (typeof candidate.articleId !== 'string' || !candidate.articleId.trim()) {
+      return {
+        ok: false,
+        error: `Article shape at index ${index} requires a non-empty string articleId`,
+      };
+    }
+    candidate.articleId = candidate.articleId.trim();
+    const geom = normalizePositiveGeometry(candidate, { width: 282, height: 150 }, index, type);
+    if (!geom.ok) return geom;
+    if (typeof candidate.title !== 'string' || !candidate.title.trim()) {
+      candidate.title = 'Untitled Article';
+    }
+    if (typeof candidate.excerpt !== 'string') candidate.excerpt = '';
+    return { ok: true, shape: candidate };
+  }
+
+  if (type === 'boardRef') {
+    if (typeof candidate.targetBoardId !== 'string' || !candidate.targetBoardId.trim()) {
+      return {
+        ok: false,
+        error: `boardRef shape at index ${index} requires a non-empty string targetBoardId`,
+      };
+    }
+    candidate.targetBoardId = candidate.targetBoardId.trim();
+    const geom = normalizePositiveGeometry(candidate, { width: 260, height: 130 }, index, type);
+    if (!geom.ok) return geom;
+    if (typeof candidate.title !== 'string' || !candidate.title.trim()) {
+      candidate.title = 'Linked Board';
+    }
+    return { ok: true, shape: candidate };
+  }
+
+  if (type === 'pdfPage') {
+    if (typeof candidate.fileName !== 'string' || !candidate.fileName.trim()) {
+      return {
+        ok: false,
+        error: `pdfPage shape at index ${index} requires a non-empty string fileName`,
+      };
+    }
+    candidate.fileName = candidate.fileName.trim();
+    for (const urlField of ['src', 'dataUrl'] as const) {
+      if (typeof candidate[urlField] === 'string' && candidate[urlField].trim()) {
+        const urlCheck = validateSafeShapeUrl(candidate[urlField], {
+          allowRelativePath: true,
+          fieldLabel: `pdfPage ${urlField}`,
+          index,
+        });
+        if (!urlCheck.ok) return urlCheck;
+        candidate[urlField] = urlCheck.url;
+      }
+    }
+    const geom = normalizePositiveGeometry(candidate, { width: 260, height: 190 }, index, type);
+    if (!geom.ok) return geom;
+    if (candidate.pageNumber === undefined) {
+      candidate.pageNumber = 1;
+    } else if ((candidate.pageNumber as number) < 1) {
+      return { ok: false, error: `pdfPage shape at index ${index} must have pageNumber >= 1` };
+    }
+    if (candidate.totalPages === undefined) {
+      candidate.totalPages = Math.max(1, candidate.pageNumber as number);
+    } else if ((candidate.totalPages as number) < 1) {
+      return { ok: false, error: `pdfPage shape at index ${index} must have totalPages >= 1` };
+    }
+    if (typeof candidate.excerptText !== 'string') candidate.excerptText = '';
     return { ok: true, shape: candidate };
   }
 
@@ -1353,10 +1662,24 @@ async function checkMcpBoardAction(
       return { error: 'Forbidden: direct write is disabled for this API token' };
     }
   }
-  const requestedOwnerId =
+  const explicitOwnerId =
     typeof options.boardOwnerId === 'string' && options.boardOwnerId.trim()
       ? options.boardOwnerId.trim()
       : undefined;
+
+  if (scope.authType === 'api_token') {
+    if (explicitOwnerId && explicitOwnerId !== scope.dataOwnerId) {
+      return {
+        error:
+          'Forbidden: API token is strictly scoped to its workspace and cannot access another workspace',
+      };
+    }
+  }
+
+  // Workspace API tokens MUST always pin requestedOwnerId to scope.dataOwnerId (never undefined)
+  // so resolveBoardAccess cannot fall back via listMembersForActor to a collaborator board in another workspace.
+  const requestedOwnerId =
+    scope.authType === 'api_token' ? scope.dataOwnerId : explicitOwnerId;
 
   if (rbac.accessService) {
     const access = await rbac.accessService.resolveBoardAccess({
@@ -1373,6 +1696,11 @@ async function checkMcpBoardAction(
         return { error: err };
       }
       return { error: `Forbidden: ${access.error}` };
+    }
+    if (scope.authType === 'api_token' && access.boardOwnerId !== scope.dataOwnerId) {
+      return {
+        error: 'Forbidden: API token is strictly scoped to its workspace',
+      };
     }
     if (!canPerformBoardAction(access.role, action)) {
       return { error: `Forbidden: ${action} permission required on board "${boardId}"` };
@@ -1620,8 +1948,18 @@ async function executeMcpTool(
   toolName: string,
   args: Record<string, unknown>,
   rbac: McpRbacContext,
-  requestOrigin?: string,
 ) {
+  if (
+    scope.authType === 'api_token' &&
+    typeof args.boardOwnerId === 'string' &&
+    args.boardOwnerId.trim() &&
+    args.boardOwnerId.trim() !== scope.dataOwnerId
+  ) {
+    return toolError(
+      'Forbidden: API token is strictly scoped to its workspace and cannot access another workspace',
+    );
+  }
+
   switch (toolName) {
     case 'search_workspace': {
       const query = typeof args.query === 'string' ? args.query : '';
@@ -1755,10 +2093,16 @@ async function executeMcpTool(
       const rawBoardId = typeof args.boardId === 'string' ? args.boardId.trim() : '';
       if (!rawBoardId) return toolError('boardId is required');
       const boardId = normalizeBoardId(rawBoardId);
+      const requestedOwnerId =
+        typeof args.boardOwnerId === 'string' && args.boardOwnerId.trim()
+          ? args.boardOwnerId.trim()
+          : undefined;
 
       // Do NOT pre-reject api_token with allowDirectWrite === false: it routes into an isolated Draft!
       const rbacCheck = await checkMcpBoardAction(scope, boardId, 'edit', rbac, {
         allowDraftToken: true,
+        boardOwnerId: requestedOwnerId,
+        requireExistingBoard: true,
       });
       if (rbacCheck.error) return toolError(rbacCheck.error);
 
@@ -1793,11 +2137,13 @@ async function executeMcpTool(
         : [];
 
       if (policy.routeToDraft) {
+        const rlsCtx = buildMcpDraftRlsCtx(scope, targetOwnerId, rbacCheck.access);
         const existingDraft = await rbac.draftService.repo.findActiveEditingByActor(
           targetOwnerId,
           boardId,
           scope.actorUserId,
           'mcp_agent',
+          rlsCtx,
         );
         const seedShapes =
           existingDraft &&
@@ -1848,6 +2194,7 @@ async function executeMcpTool(
           actorUserId: scope.actorUserId,
           actorName,
           maxActiveDrafts,
+          rlsCtx,
         });
 
         if (!savedDraft.ok) {
@@ -1968,6 +2315,10 @@ async function executeMcpTool(
         typeof args.boardId === 'string' && args.boardId.trim()
           ? normalizeBoardId(args.boardId.trim())
           : null;
+      const requestedOwnerId =
+        typeof args.boardOwnerId === 'string' && args.boardOwnerId.trim()
+          ? args.boardOwnerId.trim()
+          : undefined;
 
       const existingArticle = await backend.getArticle(scope, articleId);
       const effectiveBoardId = requestedBoardId ?? existingArticle?.boardId ?? null;
@@ -1979,6 +2330,8 @@ async function executeMcpTool(
       if (effectiveBoardId) {
         const rbacCheck = await checkMcpBoardAction(scope, effectiveBoardId, 'edit', rbac, {
           allowDraftToken: true,
+          boardOwnerId: requestedOwnerId,
+          requireExistingBoard: true,
         });
         if (rbacCheck.error) return toolError(rbacCheck.error);
 
@@ -2015,6 +2368,7 @@ async function executeMcpTool(
 
           const baseMarkdown = extractArticleBaseMarkdown(existingArticle);
           const maxActiveDrafts = await rbac.getMaxActiveDrafts(targetOwnerId, rbacCheck.access);
+          const rlsCtx = buildMcpDraftRlsCtx(scope, targetOwnerId, rbacCheck.access);
           const actorName = scope.apiTokenName || scope.actorName || 'MCP Agent';
           const savedDraft = await rbac.draftService.upsertAgentDraft({
             boardOwnerId: targetOwnerId,
@@ -2040,6 +2394,7 @@ async function executeMcpTool(
             actorUserId: scope.actorUserId,
             actorName,
             maxActiveDrafts,
+            rlsCtx,
           });
 
           if (!savedDraft.ok) {
@@ -2174,7 +2529,6 @@ async function executeMcpTool(
         draftId: created.summary.draftId,
         boardOwnerId: board.boardOwnerId,
         actorUserId: scope.actorUserId,
-        requestOrigin,
       });
 
       return toolSuccess({
@@ -2261,18 +2615,23 @@ async function executeMcpTool(
           }
         : undefined;
 
+      const articleDiffsChanged = args.articleDiffs !== undefined;
+      const nextStatus =
+        shapesChanged || articleDiffsChanged ? ('editing' as const) : undefined;
+
       const updated = await rbac.draftService.updateDraft(
         targetOwnerId,
         boardId,
         draftId,
         {
           ...(nextDraftSnapshot !== undefined ? { draftSnapshot: nextDraftSnapshot } : {}),
-          ...(args.articleDiffs !== undefined
+          ...(articleDiffsChanged
             ? { articleDiffs: normalizeArticleDraftDiffs(args.articleDiffs) }
             : {}),
           ...(typeof args.title === 'string' ? { title: args.title } : {}),
           ...(typeof args.summary === 'string' ? { summary: args.summary } : {}),
-          status: 'editing',
+          ...(nextStatus !== undefined ? { status: nextStatus } : {}),
+          ...(shapesChanged ? { layoutReport: null } : {}),
         },
         rlsCtx,
       );
@@ -2292,7 +2651,6 @@ async function executeMcpTool(
         draftId: updated.summary.draftId,
         boardOwnerId: targetOwnerId,
         actorUserId: scope.actorUserId,
-        requestOrigin,
       });
 
       return toolSuccess({
@@ -2365,7 +2723,6 @@ async function executeMcpTool(
             draftId: draft.draftId,
             boardOwnerId: draft.boardOwnerId,
             actorUserId: scope.actorUserId,
-            requestOrigin,
           }),
           createdAt: draft.createdAt,
           updatedAt: draft.updatedAt,
@@ -2406,7 +2763,15 @@ async function executeMcpTool(
       }
 
       const draftShapes = extractShapesFromSnapshot(existing.draftSnapshot);
-      const layoutReport = checkBoardLayout(draftShapes);
+      let layoutReport: BoardLayoutCheckReport;
+      try {
+        layoutReport = checkBoardLayout(draftShapes);
+      } catch (err) {
+        logger.warn({ err, boardId, draftId }, 'Failed to run layout check during MCP submit_draft');
+        return toolError(
+          `Failed to check board layout before submit: ${err instanceof Error ? err.message : 'unexpected layout check error'}`,
+        );
+      }
 
       const updated = await rbac.draftService.updateDraft(
         targetOwnerId,
@@ -2436,7 +2801,6 @@ async function executeMcpTool(
         draftId: updated.summary.draftId,
         boardOwnerId: targetOwnerId,
         actorUserId: scope.actorUserId,
-        requestOrigin,
       });
 
       return toolSuccess({
@@ -2462,8 +2826,14 @@ async function executeMcpTool(
         typeof args.boardOwnerId === 'string' && args.boardOwnerId.trim()
           ? args.boardOwnerId.trim()
           : undefined;
-      const frameId =
-        typeof args.frameId === 'string' && args.frameId.trim() ? args.frameId.trim() : undefined;
+
+      let frameId: string | undefined;
+      if (args.frameId !== undefined) {
+        if (typeof args.frameId !== 'string' || !args.frameId.trim()) {
+          return toolError('frameId must be a non-empty string when provided');
+        }
+        frameId = args.frameId.trim();
+      }
 
       const resolved = await resolveMcpBoardOrDraftShapes({
         scope,
@@ -2474,9 +2844,25 @@ async function executeMcpTool(
       });
       if (!resolved.ok) return toolError(resolved.error);
 
-      const report = checkBoardLayout(resolved.shapes, { frameId });
+      let report: BoardLayoutCheckReport;
+      try {
+        report = checkBoardLayout(resolved.shapes, frameId !== undefined ? { frameId } : {});
+      } catch (err) {
+        if (err instanceof LayoutTargetNotFoundError) {
+          return toolError(err.message);
+        }
+        logger.warn({ err, boardId: resolved.boardId, draftId }, 'Failed to run MCP check_board_layout');
+        return toolError(
+          `Failed to check board layout: ${err instanceof Error ? err.message : 'unexpected layout check error'}`,
+        );
+      }
 
-      if (resolved.draft && resolved.canEdit && isActiveDraftStatus(resolved.draft.status)) {
+      if (
+        !frameId &&
+        resolved.draft &&
+        resolved.canEdit &&
+        isActiveDraftStatus(resolved.draft.status)
+      ) {
         await rbac.draftService.updateDraft(
           resolved.boardOwnerId,
           resolved.boardId,
@@ -2593,7 +2979,10 @@ async function executeMcpTool(
         if (err instanceof PreviewTargetNotFoundError) {
           return toolError(err.message);
         }
-        throw err;
+        logger.warn({ err, boardId: resolved.boardId, draftId }, 'Failed to render MCP board preview');
+        return toolError(
+          `Failed to render board preview: ${err instanceof Error ? err.message : 'unexpected render error'}`,
+        );
       }
     }
 
@@ -2626,7 +3015,6 @@ async function handleSingleRpcMessage(
   scope: AuthScope,
   backend: McpWorkspaceBackend,
   rbac: McpRbacContext,
-  requestOrigin?: string,
 ): Promise<JsonRpcResponse | null> {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
     return {
@@ -2713,7 +3101,6 @@ async function handleSingleRpcMessage(
         toolName,
         toolArgs,
         rbac,
-        requestOrigin,
       );
       if (toolResult === null) {
         return {
@@ -2822,8 +3209,6 @@ export function createMcpRoutes(deps: McpRoutesDeps = {}) {
         );
       }
 
-      const requestOrigin = extractRequestOriginFromContext(context.req);
-
       if (Array.isArray(payload)) {
         if (payload.length === 0) {
           return context.json(
@@ -2839,7 +3224,7 @@ export function createMcpRoutes(deps: McpRoutesDeps = {}) {
         const responses = (
           await Promise.all(
             payload.map((item) =>
-              handleSingleRpcMessage(item, auth.scope, backend, rbac, requestOrigin),
+              handleSingleRpcMessage(item, auth.scope, backend, rbac),
             ),
           )
         ).filter((res): res is JsonRpcResponse => res !== null);
@@ -2855,7 +3240,6 @@ export function createMcpRoutes(deps: McpRoutesDeps = {}) {
         auth.scope,
         backend,
         rbac,
-        requestOrigin,
       );
       if (response === null) {
         return context.body(null, 202);

@@ -59,6 +59,7 @@ const DEFAULT_PADDING = 48;
 const EMPTY_BOARD_WIDTH = 800;
 const EMPTY_BOARD_HEIGHT = 500;
 const FRAME_HEADER_HEIGHT = 44;
+const STANDALONE_TEXT_MAX_WRAP_WIDTH = 420;
 
 type BoundedShape = Extract<BoardShape, { x: number; y: number; width: number; height: number }>;
 type PositionedShape = Extract<BoardShape, { x: number; y: number }>;
@@ -142,8 +143,16 @@ const NAMED_COLOR_RE = /^[a-zA-Z]{3,20}$/;
 const CJK_CHAR_RE =
   /[\u1100-\u11ff\u2e80-\u303f\u3040-\u30ff\u3130-\u318f\u31c0-\u9fff\ua960-\ua97f\uac00-\ud7ff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/;
 
-function finiteNumber(value: unknown, fallback: number): number {
+function asFiniteNumber(value: unknown, fallback = 0): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function finiteNumber(value: unknown, fallback: number): number {
+  return asFiniteNumber(value, fallback);
+}
+
+function asSafeString(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -157,11 +166,11 @@ function fmt(value: number): string {
 }
 
 export function stripControlChars(input: string, preserveNewlines = false): string {
-  return input.replace(preserveNewlines ? CONTROL_CHARS_KEEP_WS : CONTROL_CHARS_ALL, '');
+  return asSafeString(input).replace(preserveNewlines ? CONTROL_CHARS_KEEP_WS : CONTROL_CHARS_ALL, '');
 }
 
 export function escapeXml(input: string, preserveNewlines = false): string {
-  const cleaned = stripControlChars(input, preserveNewlines);
+  const cleaned = stripControlChars(asSafeString(input), preserveNewlines);
   return cleaned
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -184,8 +193,8 @@ export function sanitizeColor(value: unknown, fallback: string): string {
   return fallback;
 }
 
-function truncateText(input: string, maxChars: number): string {
-  const cleaned = stripControlChars(input).replace(/\s+/g, ' ').trim();
+function truncateText(input: unknown, maxChars: number): string {
+  const cleaned = stripControlChars(asSafeString(input)).replace(/\s+/g, ' ').trim();
   if (cleaned.length <= maxChars) return cleaned;
   return `${cleaned.slice(0, Math.max(1, maxChars - 1))}…`;
 }
@@ -642,6 +651,21 @@ function quadraticToCubicBezier(start: Point, q: Point, end: Point): number[] {
   ];
 }
 
+function isValidConnectorAnchor(anchor: unknown): anchor is ConnectorAnchor {
+  if (!anchor || typeof anchor !== 'object' || Array.isArray(anchor)) return false;
+  const candidate = anchor as { x?: unknown; y?: unknown };
+  return (
+    typeof candidate.x === 'number' &&
+    Number.isFinite(candidate.x) &&
+    typeof candidate.y === 'number' &&
+    Number.isFinite(candidate.y)
+  );
+}
+
+function isValidConnectorSide(side: unknown): side is ConnectorSide {
+  return side === 'top' || side === 'bottom' || side === 'left' || side === 'right';
+}
+
 function resolveConnectorPoints(
   connector: ConnectorShape,
   shapeMap: ReadonlyMap<string, BoardShape>,
@@ -655,21 +679,31 @@ function resolveConnectorPoints(
     y: pts.length >= 4 ? pts[pts.length - 1] : rawStart.y,
   };
 
-  const findBound = (id?: string): BoundedShape | undefined => {
-    if (!id) return undefined;
+  const findBound = (id?: unknown): BoundedShape | undefined => {
+    if (typeof id !== 'string' || !id) return undefined;
     const found = shapeMap.get(id);
     return found && hasBounds(found) ? found : undefined;
   };
 
   const startTarget = findBound(connector.startBindingId);
   const endTarget = findBound(connector.endBindingId);
+  const startAnchor = isValidConnectorAnchor(connector.startAnchor)
+    ? connector.startAnchor
+    : undefined;
+  const endAnchor = isValidConnectorAnchor(connector.endAnchor) ? connector.endAnchor : undefined;
+  const startBindingPoint = isValidConnectorSide(connector.startBindingPoint)
+    ? connector.startBindingPoint
+    : undefined;
+  const endBindingPoint = isValidConnectorSide(connector.endBindingPoint)
+    ? connector.endBindingPoint
+    : undefined;
 
   let start = rawStart;
   if (startTarget) {
-    if (connector.startAnchor) {
-      start = getConnectorAnchorPoint(startTarget, connector.startAnchor);
-    } else if (connector.startBindingPoint) {
-      start = getCardinalPointForSide(startTarget, connector.startBindingPoint);
+    if (startAnchor) {
+      start = getConnectorAnchorPoint(startTarget, startAnchor);
+    } else if (startBindingPoint) {
+      start = getCardinalPointForSide(startTarget, startBindingPoint);
     } else {
       const toward = endTarget ? getShapeCenter(endTarget) : rawEnd;
       start = getCardinalPointForSide(startTarget, getCardinalSide(startTarget, toward));
@@ -678,10 +712,10 @@ function resolveConnectorPoints(
 
   let end = rawEnd;
   if (endTarget) {
-    if (connector.endAnchor) {
-      end = getConnectorAnchorPoint(endTarget, connector.endAnchor);
-    } else if (connector.endBindingPoint) {
-      end = getCardinalPointForSide(endTarget, connector.endBindingPoint);
+    if (endAnchor) {
+      end = getConnectorAnchorPoint(endTarget, endAnchor);
+    } else if (endBindingPoint) {
+      end = getCardinalPointForSide(endTarget, endBindingPoint);
     } else {
       const toward = startTarget ? getShapeCenter(startTarget) : rawStart;
       end = getCardinalPointForSide(endTarget, getCardinalSide(endTarget, toward));
@@ -693,15 +727,15 @@ function resolveConnectorPoints(
     if (!startTarget && !endTarget && pts.length >= 6) {
       return pts;
     }
-    const startSide = connector.startAnchor
-      ? getSideForConnectorAnchor(connector.startAnchor)
-      : connector.startBindingPoint ??
+    const startSide = startAnchor
+      ? getSideForConnectorAnchor(startAnchor)
+      : startBindingPoint ??
         (startTarget
           ? getCardinalSide(startTarget, endTarget ? getShapeCenter(endTarget) : rawEnd)
           : undefined);
-    const endSide = connector.endAnchor
-      ? getSideForConnectorAnchor(connector.endAnchor)
-      : connector.endBindingPoint ??
+    const endSide = endAnchor
+      ? getSideForConnectorAnchor(endAnchor)
+      : endBindingPoint ??
         (endTarget
           ? getCardinalSide(endTarget, startTarget ? getShapeCenter(startTarget) : rawStart)
           : undefined);
@@ -847,12 +881,12 @@ function estimateStringWidth(text: string, fontSize: number): number {
 }
 
 function wrapTextLines(
-  rawText: string,
+  rawText: unknown,
   maxWidth: number,
   fontSize: number,
   maxLines?: number,
 ): string[] {
-  const normalized = stripControlChars(rawText.replace(/\r\n?/g, '\n'), true);
+  const normalized = stripControlChars(asSafeString(rawText).replace(/\r\n?/g, '\n'), true);
   if (!normalized.trim()) return [];
   const safeWidth = Math.max(fontSize * 1.5, maxWidth);
   const paragraphs = normalized.split('\n');
@@ -1014,14 +1048,17 @@ function groupTransform(x: number, y: number, rotation?: number): string {
 
 function orderShapesForRender(shapes: readonly BoardShape[]): BoardShape[] {
   type Indexed = { shape: BoardShape; index: number; z: string | null };
-  const indexed: Indexed[] = shapes.map((shape, index) => {
+  const indexed: Indexed[] = [];
+  for (let index = 0; index < shapes.length; index += 1) {
+    const shape = shapes[index];
+    if (!shape || typeof shape !== 'object' || Array.isArray(shape)) continue;
     const rawZ = (shape as { _z?: unknown })._z;
-    return {
+    indexed.push({
       shape,
       index,
       z: typeof rawZ === 'string' && rawZ.length > 0 ? rawZ : null,
-    };
-  });
+    });
+  }
 
   const compareWithinBucket = (a: Indexed, b: Indexed): number => {
     if (a.z !== null && b.z !== null && a.z !== b.z) {
@@ -1054,12 +1091,12 @@ function renderFrameShape(shape: Extract<BoardShape, { type: 'frame' }>, palette
   const rawH = finiteNumber(shape.height, 220);
   const w = Math.max(40, Math.abs(rawW));
   const h = Math.max(FRAME_HEADER_HEIGHT + 16, Math.abs(rawH));
-  const offsetX = rawW < 0 ? rawW : 0;
-  const offsetY = rawH < 0 ? rawH : 0;
+  const ox = rawW < 0 ? -w : 0;
+  const oy = rawH < 0 ? -h : 0;
   const opacity = clamp(finiteNumber(shape.opacity, 0.94), 0, 1);
   const fill = sanitizeColor(shape.fill, palette.cardBg);
   const stroke = sanitizeColor(shape.stroke, palette.cardBorder);
-  const title = truncateText(shape.title || 'Frame', 64);
+  const title = truncateText(asSafeString(shape.title).trim() || 'Frame', 64);
   const headerH = Math.min(FRAME_HEADER_HEIGHT, h);
   const lightFill = isLightHexColor(fill);
   const headerBg =
@@ -1077,20 +1114,21 @@ function renderFrameShape(shape: Extract<BoardShape, { type: 'frame' }>, palette
   const titleColor =
     lightFill === true ? '#334155' : lightFill === false ? '#E2E8F0' : palette.frameTitleColor;
 
-  // Top header path with rounded top corners only (radius 14)
+  // Top header path with rounded top corners only (radius 14), offset by local (ox, oy)
+  // so rotation pivots around exact (shape.x, shape.y) matching Konva and getShapeBounds.
   const r = Math.min(14, w / 2, headerH);
-  const headerPath = `M 0 ${fmt(r)} Q 0 0 ${fmt(r)} 0 L ${fmt(w - r)} 0 Q ${fmt(w)} 0 ${fmt(w)} ${fmt(r)} L ${fmt(w)} ${fmt(headerH)} L 0 ${fmt(headerH)} Z`;
+  const headerPath = `M ${fmt(ox)} ${fmt(oy + r)} Q ${fmt(ox)} ${fmt(oy)} ${fmt(ox + r)} ${fmt(oy)} L ${fmt(ox + w - r)} ${fmt(oy)} Q ${fmt(ox + w)} ${fmt(oy)} ${fmt(ox + w)} ${fmt(oy + r)} L ${fmt(ox + w)} ${fmt(oy + headerH)} L ${fmt(ox)} ${fmt(oy + headerH)} Z`;
 
   return [
-    `<g transform="${groupTransform(finiteNumber(shape.x, 0) + offsetX, finiteNumber(shape.y, 0) + offsetY, shape.rotation)}" opacity="${fmt(opacity)}">`,
-    `<rect x="0" y="0" width="${fmt(w)}" height="${fmt(h)}" rx="14" ry="14" fill="${fill}" stroke="${stroke}" stroke-width="1.5" stroke-dasharray="8 5"/>`,
+    `<g transform="${groupTransform(finiteNumber(shape.x, 0), finiteNumber(shape.y, 0), shape.rotation)}" opacity="${fmt(opacity)}">`,
+    `<rect x="${fmt(ox)}" y="${fmt(oy)}" width="${fmt(w)}" height="${fmt(h)}" rx="14" ry="14" fill="${fill}" stroke="${stroke}" stroke-width="1.5" stroke-dasharray="8 5"/>`,
     `<path d="${headerPath}" fill="${headerBg}"/>`,
-    `<line x1="0" y1="${fmt(headerH)}" x2="${fmt(w)}" y2="${fmt(headerH)}" stroke="${headerBorder}" stroke-width="1"/>`,
-    `<rect x="14" y="16" width="10" height="10" rx="3" fill="${stroke}" opacity="0.85"/>`,
+    `<line x1="${fmt(ox)}" y1="${fmt(oy + headerH)}" x2="${fmt(ox + w)}" y2="${fmt(oy + headerH)}" stroke="${headerBorder}" stroke-width="1"/>`,
+    `<rect x="${fmt(ox + 14)}" y="${fmt(oy + 16)}" width="10" height="10" rx="3" fill="${stroke}" opacity="0.85"/>`,
     renderTextBlock({
       text: title,
-      x: 32,
-      y: 12,
+      x: ox + 32,
+      y: oy + 12,
       width: Math.max(40, w - 46),
       height: 22,
       fontSize: 14,
@@ -1147,9 +1185,10 @@ function renderBoxShape(
     };
   }
 
-  const textSvg = shape.text?.trim()
+  const safeText = asSafeString(shape.text);
+  const textSvg = safeText.trim()
     ? renderTextBlock({
-        text: shape.text,
+        text: safeText,
         x: textBox.x,
         y: textBox.y,
         width: textBox.width,
@@ -1179,9 +1218,10 @@ function renderStickyShape(shape: Extract<BoardShape, { type: 'sticky' }>): stri
   const mainRect = `<rect x="${fmt(ox)}" y="${fmt(oy)}" width="${fmt(w)}" height="${fmt(h)}" rx="8" ry="8" fill="${fill}" stroke="rgba(15, 23, 42, 0.08)" stroke-width="1"/>`;
   const foldAccent = `<polygon points="${fmt(ox + w - fold)},${fmt(oy + h)} ${fmt(ox + w)},${fmt(oy + h - fold)} ${fmt(ox + w - fold)},${fmt(oy + h - fold)}" fill="#0F172A" opacity="0.10"/>`;
 
-  const textSvg = shape.text?.trim()
+  const safeText = asSafeString(shape.text);
+  const textSvg = safeText.trim()
     ? renderTextBlock({
-        text: shape.text,
+        text: safeText,
         x: ox + 16,
         y: oy + 16,
         width: Math.max(24, w - 32),
@@ -1196,15 +1236,24 @@ function renderStickyShape(shape: Extract<BoardShape, { type: 'sticky' }>): stri
   return `<g transform="${groupTransform(finiteNumber(shape.x, 0), finiteNumber(shape.y, 0), shape.rotation)}" opacity="${fmt(opacity)}">${shadowRect}${mainRect}${foldAccent}${textSvg}</g>`;
 }
 
+function getStandaloneTextWrapWidth(shape: Extract<BoardShape, { type: 'text' }>): number {
+  const rawWidth = (shape as { width?: unknown }).width;
+  if (typeof rawWidth === 'number' && Number.isFinite(rawWidth) && Math.abs(rawWidth) > 0) {
+    return Math.abs(rawWidth);
+  }
+  return STANDALONE_TEXT_MAX_WRAP_WIDTH;
+}
+
 function renderTextShape(shape: Extract<BoardShape, { type: 'text' }>, palette: ThemePalette): string {
   const opacity = clamp(finiteNumber(shape.opacity, 1), 0, 1);
   const fontSize = clamp(finiteNumber(shape.fontSize, 20), 8, 128);
   const color = sanitizeColor(shape.textColor ?? shape.fill, palette.defaultText);
+  const wrapWidth = getStandaloneTextWrapWidth(shape);
   const textSvg = renderTextBlock({
-    text: shape.text ?? '',
+    text: asSafeString(shape.text),
     x: 0,
     y: 0,
-    width: 420,
+    width: wrapWidth,
     fontSize,
     color,
     align: shape.textAlign ?? 'left',
@@ -1311,10 +1360,11 @@ function renderConnectorShape(
   }
 
   let labelSvg = '';
-  if (shape.label?.trim()) {
+  const safeLabel = asSafeString(shape.label).trim();
+  if (safeLabel) {
     const center = getPathMidpoint(resolvedPoints, shape.routing);
     const fontSize = clamp(finiteNumber(shape.fontSize, 14), 10, 40);
-    const lines = wrapTextLines(shape.label.trim(), 180, fontSize, 3);
+    const lines = wrapTextLines(safeLabel, 180, fontSize, 3);
     if (lines.length > 0) {
       const maxLineW = Math.max(...lines.map((l) => estimateStringWidth(l, fontSize)));
       const pillW = Math.min(196, Math.max(44, maxLineW + 18));
@@ -1324,7 +1374,7 @@ function renderConnectorShape(
       labelSvg =
         `<rect x="${fmt(pillX)}" y="${fmt(pillY)}" width="${fmt(pillW)}" height="${fmt(pillH)}" rx="6" ry="6" fill="${palette.labelPillBg}" stroke="${palette.labelPillBorder}" stroke-width="1"/>` +
         renderTextBlock({
-          text: shape.label.trim(),
+          text: safeLabel,
           x: pillX + 6,
           y: pillY + 4,
           width: pillW - 12,
@@ -1360,12 +1410,12 @@ function renderImageCard(shape: Extract<BoardShape, { type: 'image' }>, palette:
   const rawH = finiteNumber(shape.height, 180);
   const w = Math.max(80, Math.abs(rawW));
   const h = Math.max(64, Math.abs(rawH));
-  const ox = rawW < 0 ? rawW : 0;
-  const oy = rawH < 0 ? rawH : 0;
+  const ox = rawW < 0 ? -w : 0;
+  const oy = rawH < 0 ? -h : 0;
   const opacity = clamp(finiteNumber(shape.opacity, 1), 0, 1);
   // NEVER emit <image href> or external URLs — vector placeholder card only!
   const displayName = truncateText(
-    shape.name?.trim() || sanitizeResourceLabel(shape.src, 'Image Asset'),
+    asSafeString(shape.name).trim() || sanitizeResourceLabel(asSafeString(shape.src), 'Image Asset'),
     48,
   );
   const dims = `${Math.round(w)} × ${Math.round(h)}`;
@@ -1418,11 +1468,11 @@ function renderVideoCard(shape: Extract<BoardShape, { type: 'video' }>): string 
   const rawH = finiteNumber(shape.height, 170);
   const w = Math.max(240, Math.abs(rawW));
   const h = Math.max(150, Math.abs(rawH));
-  const ox = rawW < 0 ? rawW : 0;
-  const oy = rawH < 0 ? rawH : 0;
+  const ox = rawW < 0 ? -w : 0;
+  const oy = rawH < 0 ? -h : 0;
   const opacity = clamp(finiteNumber(shape.opacity, 1), 0, 1);
   const displayName = truncateText(
-    shape.name?.trim() || sanitizeResourceLabel(shape.src, 'Video Clip'),
+    asSafeString(shape.name).trim() || sanitizeResourceLabel(asSafeString(shape.src), 'Video Clip'),
     48,
   );
   const dims = `${Math.round(w)} × ${Math.round(h)}`;
@@ -1472,15 +1522,15 @@ function renderArticleCard(
   const rawH = finiteNumber(shape.height, 150);
   const w = Math.max(240, Math.abs(rawW));
   const h = Math.max(150, Math.abs(rawH));
-  const ox = rawW < 0 ? rawW : 0;
-  const oy = rawH < 0 ? rawH : 0;
+  const ox = rawW < 0 ? -w : 0;
+  const oy = rawH < 0 ? -h : 0;
 
   return [
     `<g transform="${groupTransform(finiteNumber(shape.x, 0), finiteNumber(shape.y, 0), shape.rotation)}">`,
     `<rect x="${fmt(ox)}" y="${fmt(oy)}" width="${fmt(w)}" height="${fmt(h)}" rx="10" ry="10" fill="${palette.cardBg}" stroke="#C4B5FD" stroke-width="2"/>`,
     renderBadgePill(ox + 14, oy + 14, 'ARTICLE', '#F5F3FF', '#7C3AED'),
     renderTextBlock({
-      text: shape.title?.trim() || 'Untitled Article',
+      text: asSafeString(shape.title).trim() || 'Untitled Article',
       x: ox + 14,
       y: oy + 42,
       width: w - 28,
@@ -1493,7 +1543,7 @@ function renderArticleCard(
       maxLines: 2,
     }),
     renderTextBlock({
-      text: shape.excerpt?.trim() || 'Article note',
+      text: asSafeString(shape.excerpt).trim() || 'Article note',
       x: ox + 14,
       y: oy + 88,
       width: w - 28,
@@ -1516,15 +1566,16 @@ function renderBookmarkCard(
   const rawH = finiteNumber(shape.height, 130);
   const w = Math.max(240, Math.abs(rawW));
   const h = Math.max(116, Math.abs(rawH));
-  const ox = rawW < 0 ? rawW : 0;
-  const oy = rawH < 0 ? rawH : 0;
+  const ox = rawW < 0 ? -w : 0;
+  const oy = rawH < 0 ? -h : 0;
 
   const hostLabel = truncateText(
-    shape.siteName?.trim() || sanitizeResourceLabel(shape.url, 'Web Link', true),
+    asSafeString(shape.siteName).trim() ||
+      sanitizeResourceLabel(asSafeString(shape.url), 'Web Link', true),
     40,
   );
-  const titleLabel = truncateText(shape.title?.trim() || hostLabel, 80);
-  const descLabel = shape.description?.trim() || hostLabel;
+  const titleLabel = truncateText(asSafeString(shape.title).trim() || hostLabel, 80);
+  const descLabel = asSafeString(shape.description).trim() || hostLabel;
 
   return [
     `<g transform="${groupTransform(finiteNumber(shape.x, 0), finiteNumber(shape.y, 0), shape.rotation)}">`,
@@ -1580,15 +1631,15 @@ function renderBoardRefCard(
   const rawH = finiteNumber(shape.height, 130);
   const w = Math.max(240, Math.abs(rawW));
   const h = Math.max(118, Math.abs(rawH));
-  const ox = rawW < 0 ? rawW : 0;
-  const oy = rawH < 0 ? rawH : 0;
+  const ox = rawW < 0 ? -w : 0;
+  const oy = rawH < 0 ? -h : 0;
 
   return [
     `<g transform="${groupTransform(finiteNumber(shape.x, 0), finiteNumber(shape.y, 0), shape.rotation)}">`,
     `<rect x="${fmt(ox)}" y="${fmt(oy)}" width="${fmt(w)}" height="${fmt(h)}" rx="12" ry="12" fill="${palette.cardBg}" stroke="#6EE7B7" stroke-width="2"/>`,
     renderBadgePill(ox + 14, oy + 14, 'BOARD', '#ECFDF5', '#059669'),
     renderTextBlock({
-      text: shape.title?.trim() || 'Linked Board',
+      text: asSafeString(shape.title).trim() || 'Linked Board',
       x: ox + 14,
       y: oy + 42,
       width: w - 28,
@@ -1601,7 +1652,7 @@ function renderBoardRefCard(
       maxLines: 2,
     }),
     renderTextBlock({
-      text: shape.excerpt?.trim() || `${shape.shapeCount ?? 0} shapes`,
+      text: asSafeString(shape.excerpt).trim() || `${finiteNumber(shape.shapeCount, 0)} shapes`,
       x: ox + 14,
       y: oy + 82,
       width: w - 28,
@@ -1621,10 +1672,13 @@ function renderPdfPageCard(shape: Extract<BoardShape, { type: 'pdfPage' }>): str
   const rawH = finiteNumber(shape.height, 190);
   const w = Math.max(250, Math.abs(rawW));
   const h = Math.max(180, Math.abs(rawH));
-  const ox = rawW < 0 ? rawW : 0;
-  const oy = rawH < 0 ? rawH : 0;
+  const ox = rawW < 0 ? -w : 0;
+  const oy = rawH < 0 ? -h : 0;
 
-  const fileName = truncateText(sanitizeResourceLabel(shape.fileName, 'Document.pdf'), 36);
+  const fileName = truncateText(
+    sanitizeResourceLabel(asSafeString(shape.fileName), 'Document.pdf'),
+    36,
+  );
   const pageTag = `p.${finiteNumber(shape.pageNumber, 1)}/${finiteNumber(shape.totalPages, 1)}`;
   const headerH = 38;
   const r = 10;
@@ -1662,7 +1716,7 @@ function renderPdfPageCard(shape: Extract<BoardShape, { type: 'pdfPage' }>): str
       maxLines: 1,
     }),
     renderTextBlock({
-      text: shape.excerptText?.trim() || 'PDF Page Preview',
+      text: asSafeString(shape.excerptText).trim() || 'PDF Page Preview',
       x: ox + 14,
       y: oy + 48,
       width: w - 28,
@@ -1701,8 +1755,12 @@ function computeUnionBounds(
       includeRect(b.left, b.top, b.right, b.bottom);
     } else if (shape.type === 'text') {
       const fontSize = clamp(finiteNumber(shape.fontSize, 20), 8, 128);
-      const lines = wrapTextLines(shape.text ?? '', 420, fontSize);
-      const estW = lines.length > 0 ? Math.min(420, Math.max(40, ...lines.map((l) => estimateStringWidth(l, fontSize)))) : 80;
+      const wrapWidth = getStandaloneTextWrapWidth(shape);
+      const lines = wrapTextLines(asSafeString(shape.text), wrapWidth, fontSize);
+      const estW =
+        lines.length > 0
+          ? Math.min(wrapWidth, Math.max(40, ...lines.map((l) => estimateStringWidth(l, fontSize))))
+          : 80;
       const estH = Math.max(fontSize * 1.4, lines.length * fontSize * 1.25);
       const corners = [
         shapeLocalToBoard(shape, { x: 0, y: 0 }),
@@ -1736,7 +1794,7 @@ function computeUnionBounds(
           includeRect(px - pad, py - pad, px + pad, py + pad);
         }
       }
-      if (shape.label?.trim() && pts.length >= 4) {
+      if (asSafeString(shape.label).trim() && pts.length >= 4) {
         const mid = getPathMidpoint(pts, shape.routing);
         includeRect(mid.x - 100, mid.y - 24, mid.x + 100, mid.y + 24);
       }
@@ -1814,26 +1872,32 @@ export function renderBoardToSvg(
   const palette = theme === 'dark' ? DARK_THEME : LIGHT_THEME;
 
   const ordered = orderShapesForRender(shapes);
-  const shapeMap = new Map<string, BoardShape>(ordered.map((s) => [s.id, s]));
+  const shapeMap = new Map<string, BoardShape>();
+  for (const s of ordered) {
+    if (typeof s.id === 'string' && s.id) {
+      shapeMap.set(s.id, s);
+    }
+  }
 
   // Pre-resolve connector geometry once for both AABB calculation and SVG emission.
   const resolvedConnectors = new Map<string, number[]>();
   for (const shape of ordered) {
     if (shape.type === 'connector') {
-      resolvedConnectors.set(shape.id, resolveConnectorPoints(shape, shapeMap));
+      resolvedConnectors.set(asSafeString(shape.id), resolveConnectorPoints(shape, shapeMap));
     }
   }
 
   let croppedBy: BoardPreviewCropMode = 'full';
   let rawViewBox: BoardPreviewBBox;
 
-  if (options?.frameId !== undefined && options.frameId.trim() !== '') {
+  const trimmedFrameId = typeof options?.frameId === 'string' ? options.frameId.trim() : '';
+  if (trimmedFrameId !== '') {
     const targetFrame = ordered.find(
       (s): s is Extract<BoardShape, { type: 'frame' }> =>
-        s.type === 'frame' && s.id === options.frameId,
+        s.type === 'frame' && s.id === trimmedFrameId,
     );
     if (!targetFrame) {
-      throw new PreviewTargetNotFoundError(options.frameId);
+      throw new PreviewTargetNotFoundError(trimmedFrameId);
     }
     const b = getShapeBounds(targetFrame);
     rawViewBox = {

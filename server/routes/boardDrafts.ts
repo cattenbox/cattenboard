@@ -527,22 +527,25 @@ export function createBoardDraftsRoutes(deps: BoardDraftsRoutesDeps = {}) {
         nextStatus = body.status;
       }
 
+      const hasSnapshotUpdate = Boolean(body.draftSnapshot && typeof body.draftSnapshot === 'object');
       const rlsCtx = buildDraftRlsCtx(auth.scope, access, shareToken);
       const updated = await service.updateDraft(
         access.boardOwnerId,
         boardId,
         draftId,
         {
-          ...(body.draftSnapshot && typeof body.draftSnapshot === 'object'
-            ? { draftSnapshot: body.draftSnapshot }
-            : {}),
+          ...(hasSnapshotUpdate ? { draftSnapshot: body.draftSnapshot } : {}),
           ...(body.articleDiffs !== undefined
             ? { articleDiffs: normalizeArticleDraftDiffs(body.articleDiffs) }
             : {}),
           ...(typeof body.title === 'string' ? { title: body.title } : {}),
           ...(typeof body.summary === 'string' ? { summary: body.summary } : {}),
           ...(nextStatus !== undefined ? { status: nextStatus } : {}),
-          ...(body.layoutReport !== undefined ? { layoutReport: body.layoutReport } : {}),
+          ...(body.layoutReport !== undefined
+            ? { layoutReport: body.layoutReport }
+            : hasSnapshotUpdate
+              ? { layoutReport: null }
+              : {}),
           ...(body.reviewNote !== undefined
             ? { reviewNote: typeof body.reviewNote === 'string' ? body.reviewNote : null }
             : {}),

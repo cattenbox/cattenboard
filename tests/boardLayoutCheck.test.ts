@@ -1,6 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 import { isBoardLayoutCheckReport, NODE_SEPARATION_GAP_PX } from '../shared/boardLayout';
-import { checkBoardLayout, computeShapeAabb } from '../server/lib/boardLayoutCheck';
+import {
+  checkBoardLayout,
+  computeShapeAabb,
+  LayoutTargetNotFoundError,
+} from '../server/lib/boardLayoutCheck';
 import { buildDiagramShapesForBoard } from '../server/lib/mermaidBoard';
 import type { BoardShape } from '../src/types';
 
@@ -93,17 +97,14 @@ describe('checkBoardLayout static layout check engine (AC-17)', () => {
     expect(flowReport.issueCount).toBe(0);
   });
 
-  test('detects node_overlap above 15% ratio with minimal separation vector and ignores <= 15% or different frames', () => {
+  test('detects node_overlap above 15% ratio with minimal separation vector and ignores <= 15%', () => {
     // 200x100 boxes: A at [0..200, 0..100], B at [100..300, 0..100] -> 50% overlap
     const a = makeRect('a', { x: 0, y: 0, width: 200, height: 100 });
     const b = makeRect('b', { x: 100, y: 0, width: 200, height: 100 });
     // C overlaps A by only 10% (20x100 = 2000 / 20000 = 0.10 <= 0.15)
     const c = makeRect('c', { x: -180, y: 0, width: 200, height: 100 });
-    // D is in a different frame -> not compared against root siblings
-    const f = makeFrame('f1', { x: -40, y: -60, width: 400, height: 300 });
-    const d = makeRect('d', { x: 0, y: 0, width: 200, height: 100, frameId: 'f1' });
 
-    const report = checkBoardLayout([f, a, b, c, d]);
+    const report = checkBoardLayout([a, b, c]);
     const overlaps = report.issues.filter((i) => i.code === 'node_overlap');
     expect(overlaps).toHaveLength(1);
     expect(overlaps[0].shapeIds).toEqual(['a', 'b']);
@@ -122,6 +123,81 @@ describe('checkBoardLayout static layout check engine (AC-17)', () => {
     const gapX = Math.max(bBox.left - aBox.right, aBox.left - bBox.right);
     const gapY = Math.max(bBox.top - aBox.bottom, aBox.top - bBox.bottom);
     expect(Math.max(gapX, gapY)).toBeGreaterThanOrEqual(NODE_SEPARATION_GAP_PX);
+  });
+
+  test('detects node_overlap between unparented node and frame child at identical world coordinates while excluding the enclosing frame container', () => {
+    const frame = makeFrame('frame-1', { x: 0, y: 0, width: 520, height: 320 });
+    const child = makeRect('child-in-frame', {
+      x: 40,
+      y: 80,
+      width: 200,
+      height: 100,
+      frameId: 'frame-1',
+    });
+    const unparented = makeRect('unparented-on-top', {
+      x: 40,
+      y: 80,
+      width: 200,
+      height: 100,
+      // Intentionally unparented (frameId undefined) at exact same world coords as child
+    });
+
+    const report = checkBoardLayout([frame, child, unparented]);
+    const overlaps = report.issues.filter((i) => i.code === 'node_overlap');
+    expect(overlaps).toHaveLength(1);
+    expect(overlaps[0].shapeIds).toEqual(['child-in-frame', 'unparented-on-top']);
+    expect(overlaps[0].overlapRatio).toBe(1);
+    // Enclosing frame container must never be flagged as overlapping its children
+    expect(overlaps.some((i) => i.shapeIds.includes('frame-1'))).toBe(false);
+
+    // Without the unparented node, child inside frame has zero overlap issues
+    const cleanReport = checkBoardLayout([frame, child]);
+    expect(cleanReport.countsByCode.node_overlap).toBe(0);
+  });
+
+  test('throws LayoutTargetNotFoundError when frameId does not match any frame or is empty', () => {
+    const frame = makeFrame('f1', { x: 0, y: 0, width: 400, height: 300 });
+    const rect = makeRect('r1', { x: 40, y: 80, width: 160, height: 80, frameId: 'f1' });
+
+    expect(() => checkBoardLayout([frame, rect], { frameId: 'missing-frame' })).toThrow(
+      LayoutTargetNotFoundError,
+    );
+    // Passing a non-frame shape ID must also throw LayoutTargetNotFoundError
+    expect(() => checkBoardLayout([frame, rect], { frameId: 'r1' })).toThrow(
+      LayoutTargetNotFoundError,
+    );
+    // Empty/whitespace frameId must throw LayoutTargetNotFoundError
+    expect(() => checkBoardLayout([frame, rect], { frameId: '   ' })).toThrow(
+      LayoutTargetNotFoundError,
+    );
+  });
+
+  test('aligns standalone text AABB wrapping to 420px max width while preserving tight width for short labels', () => {
+    const shortText: BoardShape = {
+      id: 'txt-short',
+      type: 'text',
+      x: 0,
+      y: 0,
+      text: 'Short Label',
+      fill: '#0f172a',
+      fontSize: 20,
+    };
+    const shortBox = computeShapeAabb(shortText)!;
+    expect(shortBox.width).toBeLessThan(200);
+    expect(shortBox.height).toBeLessThanOrEqual(40);
+
+    const longText: BoardShape = {
+      id: 'txt-long',
+      type: 'text',
+      x: 0,
+      y: 0,
+      text: 'This is a very long standalone whiteboard caption that exceeds four hundred twenty pixels and should wrap across multiple lines consistently with the SVG renderer',
+      fill: '#0f172a',
+      fontSize: 20,
+    };
+    const longBox = computeShapeAabb(longText)!;
+    expect(longBox.width).toBeLessThanOrEqual(420);
+    expect(longBox.height).toBeGreaterThanOrEqual(78); // >= 3 wrapped lines at 20 * 1.3
   });
 
   test('estimates standalone text shape AABB for node_overlap detection', () => {

@@ -1287,6 +1287,21 @@ export function createBoardAccessService(
       }
     }
 
+    const isApiToken = actor?.authType === 'api_token';
+
+    // Workspace-scoped API tokens (`cbx_...`) are strictly bound to their owning workspace
+    // (`actorDataOwnerId`) and may NEVER target another workspace or fall back via board_members.
+    if (isApiToken && requestedOwnerId && actorDataOwnerId && requestedOwnerId !== actorDataOwnerId) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'forbidden',
+        error: 'API token is scoped to a single workspace',
+        boardId,
+        boardOwnerId: requestedOwnerId,
+      };
+    }
+
     // Step 2: Locate the target board & canonical `boardOwnerId`.
     let board: BoardAccessBoardRecord | null = null;
 
@@ -1304,8 +1319,9 @@ export function createBoardAccessService(
       board = await repo.findBoard(actorDataOwnerId, boardId);
 
       // Cross-org fallback: look up explicit membership in `board_members` for this boardId.
-      // Never pick an arbitrary tenant when multiple distinct owners match (e.g. `default`).
-      if (!board && (actorUserId || (actorEmail && actorEmailVerified))) {
+      // Never allow workspace-scoped API tokens to cross workspace boundaries, and never
+      // pick an arbitrary tenant when multiple distinct owners match (e.g. `default`).
+      if (!board && !isApiToken && (actorUserId || (actorEmail && actorEmailVerified))) {
         const memberships = await repo.listMembersForActor(
           { userId: actorUserId, email: actorEmail, emailVerified: actorEmailVerified },
           boardId,

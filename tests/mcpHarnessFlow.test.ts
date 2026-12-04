@@ -189,6 +189,29 @@ describe('Phase 3 Closed-Loop MCP Harness Flow (AC-18 & AC-19)', () => {
       name: 'Other Org Agent',
       allowDirectWrite: false,
     });
+    // Same actorUserId (`user_alice`) who is an editor collaborator on `org_alpha`,
+    // holding a workspace-scoped API token issued for `ws_beta`!
+    const aliceBetaWorkspaceToken = await tokenService.createToken({
+      userId: 'ws_beta',
+      actorUserId: 'user_alice',
+      workspaceId: 'ws_beta',
+      name: 'Alice Beta Workspace Token',
+      allowDirectWrite: true,
+    });
+    await accessRepo.insertMember({
+      memberId: 'mbr_alice_p3',
+      boardOwnerId: 'org_alpha',
+      boardId: initialBoard.boardId,
+      memberUserId: 'user_alice',
+      invitedEmail: 'alice@cattenbox.test',
+      role: 'editor',
+      status: 'active',
+      inviteTokenHash: null,
+      invitedBy: 'user_owner',
+      acceptedAt: new Date(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
 
     const humanScope: AuthScope = {
       actorUserId: 'user_alice',
@@ -676,6 +699,61 @@ describe('Phase 3 Closed-Loop MCP Harness Flow (AC-18 & AC-19)', () => {
       );
       expect(intruderLayout.isError).toBe(true);
       expect(String(intruderLayout.data.error)).toMatch(/Forbidden|not found/i);
+
+      // Same-actor cross-workspace API token isolation: user_alice's ws_beta token MUST be blocked
+      // from reading/mutating org_alpha's board_p3_loop with OR without boardOwnerId, even though
+      // user_alice is an editor in board_members!
+      for (const toolCheck of [
+        { name: 'read_board', args: { boardId: initialBoard.boardId } },
+        { name: 'list_drafts', args: { boardId: initialBoard.boardId } },
+        { name: 'check_board_layout', args: { boardId: initialBoard.boardId, draftId } },
+        { name: 'render_board_preview', args: { boardId: initialBoard.boardId, draftId } },
+        { name: 'create_draft', args: { boardId: initialBoard.boardId, title: 'Bypass Attempt' } },
+        {
+          name: 'update_draft',
+          args: { boardId: initialBoard.boardId, draftId, title: 'Bypass Attempt' },
+        },
+        { name: 'submit_draft', args: { boardId: initialBoard.boardId, draftId } },
+        {
+          name: 'append_shapes_to_board',
+          args: {
+            boardId: initialBoard.boardId,
+            shapes: [{ id: 'bypass-1', type: 'sticky', text: 'Bypass' }],
+          },
+        },
+        {
+          name: 'upsert_article',
+          args: {
+            boardId: initialBoard.boardId,
+            title: 'Bypass Article',
+            markdown: '# Bypass',
+          },
+        },
+      ]) {
+        const withOwner = await callJsonTool(
+          toolCheck.name,
+          { ...toolCheck.args, boardOwnerId: 'org_alpha' },
+          aliceBetaWorkspaceToken.rawToken,
+        );
+        expect(withOwner.isError).toBe(true);
+        expect(String(withOwner.data.error)).toMatch(/Forbidden/i);
+
+        const withoutOwner = await callJsonTool(
+          toolCheck.name,
+          toolCheck.args,
+          aliceBetaWorkspaceToken.rawToken,
+        );
+        expect(withoutOwner.isError).toBe(true);
+        expect(String(withoutOwner.data.error)).toMatch(/Forbidden|not found/i);
+      }
+
+      // Meanwhile, user_alice's interactive Clerk session STILL succeeds on org_alpha!
+      const clerkCheck = await callJsonTool(
+        'check_board_layout',
+        { boardId: initialBoard.boardId, draftId, boardOwnerId: 'org_alpha' },
+        'clerk-human-alice',
+      );
+      expect(clerkCheck.isError).toBe(false);
 
       // 8. submit_draft transitions to ready_for_review, broadcasts 0x03 draft_event, returns reviewUrl
       const submitRes = await callJsonTool('submit_draft', {

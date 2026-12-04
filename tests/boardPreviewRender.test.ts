@@ -549,4 +549,137 @@ describe('boardPreviewRender (SVG + @resvg/resvg-js)', () => {
     expect(result.shapeCount).toBe(100);
     expect(elapsedMs).toBeLessThan(500);
   });
+
+  test('defensively renders corrupted legacy shapes with non-string text/title/label and negative-size rotated frames without throwing TypeError', async () => {
+    const corruptedShapes = [
+      {
+        id: 'neg-rot-frame',
+        type: 'frame',
+        x: 300,
+        y: 240,
+        width: -260,
+        height: -180,
+        rotation: 30,
+        title: 42 as unknown as string,
+        fill: '#eff6ff',
+        stroke: '#93c5fd',
+      },
+      {
+        id: 'bad-rect',
+        type: 'rectangle',
+        x: 20,
+        y: 20,
+        width: 200,
+        height: 100,
+        fill: '#ffffff',
+        stroke: '#334155',
+        strokeWidth: 2,
+        opacity: 1,
+        text: { bad: 1 } as unknown as string,
+      },
+      {
+        id: 'bad-sticky',
+        type: 'sticky',
+        x: 260,
+        y: 20,
+        width: 180,
+        height: 140,
+        fill: '#fef08a',
+        text: ['not', 'a', 'string'] as unknown as string,
+      },
+      {
+        id: 'bad-text',
+        type: 'text',
+        x: 20,
+        y: 160,
+        text: 999 as unknown as string,
+        fill: '#0f172a',
+        fontSize: 18,
+      },
+      {
+        id: 'bad-conn',
+        type: 'connector',
+        points: [120, 120, 260, 120],
+        stroke: '#475569',
+        strokeWidth: 2,
+        label: ['bad-label'] as unknown as string,
+      },
+      {
+        id: 'bad-article',
+        type: 'article',
+        x: 20,
+        y: 220,
+        width: 260,
+        height: 150,
+        articleId: 'art-legacy',
+        title: 123 as unknown as string,
+        excerpt: { nested: true } as unknown as string,
+      },
+      {
+        id: 'bad-bookmark',
+        type: 'bookmark',
+        x: 300,
+        y: 220,
+        width: 260,
+        height: 130,
+        url: 777 as unknown as string,
+        title: false as unknown as string,
+        description: null as unknown as string,
+        siteName: ['evil'] as unknown as string,
+      },
+      {
+        id: 'bad-image',
+        type: 'image',
+        x: 20,
+        y: 400,
+        width: 240,
+        height: 150,
+        src: 123 as unknown as string,
+        name: { x: 1 } as unknown as string,
+        opacity: 1,
+      },
+      {
+        id: 'bad-video',
+        type: 'video',
+        x: 280,
+        y: 400,
+        width: 240,
+        height: 150,
+        src: ['x'] as unknown as string,
+        name: 456 as unknown as string,
+        opacity: 1,
+      },
+      {
+        id: 'bad-boardref',
+        type: 'boardRef',
+        x: 540,
+        y: 220,
+        width: 250,
+        height: 130,
+        targetBoardId: 'b-2',
+        title: 789 as unknown as string,
+        excerpt: ['arr'] as unknown as string,
+      },
+      {
+        id: 'bad-pdf',
+        type: 'pdfPage',
+        x: 540,
+        y: 400,
+        width: 260,
+        height: 180,
+        fileName: 101 as unknown as string,
+        pageNumber: 1,
+        totalPages: 2,
+        excerptText: { bad: true } as unknown as string,
+      },
+    ] as unknown as BoardShape[];
+
+    const result = await renderBoardPreview(corruptedShapes);
+    expect(parsePngIhdr(result.pngBuffer).width).toBe(result.width);
+    expect(result.shapeCount).toBe(corruptedShapes.length);
+    // Negative-width rotated frame MUST pivot around exact (shape.x=300, shape.y=240)
+    // and apply local negative rect offset (-260, -180) inside the rotated group!
+    expect(result.svg).toContain('transform="translate(300, 240) rotate(30)"');
+    expect(result.svg).toContain('<rect x="-260" y="-180" width="260" height="180"');
+  });
 });
