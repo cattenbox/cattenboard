@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import * as Sentry from '@sentry/bun';
 import type { Context } from 'hono';
+import type { BoardAiClusterItem } from '../../shared/aiJobs';
 import {
   canEditBoard,
   type ArticleDraftDiffEntry,
   type BoardDraftDetail,
 } from '../../shared/collaboration';
+import type { AiJobService } from '../aiJobs';
 import { isSafeAiInput } from '../aiSafety';
 import {
   canPerformBoardAction,
@@ -24,7 +26,9 @@ import {
 } from '../collaboration/roomManager';
 import { moderatePrompt } from '../creem';
 import { buildRlsContextFromAuth } from '../db/rls';
+import type { JobDispatcher } from '../jobs/dispatcher';
 import { logger } from '../logger';
+import { enqueueAsyncAiJob, isAsyncAiRequest } from '../routes/aiJobs';
 import { enforceAiUsageLimit, fetchOpenRouter } from './aiUsage';
 import { articleContentToHtml, textToArticleContent } from './articleContent';
 import { getAuthScope, resolveScopeDefaultBoardRole, type AuthScope } from './auth';
@@ -34,7 +38,7 @@ import { checkActiveDraftQuota, evaluateBuiltInAiDraftPolicy } from './draftPoli
 import type { resolveGenerationAgent } from './generationAgents';
 import { buildDiagramShapesForBoard } from './mermaidBoard';
 import { extractJsonObject, readMessageContent } from './openRouter';
-import { makeExcerpt, normalizeArticleId, normalizeBoardId } from './validation';
+import { makeExcerpt, normalizeArticleId, normalizeBoardId, normalizeProjectId } from './validation';
 
 export const CLUSTER_COLOR_PALETTE = [
   '#fef08a',
@@ -93,6 +97,8 @@ export type CanvasAiDeps = {
   resolveGenerationAgent?: typeof resolveGenerationAgent;
   draftService?: BoardDraftService;
   roomManager?: CollaborationRoomManager;
+  aiJobService?: AiJobService;
+  jobDispatcher?: JobDispatcher;
 };
 
 export type ResolvedAiDraftContext =
@@ -804,11 +810,6 @@ export function createAiClusterHandler(deps: CanvasAiDeps = {}) {
 
   return async (context: Context) => {
     try {
-      const apiKey = getApiKey();
-      if (!apiKey) {
-        return context.json({ error: 'OpenRouter API key is not configured' }, 400);
-      }
-
       const body = (await context.req.json().catch(() => ({}))) as {
         items?: unknown;
         language?: unknown;
@@ -819,7 +820,14 @@ export function createAiClusterHandler(deps: CanvasAiDeps = {}) {
         ownerId?: unknown;
         shareToken?: unknown;
         preferDraft?: unknown;
+        async?: unknown;
+        idempotencyKey?: unknown;
       };
+      const asyncMode = isAsyncAiRequest(context, body);
+      const apiKey = getApiKey();
+      if (!asyncMode && !apiKey) {
+        return context.json({ error: 'OpenRouter API key is not configured' }, 400);
+      }
 
       const auth = await authenticate(
         context.req.header('authorization'),
@@ -848,6 +856,50 @@ export function createAiClusterHandler(deps: CanvasAiDeps = {}) {
         return context.json({ error: 'prompt_rejected' }, 400);
       }
 
+      if (asyncMode) {
+        const projectId = normalizeProjectId(typeof body.projectId === 'string' ? body.projectId : undefined);
+        const shareToken = draftCtx.routeToDraft
+          ? (draftCtx.shareToken ?? null)
+          : typeof body.shareToken === 'string' && body.shareToken.trim()
+            ? body.shareToken.trim()
+            : null;
+        const clusterPayloadItems: BoardAiClusterItem[] = items.map((item) => ({
+          id: item.id,
+          type: item.type ?? 'sticky',
+          text: item.text,
+        }));
+        return enqueueAsyncAiJob({
+          context,
+          scope: auth.scope,
+          body,
+          taskType: 'board-ai-cluster',
+          payload: {
+            ownerId: auth.scope.dataOwnerId,
+            userId: auth.scope.actorUserId,
+            workspaceId: auth.scope.workspaceId,
+            projectId,
+            boardId: draftCtx.boardId,
+            boardOwnerId: draftCtx.access?.boardOwnerId ?? null,
+            shareToken,
+            preferDraft: body.preferDraft === true,
+            ...(typeof body.language === 'string' ? { language: body.language } : {}),
+            items: clusterPayloadItems,
+          },
+          boardId: draftCtx.boardId,
+          boardOwnerId: draftCtx.access?.boardOwnerId ?? null,
+          workspaceId: auth.scope.workspaceId,
+          projectId,
+          totalSteps: 3,
+          inputSummary: `Cluster ${items.length} canvas items`,
+          stepArtifacts: {
+            preferDraft: body.preferDraft === true,
+            language: typeof body.language === 'string' ? body.language : null,
+          },
+          aiJobService: deps.aiJobService,
+          jobDispatcher: deps.jobDispatcher,
+        });
+      }
+
       const usageLimitResponse = await enforceUsage(context, auth.scope.dataOwnerId);
       if (usageLimitResponse) return usageLimitResponse;
 
@@ -860,7 +912,7 @@ export function createAiClusterHandler(deps: CanvasAiDeps = {}) {
 
       const response = await callOpenRouter(context, {
         method: 'POST',
-        headers: buildOpenRouterHeaders(apiKey),
+        headers: buildOpenRouterHeaders(apiKey!),
         body: JSON.stringify({
           model: process.env.OPENROUTER_TEXT_MODEL || 'google/gemini-2.5-flash',
           messages: [
@@ -946,11 +998,6 @@ export function createAiSynthesizeArticleHandler(deps: CanvasAiDeps = {}) {
 
   return async (context: Context) => {
     try {
-      const apiKey = getApiKey();
-      if (!apiKey) {
-        return context.json({ error: 'OpenRouter API key is not configured' }, 400);
-      }
-
       const body = (await context.req.json().catch(() => ({}))) as {
         boardName?: unknown;
         nodes?: unknown;
@@ -964,7 +1011,14 @@ export function createAiSynthesizeArticleHandler(deps: CanvasAiDeps = {}) {
         ownerId?: unknown;
         shareToken?: unknown;
         preferDraft?: unknown;
+        async?: unknown;
+        idempotencyKey?: unknown;
       };
+      const asyncMode = isAsyncAiRequest(context, body);
+      const apiKey = getApiKey();
+      if (!asyncMode && !apiKey) {
+        return context.json({ error: 'OpenRouter API key is not configured' }, 400);
+      }
 
       const auth = await authenticate(
         context.req.header('authorization'),
@@ -1004,6 +1058,52 @@ export function createAiSynthesizeArticleHandler(deps: CanvasAiDeps = {}) {
         return context.json({ error: 'prompt_rejected' }, 400);
       }
 
+      if (asyncMode) {
+        const projectId = normalizeProjectId(typeof body.projectId === 'string' ? body.projectId : undefined);
+        const shareToken = draftCtx.routeToDraft
+          ? (draftCtx.shareToken ?? null)
+          : typeof body.shareToken === 'string' && body.shareToken.trim()
+            ? body.shareToken.trim()
+            : null;
+        return enqueueAsyncAiJob({
+          context,
+          scope: auth.scope,
+          body,
+          taskType: 'board-ai-synthesize-article',
+          payload: {
+            ownerId: auth.scope.dataOwnerId,
+            userId: auth.scope.actorUserId,
+            workspaceId: auth.scope.workspaceId,
+            projectId,
+            boardId: draftCtx.boardId,
+            boardOwnerId: draftCtx.access?.boardOwnerId ?? null,
+            shareToken,
+            preferDraft: body.preferDraft === true,
+            ...(typeof body.language === 'string' ? { language: body.language } : {}),
+            ...(boardName ? { boardName } : {}),
+            ...(instruction ? { instruction } : {}),
+            nodes: nodes.map((n) => ({
+              id: n.id,
+              type: n.type ?? 'node',
+              title: n.title,
+            })),
+            edges,
+          },
+          boardId: draftCtx.boardId,
+          boardOwnerId: draftCtx.access?.boardOwnerId ?? null,
+          workspaceId: auth.scope.workspaceId,
+          projectId,
+          totalSteps: 3,
+          inputSummary: (boardName || instruction || nodes[0]?.title || 'Synthesize article').slice(0, 200),
+          stepArtifacts: {
+            preferDraft: body.preferDraft === true,
+            language: typeof body.language === 'string' ? body.language : null,
+          },
+          aiJobService: deps.aiJobService,
+          jobDispatcher: deps.jobDispatcher,
+        });
+      }
+
       const usageLimitResponse = await enforceUsage(context, auth.scope.dataOwnerId);
       if (usageLimitResponse) return usageLimitResponse;
 
@@ -1016,7 +1116,7 @@ export function createAiSynthesizeArticleHandler(deps: CanvasAiDeps = {}) {
 
       const response = await callOpenRouter(context, {
         method: 'POST',
-        headers: buildOpenRouterHeaders(apiKey),
+        headers: buildOpenRouterHeaders(apiKey!),
         body: JSON.stringify({
           model: process.env.OPENROUTER_TEXT_MODEL || 'google/gemini-2.5-flash',
           messages: [
@@ -1106,22 +1206,25 @@ export function createAiSelectionToDiagramHandler(deps: CanvasAiDeps = {}) {
 
   return async (context: Context) => {
     try {
-      const apiKey = getApiKey();
-      if (!apiKey) {
-        return context.json({ error: 'OpenRouter API key is not configured' }, 400);
-      }
-
       const body = (await context.req.json().catch(() => ({}))) as {
         text?: unknown;
         diagramType?: unknown;
         language?: unknown;
         workspaceId?: unknown;
+        projectId?: unknown;
         boardId?: unknown;
         boardOwnerId?: unknown;
         ownerId?: unknown;
         shareToken?: unknown;
         preferDraft?: unknown;
+        async?: unknown;
+        idempotencyKey?: unknown;
       };
+      const asyncMode = isAsyncAiRequest(context, body);
+      const apiKey = getApiKey();
+      if (!asyncMode && !apiKey) {
+        return context.json({ error: 'OpenRouter API key is not configured' }, 400);
+      }
 
       const auth = await authenticate(
         context.req.header('authorization'),
@@ -1161,6 +1264,47 @@ export function createAiSelectionToDiagramHandler(deps: CanvasAiDeps = {}) {
         return context.json({ error: 'prompt_rejected' }, 400);
       }
 
+      if (asyncMode) {
+        const projectId = normalizeProjectId(typeof body.projectId === 'string' ? body.projectId : undefined);
+        const shareToken = draftCtx.routeToDraft
+          ? (draftCtx.shareToken ?? null)
+          : typeof body.shareToken === 'string' && body.shareToken.trim()
+            ? body.shareToken.trim()
+            : null;
+        return enqueueAsyncAiJob({
+          context,
+          scope: auth.scope,
+          body,
+          taskType: 'article-selection-to-diagram',
+          payload: {
+            ownerId: auth.scope.dataOwnerId,
+            userId: auth.scope.actorUserId,
+            workspaceId: auth.scope.workspaceId,
+            projectId,
+            boardId: draftCtx.boardId,
+            boardOwnerId: draftCtx.access?.boardOwnerId ?? null,
+            shareToken,
+            preferDraft: body.preferDraft === true,
+            ...(typeof body.language === 'string' ? { language: body.language } : {}),
+            text: text.slice(0, 8000),
+            ...(diagramType ? { diagramType } : {}),
+          },
+          boardId: draftCtx.boardId,
+          boardOwnerId: draftCtx.access?.boardOwnerId ?? null,
+          workspaceId: auth.scope.workspaceId,
+          projectId,
+          totalSteps: 3,
+          inputSummary: text.slice(0, 200),
+          stepArtifacts: {
+            preferDraft: body.preferDraft === true,
+            diagramType: diagramType ?? null,
+            language: typeof body.language === 'string' ? body.language : null,
+          },
+          aiJobService: deps.aiJobService,
+          jobDispatcher: deps.jobDispatcher,
+        });
+      }
+
       const usageLimitResponse = await enforceUsage(context, auth.scope.dataOwnerId);
       if (usageLimitResponse) return usageLimitResponse;
 
@@ -1173,7 +1317,7 @@ export function createAiSelectionToDiagramHandler(deps: CanvasAiDeps = {}) {
 
       const response = await callOpenRouter(context, {
         method: 'POST',
-        headers: buildOpenRouterHeaders(apiKey),
+        headers: buildOpenRouterHeaders(apiKey!),
         body: JSON.stringify({
           model: process.env.OPENROUTER_TEXT_MODEL || 'google/gemini-2.5-flash',
           messages: [

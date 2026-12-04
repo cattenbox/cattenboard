@@ -1,6 +1,7 @@
 import { AuthUpstreamError } from './clerkAuth';
 import { and, eq, isNotNull } from 'drizzle-orm';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { serveStatic } from 'hono/bun';
 import { cors } from 'hono/cors';
 import { db } from './db/client';
@@ -10,7 +11,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { logger } from './logger';
 import { rateLimit, readTrustedProxyHops } from './rateLimit';
-import { requestBodyLimit } from './bodyLimits';
+import { DOCUMENT_BODY_LIMIT, requestBodyLimit } from './bodyLimits';
 import { securityHeaders } from './securityHeaders';
 import { aiUsageRefund } from './lib/services';
 import { billingRoutes } from './routes/billing';
@@ -28,6 +29,8 @@ import { boardVersionsRoutes } from './routes/boardVersions';
 import { boardCommentsRoutes } from './routes/boardComments';
 import { boardDraftsRoutes } from './routes/boardDrafts';
 import { collaborationRoutes } from './routes/collaboration';
+import { aiJobsRoutes } from './routes/aiJobs';
+import { internalAiJobsRoutes } from './routes/internalAiJobs';
 
 // Block automated scanner probes before they hit CORS, rate-limit, or auth.
 // These paths never exist in our app; early-returning avoids Sentry noise.
@@ -38,6 +41,8 @@ const HASHED_ASSET_RE = /-[A-Za-z0-9_-]{8,}\.(js|css|woff2|png|svg|webp|jpg|jpeg
 
 const API_ONLY_PREFIXES = [
   '/api/',
+  '/internal/',
+  '/ai-jobs/',
   '/ws/',
   '/board-files/',
   '/public-boards/',
@@ -47,7 +52,20 @@ const API_ONLY_PREFIXES = [
   '/links/',
 ];
 
-const API_ONLY_EXACT = new Set(['/api', '/health', '/mcp', '/search', '/workspaces', '/projects', '/api-tokens']);
+const API_ONLY_EXACT = new Set([
+  '/api',
+  '/ai-jobs',
+  '/health',
+  '/mcp',
+  '/search',
+  '/workspaces',
+  '/projects',
+  '/api-tokens',
+]);
+
+function isInternalApiPath(path: string): boolean {
+  return path.startsWith('/internal/') || path.startsWith('/api/internal/');
+}
 
 /**
  * Distinguishes top-level browser HTML page navigations (e.g. refreshing `/boards/123`
@@ -228,6 +246,8 @@ export function createApp(options: CreateAppOptions = {}) {
       allowHeaders: [
         'Content-Type',
         'Authorization',
+        'Idempotency-Key',
+        'X-AI-Execution-Mode',
         'X-Share-Token',
         'X-Board-Owner-Id',
         'X-Workspace-Id',
@@ -238,11 +258,28 @@ export function createApp(options: CreateAppOptions = {}) {
     }),
   );
 
-  // General rate limit: 200 requests per minute
-  app.use('*', rateLimit({ windowMs: 60_000, max: 200 }));
+  // General rate limit: 200 requests per minute; HMAC-authenticated internal worker callbacks
+  // use a dedicated generous bucket so shared Trigger.dev NAT IPs are never throttled.
+  const publicGeneralRateLimit = rateLimit({ windowMs: 60_000, max: 200 });
+  const internalCallbackRateLimit = rateLimit({ windowMs: 60_000, max: 2000 });
+  app.use('*', (c, next) => {
+    if (isInternalApiPath(c.req.path)) {
+      return internalCallbackRateLimit(c, next);
+    }
+    return publicGeneralRateLimit(c, next);
+  });
 
   // Reject oversized bodies before any handler buffers them.
-  app.use('*', requestBodyLimit);
+  const internalBodyLimit = bodyLimit({
+    maxSize: DOCUMENT_BODY_LIMIT,
+    onError: (c) => c.json({ error: 'payload_too_large', maxBytes: DOCUMENT_BODY_LIMIT }, 413),
+  });
+  app.use('*', (c, next) => {
+    if (isInternalApiPath(c.req.path)) {
+      return internalBodyLimit(c, next);
+    }
+    return requestBodyLimit(c, next);
+  });
 
   const AI_ENDPOINTS = [
     '/boards/generate-content',
@@ -306,6 +343,8 @@ export function createApp(options: CreateAppOptions = {}) {
   apiRoutes.route('/', boardVersionsRoutes);
   apiRoutes.route('/', boardCommentsRoutes);
   apiRoutes.route('/', boardDraftsRoutes);
+  apiRoutes.route('/', aiJobsRoutes);
+  apiRoutes.route('/', internalAiJobsRoutes);
 
   // Canonical same-origin prefix for single-service Railway deployments (zero path overlap with SPA routes).
   app.route('/api', apiRoutes);

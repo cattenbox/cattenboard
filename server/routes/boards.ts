@@ -19,6 +19,7 @@ import {
   type BoardShareState,
 } from '../publicBoards';
 import { isSafeAiInput } from '../aiSafety';
+import type { AiJobService } from '../aiJobs';
 import {
   canPerformBoardAction,
   defaultBoardAccessService,
@@ -52,10 +53,12 @@ import {
   type CanvasAiDeps,
 } from '../lib/canvasAi';
 import { defaultBoardDraftService, type BoardDraftService } from '../boardDrafts';
+import type { JobDispatcher } from '../jobs/dispatcher';
 import { normalizeGeneratedDiagramContent } from '../lib/diagram';
 import { readRequestedAgentId, resolveGenerationAgent, getGenerationInstruction } from '../lib/generationAgents';
 import { readMessageContent, extractJsonObject } from '../lib/openRouter';
 import { enforceAiUsageLimit, fetchOpenRouter } from '../lib/aiUsage';
+import { enqueueAsyncAiJob, isAsyncAiRequest } from './aiJobs';
 
 export type BoardsRoutesDeps = {
   authenticate?: typeof getAuthScope;
@@ -65,6 +68,8 @@ export type BoardsRoutesDeps = {
   saveShareState?: (ownerId: string, boardId: string, state: BoardShareState) => Promise<void>;
   roomManager?: CollaborationRoomManager;
   draftService?: BoardDraftService;
+  aiJobService?: AiJobService;
+  jobDispatcher?: JobDispatcher;
   aiDeps?: CanvasAiDeps;
   onBoardSnapshotSynced?: (params: {
     boardOwnerId: string;
@@ -646,12 +651,7 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
 
   router.post('/boards/generate-content', async (context) => {
     try {
-      const apiKey = deps.aiDeps?.getApiKey?.() ?? process.env.OPENROUTER_API_KEY;
-      if (!apiKey) {
-        return context.json({ error: 'OpenRouter API key is not configured' }, 400);
-      }
-
-      const body = (await context.req.json()) as {
+      const body = (await context.req.json().catch(() => ({}))) as {
         prompt?: unknown;
         language?: unknown;
         agent?: unknown;
@@ -663,7 +663,15 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
         ownerId?: unknown;
         shareToken?: unknown;
         preferDraft?: unknown;
+        async?: unknown;
+        idempotencyKey?: unknown;
       };
+      const asyncMode = isAsyncAiRequest(context, body);
+      const apiKey = deps.aiDeps?.getApiKey?.() ?? process.env.OPENROUTER_API_KEY;
+      if (!asyncMode && !apiKey) {
+        return context.json({ error: 'OpenRouter API key is not configured' }, 400);
+      }
+
       const auth = await authenticate(
         context.req.header('authorization'),
         typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
@@ -682,9 +690,6 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
       const workspaceId = auth.scope.workspaceId;
       const projectId = normalizeProjectId(typeof body.projectId === 'string' ? body.projectId : undefined);
       const agentId = readRequestedAgentId(body);
-      const resolveAgent = deps.aiDeps?.resolveGenerationAgent ?? resolveGenerationAgent;
-      const generationAgent = await resolveAgent(userId, agentId, workspaceId, projectId);
-      const language = body.language === 'en' ? 'English' : body.language === 'zh' ? 'Chinese' : 'the same language as the user request';
 
       if (!prompt) {
         return context.json({ error: 'Prompt is required' }, 400);
@@ -699,6 +704,50 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
         return context.json({ error: 'prompt_rejected' }, 400);
       }
 
+      if (asyncMode) {
+        const shareToken = draftCtx.routeToDraft
+          ? (draftCtx.shareToken ?? null)
+          : typeof body.shareToken === 'string' && body.shareToken.trim()
+            ? body.shareToken.trim()
+            : null;
+        return enqueueAsyncAiJob({
+          context,
+          scope: auth.scope,
+          body,
+          taskType: 'board-ai-generate',
+          payload: {
+            ownerId: userId,
+            userId: auth.scope.actorUserId,
+            workspaceId,
+            projectId,
+            boardId: draftCtx.boardId,
+            boardOwnerId: draftCtx.access?.boardOwnerId ?? null,
+            shareToken,
+            preferDraft: body.preferDraft === true,
+            ...(typeof body.language === 'string' ? { language: body.language } : {}),
+            prompt,
+            agentId: agentId ?? null,
+          },
+          boardId: draftCtx.boardId,
+          boardOwnerId: draftCtx.access?.boardOwnerId ?? null,
+          workspaceId,
+          projectId,
+          totalSteps: 3,
+          inputSummary: prompt.slice(0, 200),
+          stepArtifacts: {
+            agentId: agentId ?? null,
+            preferDraft: body.preferDraft === true,
+            language: typeof body.language === 'string' ? body.language : null,
+          },
+          aiJobService: deps.aiJobService ?? deps.aiDeps?.aiJobService,
+          jobDispatcher: deps.jobDispatcher ?? deps.aiDeps?.jobDispatcher,
+        });
+      }
+
+      const resolveAgent = deps.aiDeps?.resolveGenerationAgent ?? resolveGenerationAgent;
+      const generationAgent = await resolveAgent(userId, agentId, workspaceId, projectId);
+      const language = body.language === 'en' ? 'English' : body.language === 'zh' ? 'Chinese' : 'the same language as the user request';
+
       const enforceUsage = deps.aiDeps?.enforceUsage ?? enforceAiUsageLimit;
       const usageLimitResponse = await enforceUsage(context, userId);
       if (usageLimitResponse) return usageLimitResponse;
@@ -708,7 +757,7 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
+          Authorization: `Bearer ${apiKey!}`,
           'HTTP-Referer': process.env.OPENROUTER_SITE_URL || 'http://localhost:5173',
           'X-Title': process.env.OPENROUTER_APP_NAME || 'Infinite Whiteboard',
         },
@@ -807,6 +856,8 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
     resolveAccess,
     roomManager,
     draftService,
+    aiJobService: deps.aiJobService,
+    jobDispatcher: deps.jobDispatcher,
     ...deps.aiDeps,
   };
   router.post('/boards/ai-cluster', createAiClusterHandler(mergedAiDeps));

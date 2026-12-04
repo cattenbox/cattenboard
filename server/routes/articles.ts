@@ -8,6 +8,7 @@ import { articles } from '../db/schema';
 import { createOpenRouterTextStream } from '../openRouterStream';
 import { buildPublicArticlePath, createPublicShareId } from '../publicArticles';
 import { isSafeAiInput } from '../aiSafety';
+import type { AiJobService } from '../aiJobs';
 import {
   canPerformBoardAction,
   defaultBoardAccessService,
@@ -38,6 +39,8 @@ import { readRequestedAgentId, resolveGenerationAgent, getGenerationInstruction 
 import { textToArticleContent, articleContentToHtml } from '../lib/articleContent';
 import { readMessageContent, extractJsonObject } from '../lib/openRouter';
 import { enforceAiUsageLimit, fetchOpenRouter } from '../lib/aiUsage';
+import type { JobDispatcher } from '../jobs/dispatcher';
+import { enqueueAsyncAiJob, isAsyncAiRequest } from './aiJobs';
 
 export type StoredArticleRow = {
   userId: string;
@@ -63,6 +66,8 @@ export type ArticlesRoutesDeps = {
   loadArticle?: (ownerId: string, articleId: string) => Promise<StoredArticleRow | null>;
   upsertArticle?: (row: StoredArticleRow) => Promise<void>;
   deleteArticle?: (ownerId: string, articleId: string) => Promise<void>;
+  aiJobService?: AiJobService;
+  jobDispatcher?: JobDispatcher;
   aiDeps?: CanvasAiDeps;
 };
 
@@ -631,11 +636,7 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
 
   router.post('/articles/generate-document', async (context) => {
     try {
-      if (!process.env.OPENROUTER_API_KEY && !deps.aiDeps?.getApiKey?.()) {
-        return context.json({ error: 'OpenRouter API key is not configured' }, 400);
-      }
-
-      const body = (await context.req.json()) as {
+      const body = (await context.req.json().catch(() => ({}))) as {
         prompt?: unknown;
         language?: unknown;
         agent?: unknown;
@@ -646,7 +647,14 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
         boardOwnerId?: unknown;
         ownerId?: unknown;
         shareToken?: unknown;
+        async?: unknown;
+        idempotencyKey?: unknown;
       };
+      const asyncMode = isAsyncAiRequest(context, body);
+      if (!asyncMode && !process.env.OPENROUTER_API_KEY && !deps.aiDeps?.getApiKey?.()) {
+        return context.json({ error: 'OpenRouter API key is not configured' }, 400);
+      }
+
       const auth = await authenticate(
         context.req.header('authorization'),
         typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
@@ -666,8 +674,6 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
       const workspaceId = auth.scope.workspaceId;
       const projectId = normalizeProjectId(typeof body.projectId === 'string' ? body.projectId : undefined);
       const agentId = readRequestedAgentId(body);
-      const generationAgent = await resolveGenerationAgent(userId, agentId, workspaceId, projectId);
-      const language = body.language === 'en' ? 'English' : body.language === 'zh' ? 'Chinese' : 'the same language as the user request';
 
       if (!prompt) {
         return context.json({ error: 'Prompt is required' }, 400);
@@ -677,9 +683,50 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
         return context.json({ error: 'security_threat' }, 400);
       }
 
-      if ((await moderatePrompt(prompt)) !== 'allow') {
+      const moderate = deps.aiDeps?.moderate ?? moderatePrompt;
+      if ((await moderate(prompt)) !== 'allow') {
         return context.json({ error: 'prompt_rejected' }, 400);
       }
+
+      if (asyncMode) {
+        const targetBoardId =
+          typeof body.boardId === 'string' && body.boardId.trim()
+            ? normalizeBoardId(body.boardId)
+            : null;
+        return enqueueAsyncAiJob({
+          context,
+          scope: auth.scope,
+          body,
+          taskType: 'article-generate-document',
+          payload: {
+            ownerId: userId,
+            userId: auth.scope.actorUserId,
+            workspaceId,
+            projectId,
+            boardId: targetBoardId,
+            boardOwnerId: null,
+            ...(typeof body.language === 'string' ? { language: body.language } : {}),
+            prompt,
+            agentId: agentId ?? null,
+          },
+          boardId: targetBoardId,
+          boardOwnerId: null,
+          workspaceId,
+          projectId,
+          totalSteps: 3,
+          inputSummary: prompt.slice(0, 200),
+          stepArtifacts: {
+            agentId: agentId ?? null,
+            language: typeof body.language === 'string' ? body.language : null,
+          },
+          aiJobService: deps.aiJobService ?? deps.aiDeps?.aiJobService,
+          jobDispatcher: deps.jobDispatcher ?? deps.aiDeps?.jobDispatcher,
+        });
+      }
+
+      const resolveAgent = deps.aiDeps?.resolveGenerationAgent ?? resolveGenerationAgent;
+      const generationAgent = await resolveAgent(userId, agentId, workspaceId, projectId);
+      const language = body.language === 'en' ? 'English' : body.language === 'zh' ? 'Chinese' : 'the same language as the user request';
 
       const usageLimitResponse = await enforceAiUsageLimit(context, userId);
       if (usageLimitResponse) return usageLimitResponse;
@@ -845,6 +892,8 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
   const mergedAiDeps: CanvasAiDeps = {
     authenticate,
     resolveAccess: accessService.resolveBoardAccess,
+    aiJobService: deps.aiJobService,
+    jobDispatcher: deps.jobDispatcher,
     ...deps.aiDeps,
   };
   router.post('/articles/ai-selection-to-diagram', createAiSelectionToDiagramHandler(mergedAiDeps));

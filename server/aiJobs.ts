@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, gte, inArray, isNull, lt, notInArray, or, sql } from 'drizzle-orm';
+import type { AiJobPublicSummary } from '../shared/aiJobs';
 import { FREE_AI_GENERATION_LIMIT } from './billing';
 import { db } from './db/client';
 import { withRlsContext, withSystemRlsContext, type DbRlsContext } from './db/rls';
@@ -1544,3 +1545,41 @@ export const getJobById = (jobId: string, rlsCtx?: DbRlsContext) =>
 
 export const findActiveJobByDraftId = (draftId: string, rlsCtx?: DbRlsContext) =>
   defaultAiJobService.findActiveJobByDraftId(draftId, rlsCtx);
+
+export function serializeAiJobPublicSummary(
+  job: AiJobRecord,
+  options: {
+    publicAccessToken?: string | null;
+    triggerApiUrl?: string;
+  } = {},
+): AiJobPublicSummary {
+  const triggerApiUrl =
+    options.triggerApiUrl ??
+    (job.executionMode === 'trigger'
+      ? process.env.TRIGGER_API_URL?.trim() || undefined
+      : undefined);
+
+  return {
+    jobId: job.jobId,
+    taskType: job.taskType,
+    status: job.status,
+    mode: job.executionMode,
+    runId: job.triggerRunId,
+    publicAccessToken: options.publicAccessToken ?? null,
+    ...(triggerApiUrl ? { triggerApiUrl } : {}),
+    boardId: job.boardId,
+    boardOwnerId: job.boardOwnerId,
+    draftId: job.draftId,
+    currentStep: job.currentStep,
+    totalSteps: job.totalSteps,
+    stepLabel: job.stepLabel,
+    revisionCount: job.revisionCount,
+    maxRevisions: job.maxRevisions,
+    inputSummary: job.inputSummary,
+    resultRef: job.resultRef,
+    errorCode: job.errorCode,
+    errorMessage: job.errorMessage,
+    createdAt: job.createdAt.toISOString(),
+    updatedAt: job.updatedAt.toISOString(),
+  };
+}

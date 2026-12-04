@@ -7,6 +7,7 @@ import { defaultBoardAccessService } from '../boardAccess';
 import { db } from '../db/client';
 import { assets } from '../db/schema';
 import { isSafeAiInput } from '../aiSafety';
+import type { AiJobService } from '../aiJobs';
 import { isStorageEnabled, storageKeyForAsset, publicUrl, uploadAsset, deleteAsset } from '../storage';
 import { moderatePrompt } from '../creem';
 import { logger } from '../logger';
@@ -15,10 +16,15 @@ import { resolveAssetType } from '../assetTypes';
 import { getAuthScope, resolveScopeDefaultBoardRole, type AuthScope } from '../lib/auth';
 import { getOpenRouterModalities, readMessageContent } from '../lib/openRouter';
 import { enforceAiUsageLimit, fetchOpenRouter } from '../lib/aiUsage';
+import type { JobDispatcher } from '../jobs/dispatcher';
+import { enqueueAsyncAiJob, isAsyncAiRequest } from './aiJobs';
 
 export type AssetsRoutesDeps = {
   authenticate?: typeof getAuthScope;
   findWorkspaceDefaultMemberRole?: (ownerId: string, workspaceId: string) => Promise<BoardRole>;
+  aiJobService?: AiJobService;
+  jobDispatcher?: JobDispatcher;
+  moderate?: typeof moderatePrompt;
 };
 
 export function createAssetsRoutes(deps: AssetsRoutesDeps = {}) {
@@ -291,11 +297,18 @@ export function createAssetsRoutes(deps: AssetsRoutesDeps = {}) {
       }
       const userId = auth.scope.dataOwnerId;
 
-      if (!process.env.OPENROUTER_API_KEY) {
+      const body = (await context.req.json().catch(() => ({}))) as {
+        prompt?: unknown;
+        size?: unknown;
+        async?: unknown;
+        idempotencyKey?: unknown;
+      };
+      const asyncMode = isAsyncAiRequest(context, body);
+
+      if (!asyncMode && !process.env.OPENROUTER_API_KEY) {
         return context.json({ error: 'OpenRouter API key is not configured' }, 400);
       }
 
-      const body = (await context.req.json()) as { prompt?: unknown; size?: unknown };
       const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
       const aspectRatio = body.size === '1024x1536' ? '2:3' : body.size === '1536x1024' ? '3:2' : '1:1';
 
@@ -307,8 +320,38 @@ export function createAssetsRoutes(deps: AssetsRoutesDeps = {}) {
         return context.json({ error: 'security_threat' }, 400);
       }
 
-      if ((await moderatePrompt(prompt)) !== 'allow') {
+      const moderate = deps.moderate ?? moderatePrompt;
+      if ((await moderate(prompt)) !== 'allow') {
         return context.json({ error: 'prompt_rejected' }, 400);
+      }
+
+      if (asyncMode) {
+        const size = typeof body.size === 'string' ? body.size : '1024x1024';
+        return enqueueAsyncAiJob({
+          context,
+          scope: auth.scope,
+          body,
+          taskType: 'asset-generate-image',
+          payload: {
+            ownerId: userId,
+            userId: auth.scope.actorUserId,
+            workspaceId: auth.scope.workspaceId,
+            projectId: 'default',
+            boardId: null,
+            boardOwnerId: null,
+            prompt,
+            size,
+          },
+          boardId: null,
+          boardOwnerId: null,
+          workspaceId: auth.scope.workspaceId,
+          projectId: 'default',
+          totalSteps: 3,
+          inputSummary: prompt.slice(0, 200),
+          stepArtifacts: { size },
+          aiJobService: deps.aiJobService,
+          jobDispatcher: deps.jobDispatcher,
+        });
       }
 
       const usageLimitResponse = await enforceAiUsageLimit(context, userId);
