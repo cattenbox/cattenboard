@@ -857,6 +857,19 @@ export const messages = {
     tokenAllowDirectWriteHint: 'When off (default), external MCP agents always write to an isolated Draft first. Multi-user rooms always enforce Draft review.',
     tokenBadgeDraftProtected: 'Draft Protected',
     tokenBadgeDirectWriteSolo: 'Direct Write (Solo)',
+
+    // Phase 3: Official Agent Skill & Verify-Fix AI Harness Guide
+    agentSkillGuideTitle: 'Agent Skill & Verify-Fix Harness',
+    agentSkillGuideSubtitle: 'Install the portable cattenbox-whiteboard skill so Claude Code, Codex, Cursor, or Orca verify layout and preview PNGs before submitting changes.',
+    agentSkillStepFlowLabel: 'AI Harness workflow steps',
+    agentSkillStepDraft: 'Draft',
+    agentSkillStepLayoutCheck: 'Layout Check',
+    agentSkillStepPngPreview: 'PNG Preview',
+    agentSkillStepVisualDiffMerge: 'Visual Diff Merge',
+    agentSkillPathLabel: 'Skill file',
+    copyAgentSkillGuide: 'Copy Agent Skill Guide',
+    agentSkillCopied: 'Agent Skill guide copied',
+    agentSkillCompatibleClients: 'Works with Claude Code, Codex, Cursor, and Orca',
   },
   zh: {
     appTitle: '未命名画板',
@@ -1713,6 +1726,19 @@ export const messages = {
     tokenAllowDirectWriteHint: '默认关闭，外部 MCP Agent 写操作会先进入隔离草稿审阅；多人同时在线时始终强制走草稿保护。',
     tokenBadgeDraftProtected: '草稿保护',
     tokenBadgeDirectWriteSolo: '单人直写',
+
+    // Phase 3: Official Agent Skill & Verify-Fix AI Harness Guide
+    agentSkillGuideTitle: 'Agent Skill 与排版自检闭环',
+    agentSkillGuideSubtitle: '安装官方 cattenbox-whiteboard Skill，让 Claude Code、Codex、Cursor 或 Orca 在提交提案前自动完成排版自检与 PNG 预览。',
+    agentSkillStepFlowLabel: 'AI Harness 协作闭环步骤',
+    agentSkillStepDraft: '隔离草稿',
+    agentSkillStepLayoutCheck: '排版自检',
+    agentSkillStepPngPreview: 'PNG 预览',
+    agentSkillStepVisualDiffMerge: '视觉 Diff 合并',
+    agentSkillPathLabel: 'Skill 路径',
+    copyAgentSkillGuide: '复制 Agent Skill 指引',
+    agentSkillCopied: '已复制 Agent Skill 指引',
+    agentSkillCompatibleClients: '兼容 Claude Code、Codex、Cursor 与 Orca',
   },
 } as const;
 

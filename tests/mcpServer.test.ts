@@ -134,6 +134,12 @@ describe('POST /mcp Streamable HTTP JSON-RPC 2.0 server', () => {
       'list_articles',
       'read_article',
       'upsert_article',
+      'create_draft',
+      'update_draft',
+      'list_drafts',
+      'submit_draft',
+      'check_board_layout',
+      'render_board_preview',
     ]);
   });
 
