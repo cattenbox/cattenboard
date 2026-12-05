@@ -118,10 +118,59 @@ const ALICE_PREMIUM: AuthScope = {
   },
 };
 
+const CHARLIE_OTHER_TENANT: AuthScope = {
+  actorUserId: 'user_charlie',
+  actorEmail: 'charlie@other.com',
+  actorEmailVerified: true,
+  actorName: 'Charlie',
+  dataOwnerId: 'org_other_acc',
+  workspaceId: 'org_other_acc',
+  orgId: 'org_other_acc',
+  orgRole: 'org:admin',
+  authType: 'clerk',
+  claims: {
+    sub: 'user_charlie',
+    org_id: 'org_other_acc',
+    org_role: 'org:admin',
+  },
+};
+
+const API_TOKEN_NO_DIRECT: AuthScope = {
+  actorUserId: 'user_alice',
+  actorEmail: 'alice@example.com',
+  actorEmailVerified: true,
+  actorName: 'MCP Bot',
+  dataOwnerId: 'org_free_acc',
+  workspaceId: 'org_free_acc',
+  orgId: 'org_free_acc',
+  orgRole: 'org:admin',
+  authType: 'api_token',
+  apiTokenId: 'tok_mcp_1',
+  apiTokenName: 'MCP Agent',
+  apiTokenAllowDirectWrite: false,
+  claims: {},
+};
+
+const CREEM_DB_PREMIUM: AuthScope = {
+  actorUserId: 'user_creem_pro',
+  actorEmail: 'creem@example.com',
+  actorEmailVerified: true,
+  actorName: 'Creem Pro',
+  dataOwnerId: 'user_creem_pro',
+  workspaceId: 'default',
+  authType: 'clerk',
+  claims: {
+    sub: 'user_creem_pro',
+  },
+};
+
 const ACTORS: Record<string, AuthScope> = {
   'tok-alice-free': ALICE_FREE,
   'tok-bob-free': BOB_FREE,
   'tok-alice-prem': ALICE_PREMIUM,
+  'tok-charlie-other': CHARLIE_OTHER_TENANT,
+  'tok-api-no-direct': API_TOKEN_NO_DIRECT,
+  'tok-creem-pro': CREEM_DB_PREMIUM,
 };
 
 function makeMockSocket(id: string): CollabSocket & { frames: Uint8Array[] } {
@@ -253,6 +302,20 @@ function createAcceptanceHarness(options: AcceptanceHarnessOptions = {}) {
       },
       {
         userId: ALICE_PREMIUM.dataOwnerId,
+        isPremium: true,
+        aiCount: 0,
+        aiLimit: 10,
+        extraCredits: 0,
+      },
+      {
+        userId: CHARLIE_OTHER_TENANT.dataOwnerId,
+        isPremium: false,
+        aiCount: 0,
+        aiLimit: 10,
+        extraCredits: 0,
+      },
+      {
+        userId: CREEM_DB_PREMIUM.dataOwnerId,
         isPremium: true,
         aiCount: 0,
         aiLimit: 10,
@@ -413,6 +476,8 @@ function createAcceptanceHarness(options: AcceptanceHarnessOptions = {}) {
     createAiJobsRoutes({
       aiJobService,
       jobDispatcher: dispatcher,
+      draftService,
+      roomManager,
       authenticate,
       resolveAccess: accessService.resolveBoardAccess,
     }),
@@ -453,6 +518,7 @@ function createAcceptanceHarness(options: AcceptanceHarnessOptions = {}) {
     versionService,
     roomManager,
     dispatcher,
+    internalRoutes,
     seedBoard,
     postAsync,
   };
@@ -961,11 +1027,16 @@ describe('Trigger.dev v4 Durable Worker Full-Stack Acceptance Suite (AC-DW-01 ~ 
     expect(premRes.queueName).toBe('ai-premium');
     expect(imgRes.queueName).toBe('ai-image');
     expect(triggerCalls[0].options?.priority).toBe(0);
-    expect(triggerCalls[0].options?.concurrencyKey).toBe('free:org_free');
+    // Free jobs share the global `ai-free` queue without per-user `concurrencyKey`
+    // (Trigger.dev v4 multiplies concurrency limits per key; per-owner <= 2 is enforced in Postgres).
+    expect(triggerCalls[0].options?.concurrencyKey).toBeUndefined();
+    expect(triggerCalls[0].options?.idempotencyKey).toBe('job:job_free');
     expect(triggerCalls[1].options?.priority).toBe(300);
     expect(triggerCalls[1].options?.concurrencyKey).toBeUndefined();
+    expect(triggerCalls[1].options?.idempotencyKey).toBe('job:job_prem');
     expect(triggerCalls[2].options?.queue).toBe('ai-image');
     expect(triggerCalls[2].options?.priority).toBe(300);
+    expect(triggerCalls[2].options?.idempotencyKey).toBe('job:job_img');
 
     // 2. AC-DW-08: 5 concurrent renderBoardPreview calls < 150ms each alongside active Yjs room updates
     const previewShapes: BoardShape[] = Array.from({ length: 12 }, (_, idx) => ({
@@ -1134,6 +1205,510 @@ describe('Trigger.dev v4 Durable Worker Full-Stack Acceptance Suite (AC-DW-01 ~ 
 
     expect(harness.assetsStore.size).toBe(1);
     expect(harness.articlesStore.size).toBeGreaterThanOrEqual(2);
+    await harness.roomManager.shutdown();
+  });
+
+  it('PR74-SEAM-01: canceling in waiting_review or failing Round 1 revision NEVER refunds aiCount; Round 0 draft stays intact on Round 1 failure and discards on waiting_review cancel', async () => {
+    let llmRound = 0;
+    const harness = createAcceptanceHarness({
+      maxParentAttempts: 1,
+      maxSubtaskAttempts: 1,
+      callOpenRouterChat: async () => {
+        llmRound += 1;
+        if (llmRound === 2) {
+          throw new Error('Synthetic Round 1 LLM failure');
+        }
+        return {
+          content: JSON.stringify({
+            name: `Paid Draft v${llmRound}`,
+            type: 'flowchart',
+            nodes: [
+              { id: 'n1', title: 'Ingress', description: 'API', kind: 'gateway' },
+              { id: 'n2', title: 'Core', description: 'Worker', kind: 'service' },
+            ],
+            edges: [{ from: 'n1', to: 'n2', label: 'dispatch' }],
+          }),
+          model: 'google/gemini-2.5-flash',
+        };
+      },
+    });
+
+    harness.seedBoard({
+      ownerId: ALICE_FREE.dataOwnerId,
+      boardId: 'board-seam-billing',
+      shapes: [],
+    });
+
+    // Case A: Job 1 commits Round 0 into waiting_review -> Round 1 fails -> NO refund, Round 0 draft restored to ready_for_review and mergeable!
+    const res1 = await harness.postAsync(
+      '/boards/generate-content',
+      {
+        boardId: 'board-seam-billing',
+        prompt: 'Draw microservices topology',
+        preferDraft: true,
+        language: 'en',
+      },
+      { idempotencyKey: 'idem-seam-rev1-fail' },
+    );
+    expect(res1.status).toBe(202);
+    const { job: job1 } = (await res1.json()) as { job: { jobId: string } };
+    expect(harness.aiJobRepo.getBilling(ALICE_FREE.dataOwnerId).aiCount).toBe(1);
+
+    await waitForCondition(async () => {
+      const row = await harness.aiJobService.getJobById(job1.jobId);
+      return row?.status === 'waiting_review' && Boolean(row.draftId);
+    });
+    const draft1Id = (await harness.aiJobService.getJobById(job1.jobId))!.draftId!;
+
+    const rejectRes = await harness.app.fetch(
+      new Request(`http://localhost/api/boards/board-seam-billing/drafts/${draft1Id}/reject`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tok-alice-free',
+        },
+        body: JSON.stringify({ discard: false, reviewNote: 'Add a cache node' }),
+      }),
+    );
+    expect(rejectRes.status).toBe(200);
+
+    // Wait for Round 1 to fail; aiCount MUST remain 1 (no refund after Round 0 output!)
+    await waitForCondition(async () => {
+      const row = await harness.aiJobService.getJobById(job1.jobId);
+      return row?.status === 'failed';
+    });
+    expect(harness.aiJobRepo.getBilling(ALICE_FREE.dataOwnerId).aiCount).toBe(1);
+    const draft1AfterFail = await harness.draftService.getDraft(
+      ALICE_FREE.dataOwnerId,
+      'board-seam-billing',
+      draft1Id,
+    );
+    expect(draft1AfterFail?.status).toBe('ready_for_review');
+
+    // Round 0 draft is still cleanly mergeable!
+    const mergeRes = await harness.app.fetch(
+      new Request(`http://localhost/api/boards/board-seam-billing/drafts/${draft1Id}/merge`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tok-alice-free',
+        },
+        body: JSON.stringify({}),
+      }),
+    );
+    expect(mergeRes.status).toBe(200);
+
+    // Case B: Job 2 commits Round 0 into waiting_review -> user cancels -> NO refund & draft discarded!
+    const res2 = await harness.postAsync(
+      '/boards/generate-content',
+      {
+        boardId: 'board-seam-billing',
+        prompt: 'Draw billing architecture',
+        preferDraft: true,
+        language: 'en',
+      },
+      { idempotencyKey: 'idem-seam-wait-cancel' },
+    );
+    expect(res2.status).toBe(202);
+    const { job: job2 } = (await res2.json()) as { job: { jobId: string } };
+    expect(harness.aiJobRepo.getBilling(ALICE_FREE.dataOwnerId).aiCount).toBe(2);
+
+    await waitForCondition(async () => {
+      const row = await harness.aiJobService.getJobById(job2.jobId);
+      return row?.status === 'waiting_review' && Boolean(row.draftId);
+    });
+    const draft2Id = (await harness.aiJobService.getJobById(job2.jobId))!.draftId!;
+
+    const cancelRes = await harness.app.fetch(
+      new Request(`http://localhost/api/ai-jobs/${job2.jobId}/cancel`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tok-alice-free',
+        },
+        body: JSON.stringify({}),
+      }),
+    );
+    expect(cancelRes.status).toBe(200);
+    const cancelJson = (await cancelRes.json()) as { ok: boolean; refunded: boolean; job: { status: string } };
+    expect(cancelJson.ok).toBe(true);
+    expect(cancelJson.refunded).toBe(false);
+    expect(cancelJson.job.status).toBe('canceled');
+    expect(harness.aiJobRepo.getBilling(ALICE_FREE.dataOwnerId).aiCount).toBe(2);
+
+    const draft2AfterCancel = await harness.draftService.getDraft(
+      ALICE_FREE.dataOwnerId,
+      'board-seam-billing',
+      draft2Id,
+    );
+    expect(draft2AfterCancel?.status).toBe('discarded');
+    await harness.roomManager.shutdown();
+  });
+
+  it('PR74-SEAM-02: enqueueJob strips shareToken, isolates Idempotency-Key across tenants & org members, and propagates Creem DB-Premium into internal /context', async () => {
+    const dispatchedPayloads: Array<{ jobId: string; isPremium: boolean; payload: Record<string, unknown> }> = [];
+    const harness = createAcceptanceHarness({
+      callOpenRouterChat: async () => ({
+        content: JSON.stringify({
+          name: 'Flow',
+          type: 'flowchart',
+          nodes: [{ id: 'a', title: 'A', description: 'a', kind: 'service' }],
+          edges: [],
+        }),
+        model: 'google/gemini-2.5-flash',
+      }),
+    });
+
+    const origEnqueue = harness.dispatcher.enqueueJob.bind(harness.dispatcher);
+    harness.dispatcher.enqueueJob = async (input) => {
+      dispatchedPayloads.push({
+        jobId: input.jobId,
+        isPremium: input.isPremium,
+        payload: { ...(input.payload as Record<string, unknown>) },
+      });
+      return origEnqueue(input);
+    };
+
+    harness.seedBoard({ ownerId: ALICE_FREE.dataOwnerId, boardId: 'board-seam-idem', shapes: [] });
+    harness.seedBoard({ ownerId: CHARLIE_OTHER_TENANT.dataOwnerId, boardId: 'board-charlie', shapes: [] });
+
+    // 1. shareToken passed in request body must NEVER reach dispatcher payload
+    const withShareRes = await harness.postAsync(
+      '/boards/generate-content',
+      {
+        boardId: 'board-seam-idem',
+        shareToken: 'secret-share-token-must-be-stripped',
+        prompt: 'Shared board flow',
+      },
+      { token: 'tok-alice-free', idempotencyKey: 'shared-idem-key-xyz' },
+    );
+    expect(withShareRes.status).toBe(202);
+    const jobAlice = ((await withShareRes.json()) as { job: { jobId: string } }).job;
+
+    // 2. Same-org different member (Bob) with identical Idempotency-Key -> distinct job
+    const bobRes = await harness.postAsync(
+      '/boards/generate-content',
+      { boardId: 'board-seam-idem', prompt: 'Bob flow' },
+      { token: 'tok-bob-free', idempotencyKey: 'shared-idem-key-xyz' },
+    );
+    expect(bobRes.status).toBe(202);
+    const jobBob = ((await bobRes.json()) as { job: { jobId: string }; deduplicated: boolean });
+    expect(jobBob.deduplicated).toBe(false);
+    expect(jobBob.job.jobId).not.toBe(jobAlice.jobId);
+
+    // 3. Different tenant (Charlie) with identical Idempotency-Key -> distinct job
+    const charlieRes = await harness.postAsync(
+      '/boards/generate-content',
+      { boardId: 'board-charlie', prompt: 'Charlie flow' },
+      { token: 'tok-charlie-other', idempotencyKey: 'shared-idem-key-xyz' },
+    );
+    expect(charlieRes.status).toBe(202);
+    const jobCharlie = ((await charlieRes.json()) as { job: { jobId: string }; deduplicated: boolean });
+    expect(jobCharlie.deduplicated).toBe(false);
+    expect(jobCharlie.job.jobId).not.toBe(jobAlice.jobId);
+
+    for (const entry of dispatchedPayloads) {
+      expect('shareToken' in entry.payload).toBe(false);
+      expect(JSON.stringify(entry.payload)).not.toContain('secret-share-token-must-be-stripped');
+    }
+
+    // 4. Creem DB-Premium user (no Clerk premium claim!) routes as isPremium=true AND /internal/.../context returns isPremium=true
+    const creemRes = await harness.postAsync(
+      '/boards/generate-content',
+      { prompt: 'Creem DB premium diagram' },
+      { token: 'tok-creem-pro', idempotencyKey: 'idem-creem-pro-1' },
+    );
+    expect(creemRes.status).toBe(202);
+    const creemJob = ((await creemRes.json()) as { job: { jobId: string } }).job;
+    const creemDispatch = dispatchedPayloads.find((d) => d.jobId === creemJob.jobId);
+    expect(creemDispatch?.isPremium).toBe(true);
+
+    const ctxPath = `/internal/ai-jobs/${encodeURIComponent(creemJob.jobId)}/context`;
+    const signedCtx = signInternalRequest({
+      secret: TEST_SECRET,
+      method: 'GET',
+      pathWithQuery: ctxPath,
+      rawBody: '',
+    });
+    const ctxRes = await harness.internalRoutes.fetch(
+      new Request(`http://localhost${ctxPath}`, {
+        method: 'GET',
+        headers: signedCtx.headers,
+      }),
+    );
+    expect(ctxRes.status).toBe(200);
+    const ctxJson = (await ctxRes.json()) as { isPremium?: boolean; job?: { isPremium?: boolean } };
+    expect(ctxJson.isPremium).toBe(true);
+    expect(ctxJson.job?.isPremium).toBe(true);
+
+    await waitForCondition(async () => {
+      const done = await Promise.all([
+        harness.aiJobService.getJobById(jobAlice.jobId),
+        harness.aiJobService.getJobById(jobBob.job.jobId),
+        harness.aiJobService.getJobById(jobCharlie.job.jobId),
+        harness.aiJobService.getJobById(creemJob.jobId),
+      ]);
+      return done.every((j) => j?.status === 'completed');
+    });
+    await harness.roomManager.shutdown();
+  });
+
+  it('PR74-SEAM-03: apiTokenAllowDirectWrite=false forces Draft mode on board endpoints and returns 403 on non-board direct creation endpoints', async () => {
+    const harness = createAcceptanceHarness({
+      callOpenRouterChat: async () => ({
+        content: JSON.stringify({
+          name: 'Token Draft Flow',
+          type: 'flowchart',
+          nodes: [
+            { id: 'n1', title: 'Step 1', description: 'a', kind: 'client' },
+            { id: 'n2', title: 'Step 2', description: 'b', kind: 'service' },
+          ],
+          edges: [{ from: 'n1', to: 'n2', label: 'go' }],
+        }),
+        model: 'google/gemini-2.5-flash',
+      }),
+    });
+
+    harness.seedBoard({ ownerId: ALICE_FREE.dataOwnerId, boardId: 'board-api-tok', shapes: [] });
+
+    // Non-board direct creation endpoints MUST return 403 for apiTokenAllowDirectWrite: false
+    const newBoardRes = await harness.postAsync(
+      '/boards/generate-content',
+      { prompt: 'Create new board without boardId' },
+      { token: 'tok-api-no-direct', idempotencyKey: 'idem-api-newboard' },
+    );
+    expect(newBoardRes.status).toBe(403);
+
+    const newDocRes = await harness.postAsync(
+      '/articles/generate-document',
+      { prompt: 'Create standalone article' },
+      { token: 'tok-api-no-direct', idempotencyKey: 'idem-api-newdoc' },
+    );
+    expect(newDocRes.status).toBe(403);
+
+    const newImgRes = await harness.postAsync(
+      '/assets/generate-image',
+      { prompt: 'Create standalone image' },
+      { token: 'tok-api-no-direct', idempotencyKey: 'idem-api-newimg' },
+    );
+    expect(newImgRes.status).toBe(403);
+
+    // Board-targeting endpoint with preferDraft=false MUST still force Draft mode!
+    const boardRes = await harness.postAsync(
+      '/boards/generate-content',
+      { boardId: 'board-api-tok', prompt: 'Add nodes to board', preferDraft: false },
+      { token: 'tok-api-no-direct', idempotencyKey: 'idem-api-board' },
+    );
+    expect(boardRes.status).toBe(202);
+    const { job } = (await boardRes.json()) as { job: { jobId: string } };
+
+    await waitForCondition(async () => {
+      const row = await harness.aiJobService.getJobById(job.jobId);
+      return row?.status === 'waiting_review' && Boolean(row.draftId);
+    });
+    const finalJob = await harness.aiJobService.getJobById(job.jobId);
+    expect(finalJob?.resultRef?.committedMode).toBe('draft');
+    expect(finalJob?.draftId).toBeTruthy();
+
+    await harness.roomManager.shutdown();
+  });
+
+  it('PR74-SEAM-04: merging a draft while Round 1 revision is in-flight cancels the run and rejects delayed /commit with 409 without creating a zombie draft', async () => {
+    let llmCall = 0;
+    let releaseRound1!: () => void;
+    const round1Gate = new Promise<void>((resolve) => {
+      releaseRound1 = resolve;
+    });
+
+    const harness = createAcceptanceHarness({
+      callOpenRouterChat: async () => {
+        llmCall += 1;
+        if (llmCall === 2) {
+          await round1Gate;
+        }
+        return {
+          content: JSON.stringify({
+            name: `Round ${llmCall}`,
+            type: 'flowchart',
+            nodes: [
+              { id: 'x1', title: 'Alpha', description: 'a', kind: 'client' },
+              { id: 'x2', title: 'Beta', description: 'b', kind: 'service' },
+            ],
+            edges: [{ from: 'x1', to: 'x2', label: 'calls' }],
+          }),
+          model: 'google/gemini-2.5-flash',
+        };
+      },
+    });
+
+    harness.seedBoard({ ownerId: ALICE_FREE.dataOwnerId, boardId: 'board-zombie', shapes: [] });
+
+    const res = await harness.postAsync(
+      '/boards/generate-content',
+      { boardId: 'board-zombie', prompt: 'Generate architecture', preferDraft: true },
+      { idempotencyKey: 'idem-zombie-1' },
+    );
+    expect(res.status).toBe(202);
+    const { job } = (await res.json()) as { job: { jobId: string } };
+
+    await waitForCondition(async () => {
+      const row = await harness.aiJobService.getJobById(job.jobId);
+      return row?.status === 'waiting_review' && Boolean(row.draftId);
+    });
+    const draftId = (await harness.aiJobService.getJobById(job.jobId))!.draftId!;
+
+    // Trigger Round 1 revision (now parked in llmCall === 2)
+    const rejectRes = await harness.app.fetch(
+      new Request(`http://localhost/api/boards/board-zombie/drafts/${draftId}/reject`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tok-alice-free',
+        },
+        body: JSON.stringify({ discard: false, reviewNote: 'Make it vertical' }),
+      }),
+    );
+    expect(rejectRes.status).toBe(200);
+    await waitForCondition(() => llmCall === 2);
+
+    // While Round 1 is still in-flight, human merges the draft!
+    const mergeRes = await harness.app.fetch(
+      new Request(`http://localhost/api/boards/board-zombie/drafts/${draftId}/merge`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tok-alice-free',
+        },
+        body: JSON.stringify({}),
+      }),
+    );
+    expect(mergeRes.status).toBe(200);
+
+    // Now simulate a delayed Round 1 /commit arriving at the internal route -> MUST be rejected with 409!
+    const delayedBody = JSON.stringify({
+      commitKey: `commit:${job.jobId}:r1`,
+      round: 1,
+      kind: 'board-ai-generate',
+      draftId,
+      payload: { shapes: [{ id: 'zombie-shape', type: 'rectangle', x: 0, y: 0, width: 100, height: 60 }] },
+    });
+    const commitPath = `/internal/ai-jobs/${encodeURIComponent(job.jobId)}/commit`;
+    const signedCommit = signInternalRequest({
+      secret: TEST_SECRET,
+      method: 'POST',
+      pathWithQuery: commitPath,
+      rawBody: delayedBody,
+    });
+    const delayedRes = await harness.internalRoutes.fetch(
+      new Request(`http://localhost${commitPath}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...signedCommit.headers,
+        },
+        body: delayedBody,
+      }),
+    );
+    expect(delayedRes.status).toBe(409);
+
+    releaseRound1();
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Verify ZERO zombie drafts were created!
+    const { drafts } = await harness.draftService.listDrafts(ALICE_FREE.dataOwnerId, 'board-zombie');
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0].draftId).toBe(draftId);
+    expect(drafts[0].status).toBe('merged');
+    await harness.roomManager.shutdown();
+  });
+
+  it('PR74-SEAM-05: solo direct-write preserves mid-run human edits, never resurrects deleted shapes, and applies array updatedShapePatches cleanly on cluster', async () => {
+    let releaseCluster!: () => void;
+    const clusterGate = new Promise<void>((resolve) => {
+      releaseCluster = resolve;
+    });
+    let clusterStarted = false;
+
+    const harness = createAcceptanceHarness({
+      callOpenRouterChat: async () => {
+        clusterStarted = true;
+        await clusterGate;
+        return {
+          content: JSON.stringify({
+            clusters: [{ title: 'Product Ideas', color: '#bfdbfe', itemIds: ['s-keep'] }],
+            summary: 'Grouped active sticky notes',
+            actionItems: ['Prioritize'],
+          }),
+          model: 'google/gemini-2.5-flash',
+        };
+      },
+    });
+
+    harness.seedBoard({
+      ownerId: ALICE_PREMIUM.dataOwnerId,
+      boardId: 'board-direct-delta',
+      shapes: [
+        { id: 's-keep', type: 'sticky', x: 10, y: 20, width: 160, height: 120, text: 'Original text' },
+        { id: 's-deleted', type: 'sticky', x: 240, y: 20, width: 160, height: 120, text: 'Will delete' },
+      ],
+    });
+
+    const res = await harness.postAsync(
+      '/boards/ai-cluster',
+      {
+        boardId: 'board-direct-delta',
+        items: [
+          { id: 's-keep', type: 'sticky', text: 'Original text' },
+          { id: 's-deleted', type: 'sticky', text: 'Will delete' },
+        ],
+      },
+      { token: 'tok-alice-prem', idempotencyKey: 'idem-direct-delta-1' },
+    );
+    expect(res.status).toBe(202);
+    const { job } = (await res.json()) as { job: { jobId: string } };
+
+    await waitForCondition(() => clusterStarted);
+
+    // Mid-run: human edits `s-keep`'s text, deletes `s-deleted`, and adds `s-human-new`!
+    const current = harness.boardsStore.get(`${ALICE_PREMIUM.dataOwnerId}:board-direct-delta`)!;
+    current.revision += 1;
+    current.snapshot = {
+      ...(current.snapshot as Record<string, unknown>),
+      shapes: [
+        { id: 's-keep', type: 'sticky', x: 10, y: 20, width: 160, height: 120, text: 'Human edited mid-run!' },
+        { id: 's-human-new', type: 'rectangle', x: 500, y: 50, width: 180, height: 90, text: 'Human added mid-run' },
+      ],
+    };
+
+    releaseCluster();
+
+    await waitForCondition(async () => {
+      const row = await harness.aiJobService.getJobById(job.jobId);
+      return row?.status === 'completed';
+    });
+
+    const finalJob = await harness.aiJobService.getJobById(job.jobId);
+    expect(finalJob?.resultRef?.committedMode).toBe('direct');
+    const addedShapeIds = finalJob?.resultRef?.addedShapeIds as string[];
+    const prevById = finalJob?.resultRef?.previousShapesById as Record<string, Record<string, unknown>>;
+    expect(addedShapeIds.length).toBeGreaterThanOrEqual(1); // the new cluster frame!
+    expect(prevById['s-keep']).toBeDefined();
+    expect(prevById['s-keep'].x).toBe(10);
+    expect(prevById['s-keep'].y).toBe(20);
+
+    const updatedBoard = harness.boardsStore.get(`${ALICE_PREMIUM.dataOwnerId}:board-direct-delta`)!;
+    const finalShapes = (updatedBoard.snapshot as { shapes: Array<Record<string, unknown>> }).shapes;
+    const shapeById = new Map(finalShapes.map((s) => [String(s.id), s]));
+
+    // 1. Deleted shape was NOT resurrected
+    expect(shapeById.has('s-deleted')).toBe(false);
+    // 2. Human-added shape was preserved
+    expect(shapeById.get('s-human-new')?.text).toBe('Human added mid-run');
+    // 3. Human's mid-run text edit on `s-keep` was preserved while its frameId/position WAS updated by array directDelta.updatedShapePatches!
+    expect(shapeById.get('s-keep')?.text).toBe('Human edited mid-run!');
+    expect(typeof shapeById.get('s-keep')?.frameId).toBe('string');
+    expect((shapeById.get('s-keep')?.frameId as string).length).toBeGreaterThan(0);
+
     await harness.roomManager.shutdown();
   });
 });

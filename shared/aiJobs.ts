@@ -242,6 +242,8 @@ export type InternalJobContextResponse = {
   boardId: string | null;
   workspaceId: string;
   projectId: string;
+  queueName?: string;
+  isPremium?: boolean;
   revisionCount: number;
   maxRevisions: number;
   draftId: string | null;

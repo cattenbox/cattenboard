@@ -1,15 +1,20 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { Client } from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { Client, Pool } from 'pg';
 import {
   DEFAULT_AI_JOB_MAX_REVISIONS,
   FREE_MAX_CONCURRENT_AI_JOBS,
   createAiJobService,
   createInMemoryAiJobRepository,
+  createPostgresAiJobRepository,
   scopeAiJobIdempotencyKey,
   withAiJobLock,
 } from '../server/aiJobs';
+import { LocalAsyncJobDispatcher } from '../server/jobs/dispatcher';
+import * as dbSchema from '../server/db/schema';
+import { createAiJobsRoutes } from '../server/routes/aiJobs';
 import {
   clearClerkWorkspacePremiumCacheForTests,
   hasCachedClerkWorkspacePremium,
@@ -1005,7 +1010,9 @@ if (LIVE_DB_URL) {
           INSERT INTO board_members (member_id, board_owner_id, board_id, member_user_id, invited_email, role, status, invited_by)
           VALUES
             ('mem_ai_viewer', 'org_rls_ai', 'board_ai_1', 'user_ai_viewer', 'v@co.com', 'viewer', 'active', 'user_admin'),
-            ('mem_ai_editor', 'org_rls_ai', 'board_ai_1', 'user_ai_editor', 'e@co.com', 'editor', 'active', 'user_admin')
+            ('mem_ai_editor', 'org_rls_ai', 'board_ai_1', 'user_ai_editor', 'e@co.com', 'editor', 'active', 'user_admin'),
+            ('mem_org_downgraded_viewer', 'org_rls_ai', 'board_ai_1', 'user_org_downgraded_v', 'dv@co.com', 'viewer', 'active', 'user_admin'),
+            ('mem_org_downgraded_commenter', 'org_rls_ai', 'board_ai_1', 'user_org_downgraded_c', 'dc@co.com', 'commenter', 'active', 'user_admin')
           ON CONFLICT DO NOTHING;
         `);
         await admin.query(`
@@ -1017,15 +1024,35 @@ if (LIVE_DB_URL) {
         const parsedUrl = new URL(LIVE_DB_URL);
         parsedUrl.username = rlsRoleName;
         parsedUrl.password = rlsRolePass;
-        rlsClient = new Client({ connectionString: parsedUrl.toString() });
+        const rlsConnectionString = parsedUrl.toString();
+        rlsClient = new Client({ connectionString: rlsConnectionString });
         await rlsClient.connect();
 
-        const runAs = async <T>(actorUserId: string, fn: () => Promise<T>) => {
+        const runAs = async <T>(
+          settings: {
+            actorUserId: string;
+            orgId?: string;
+            orgRole?: string;
+            systemBypass?: boolean;
+          },
+          fn: () => Promise<T>,
+        ) => {
           await rlsClient!.query('BEGIN');
           try {
             await rlsClient!.query(
-              `SELECT set_config('app.user_id', $1, true), set_config('app.actor_user_id', $1, true), set_config('app.system_bypass', 'false', true)`,
-              [actorUserId],
+              `SELECT
+                 set_config('app.user_id', $1, true),
+                 set_config('app.actor_user_id', $1, true),
+                 set_config('app.org_id', $2, true),
+                 set_config('app.actor_org_id', $2, true),
+                 set_config('app.org_role', $3, true),
+                 set_config('app.system_bypass', $4, true)`,
+              [
+                settings.actorUserId,
+                settings.orgId ?? '',
+                settings.orgRole ?? '',
+                settings.systemBypass ? 'true' : 'false',
+              ],
             );
             const result = await fn();
             await rlsClient!.query('COMMIT');
@@ -1036,28 +1063,117 @@ if (LIVE_DB_URL) {
           }
         };
 
-        // Outsider sees 0 rows
-        const outsider = await runAs('user_outsider', async () => {
+        // 1. Outsider sees 0 rows
+        const outsider = await runAs({ actorUserId: 'user_outsider' }, async () => {
           const res = await rlsClient!.query("SELECT job_id FROM ai_jobs WHERE job_id = 'job_rls_1'");
           return res.rows;
         });
         expect(outsider).toHaveLength(0);
 
-        // Board viewer can SELECT, cannot UPDATE
-        const viewer = await runAs('user_ai_viewer', async () => {
-          const sel = await rlsClient!.query("SELECT job_id FROM ai_jobs WHERE job_id = 'job_rls_1'");
-          const upd = await rlsClient!.query("UPDATE ai_jobs SET step_label = 'hacked' WHERE job_id = 'job_rls_1' RETURNING job_id");
-          return { sel: sel.rows.length, upd: upd.rowCount };
-        });
-        expect(viewer).toEqual({ sel: 1, upd: 0 });
+        // 2. Clerk organization member (orgId + orgRole) reads org's ai_jobs via GET /api/ai-jobs (non-empty!)
+        const rlsPool = new Pool({ connectionString: rlsConnectionString });
+        try {
+          const rlsDb = drizzle(rlsPool, { schema: dbSchema });
+          const pgJobService = createAiJobService(createPostgresAiJobRepository(rlsDb as never));
+          const aiRoutes = createAiJobsRoutes({
+            aiJobService: pgJobService,
+            jobDispatcher: new LocalAsyncJobDispatcher({ useGlobalRegistry: false }),
+            authenticate: async () => ({
+              ok: true,
+              scope: {
+                actorUserId: 'user_org_member',
+                dataOwnerId: 'org_rls_ai',
+                workspaceId: 'org_rls_ai',
+                orgId: 'org_rls_ai',
+                orgRole: 'org:member',
+                authType: 'clerk',
+                claims: { sub: 'user_org_member', org_id: 'org_rls_ai', org_role: 'org:member' },
+              },
+            }),
+            findWorkspaceDefaultMemberRole: async () => 'editor',
+          });
+          const listRes = await aiRoutes.fetch(
+            new Request('http://localhost/ai-jobs?status=active', {
+              headers: { Authorization: 'Bearer clerk-org-member' },
+            }),
+          );
+          expect(listRes.status).toBe(200);
+          const listJson = (await listRes.json()) as { jobs: Array<{ jobId: string }> };
+          expect(listJson.jobs.map((j) => j.jobId)).toContain('job_rls_1');
+        } finally {
+          await rlsPool.end();
+        }
 
-        // External board editor can SELECT, but CANNOT UPDATE another workspace's billing row!
-        const editor = await runAs('user_ai_editor', async () => {
+        // 3. Board viewer can SELECT, cannot UPDATE, cannot DELETE, cannot INSERT
+        const viewer = await runAs({ actorUserId: 'user_ai_viewer' }, async () => {
           const sel = await rlsClient!.query("SELECT job_id FROM ai_jobs WHERE job_id = 'job_rls_1'");
-          const upd = await rlsClient!.query("UPDATE ai_jobs SET step_label = 'hacked' WHERE job_id = 'job_rls_1' RETURNING job_id");
-          return { sel: sel.rows.length, upd: upd.rowCount };
+          const upd = await rlsClient!.query(
+            "UPDATE ai_jobs SET step_label = 'hacked' WHERE job_id = 'job_rls_1' RETURNING job_id",
+          );
+          const del = await rlsClient!.query(
+            "DELETE FROM ai_jobs WHERE job_id = 'job_rls_1' RETURNING job_id",
+          );
+          return { sel: sel.rows.length, upd: upd.rowCount, del: del.rowCount };
         });
-        expect(editor).toEqual({ sel: 1, upd: 0 });
+        expect(viewer).toEqual({ sel: 1, upd: 0, del: 0 });
+
+        // 4. Shared board editor can SELECT board ai_jobs AND INSERT a job under THEIR OWN owner_id
+        const editorAllowed = await runAs({ actorUserId: 'user_ai_editor' }, async () => {
+          const sel = await rlsClient!.query("SELECT job_id FROM ai_jobs WHERE job_id = 'job_rls_1'");
+          const ins = await rlsClient!.query(
+            `INSERT INTO ai_jobs (job_id, idempotency_key, owner_id, user_id, board_owner_id, board_id, task_type, status)
+             VALUES ('job_rls_editor_own', 'idem_editor_own', 'user_ai_editor', 'user_ai_editor', 'org_rls_ai', 'board_ai_1', 'board-ai-generate', 'queued')
+             RETURNING job_id`,
+          );
+          return { sel: sel.rows.length, ins: ins.rowCount };
+        });
+        expect(editorAllowed).toEqual({ sel: 1, ins: 1 });
+
+        // 5. Shared board editor CANNOT forge another tenant's owner_id on INSERT
+        let forgeErrCode = '';
+        try {
+          await runAs({ actorUserId: 'user_ai_editor' }, async () => {
+            await rlsClient!.query(
+              `INSERT INTO ai_jobs (job_id, idempotency_key, owner_id, user_id, board_owner_id, board_id, task_type, status)
+               VALUES ('job_rls_forged', 'idem_forged', 'org_rls_ai', 'user_ai_editor', 'org_rls_ai', 'board_ai_1', 'board-ai-generate', 'queued')`,
+            );
+          });
+        } catch (err) {
+          forgeErrCode = String((err as { code?: string }).code ?? '');
+        }
+        expect(forgeErrCode).toBe('42501');
+
+        // 6. External board editor CANNOT UPDATE or DELETE another owner_id's ai_jobs billing row!
+        const editorTamper = await runAs({ actorUserId: 'user_ai_editor' }, async () => {
+          const upd = await rlsClient!.query(
+            "UPDATE ai_jobs SET step_label = 'hacked', charged = false WHERE job_id = 'job_rls_1' RETURNING job_id",
+          );
+          const del = await rlsClient!.query(
+            "DELETE FROM ai_jobs WHERE job_id = 'job_rls_1' RETURNING job_id",
+          );
+          return { upd: upd.rowCount, del: del.rowCount };
+        });
+        expect(editorTamper).toEqual({ upd: 0, del: 0 });
+
+        // 7. Org member downgraded to single-board viewer/commenter CANNOT bypass single-board downgrade on INSERT!
+        for (const downgradedUser of ['user_org_downgraded_v', 'user_org_downgraded_c']) {
+          let downgradeErrCode = '';
+          try {
+            await runAs(
+              { actorUserId: downgradedUser, orgId: 'org_rls_ai', orgRole: 'editor' },
+              async () => {
+                await rlsClient!.query(
+                  `INSERT INTO ai_jobs (job_id, idempotency_key, owner_id, user_id, board_owner_id, board_id, task_type, status)
+                   VALUES ($1, $2, 'org_rls_ai', $3, 'org_rls_ai', 'board_ai_1', 'board-ai-generate', 'queued')`,
+                  [`job_bypass_${downgradedUser}`, `idem_bypass_${downgradedUser}`, downgradedUser],
+                );
+              },
+            );
+          } catch (err) {
+            downgradeErrCode = String((err as { code?: string }).code ?? '');
+          }
+          expect(downgradeErrCode).toBe('42501');
+        }
       } finally {
         if (rlsClient) await rlsClient.end().catch(() => {});
         await admin.end().catch(() => {});

@@ -1,4 +1,4 @@
-import { useAuth } from '@clerk/clerk-react';
+import { useAppAuth } from '@/lib/appAuth';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
@@ -195,7 +195,7 @@ export function HomeGenerationBox({
   scope,
 }: HomeGenerationBoxProps) {
   const { onOpenTemplates, onEnqueueAiJob, subscribeAiJobSettled } = useAppContext();
-  const { getToken } = useAuth();
+  const { getToken } = useAppAuth();
   const queryClient = useQueryClient();
   const [prompt, setPrompt] = useState('');
   const [kind, setKind] = useState<GenerationKind>('board');

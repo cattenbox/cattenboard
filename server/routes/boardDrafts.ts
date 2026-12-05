@@ -1006,6 +1006,14 @@ export function createBoardDraftsRoutes(deps: BoardDraftsRoutesDeps = {}) {
               tokenId,
             );
             if (consumed.ok) {
+              await aiJobService
+                .updateJobProgress(sourceJob.jobId, {
+                  stepArtifactsPatch: {
+                    [`reviewNote_r${consumed.job.revisionCount}`]: trimmedNote,
+                    lastReviewNote: trimmedNote,
+                  },
+                })
+                .catch(() => {});
               try {
                 await jobDispatcher.resumeWaitpoint(tokenId, {
                   action: 'revise',

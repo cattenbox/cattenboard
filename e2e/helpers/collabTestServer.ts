@@ -848,6 +848,25 @@ function releaseAiGate(keepHeld = false): number {
   return count;
 }
 
+app.post('/api/__test__/reset-ai-jobs', (c) => {
+  aiJobRepo.clear();
+  aiJobRepo.setBilling(OWNER_ORG_FREE, { isPremium: false, aiCount: 0, aiLimit: 100, extraCredits: 0 });
+  aiJobRepo.setBilling(OWNER_ORG_PREMIUM, { isPremium: true, aiCount: 0, aiLimit: 100, extraCredits: 0 });
+  aiJobRepo.setBilling(OWNER_ORG_BETA, { isPremium: false, aiCount: 0, aiLimit: 100, extraCredits: 0 });
+  return c.json({ ok: true });
+});
+
+app.get('/api/__test__/room-peers', (c) => {
+  const boardOwnerId = c.req.query('ownerId') ?? OWNER_ORG_PREMIUM;
+  const boardId = c.req.query('boardId') ?? '';
+  return c.json({
+    boardOwnerId,
+    boardId,
+    activeHumanPeers: boardId ? roomManager.getActiveHumanPeerCount(boardOwnerId, boardId) : 0,
+    hasActiveRoom: boardId ? roomManager.hasActiveRoom(boardOwnerId, boardId) : false,
+  });
+});
+
 app.get('/api/__test__/ai-gate', (c) => {
   return c.json({
     held: aiGateHeld,
@@ -1336,6 +1355,8 @@ const draftRoutes = createBoardDraftsRoutes({
 const aiJobsRoutes = createAiJobsRoutes({
   aiJobService,
   jobDispatcher,
+  draftService,
+  roomManager,
   authenticate,
   resolveAccess: accessService.resolveBoardAccess,
 });

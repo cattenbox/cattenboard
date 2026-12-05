@@ -150,6 +150,36 @@ async function openCollabBoard(page: Page, pathWithQuery: string): Promise<void>
     .waitFor({ state: 'visible', timeout: 20_000 });
 }
 
+async function getRoomPeers(boardId: string, ownerId = PREMIUM_ALICE.orgId) {
+  const res = await fetch(
+    `${apiBaseUrl}/__test__/room-peers?ownerId=${encodeURIComponent(ownerId)}&boardId=${encodeURIComponent(boardId)}`,
+  );
+  if (!res.ok) {
+    throw new Error(`Failed to read room peers: ${res.status}`);
+  }
+  return (await res.json()) as {
+    boardOwnerId: string;
+    boardId: string;
+    activeHumanPeers: number;
+    hasActiveRoom: boolean;
+  };
+}
+
+async function drawRectangle(
+  page: Page,
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+): Promise<void> {
+  await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  const canvas = page.getByRole('region', { name: /Whiteboard canvas|白板画布/ });
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error('Canvas bounding box not found');
+  await page.mouse.move(box.x + from.x, box.y + from.y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + to.x, box.y + to.y, { steps: 6 });
+  await page.mouse.up();
+}
+
 async function readStatusObjectCount(page: Page): Promise<number> {
   const text = await page.getByRole('group', { name: /Board status|画板状态/ }).innerText();
   const match = text.match(/(\d+)\s*(?:objects|个对象)/);
@@ -206,6 +236,7 @@ test.describe('Trigger.dev v4 Durable AI Jobs Browser E2E (AC-DW-04, AC-DW-05, C
 
   test.afterEach(async () => {
     await setAiGate('reset').catch(() => {});
+    await fetch(`${apiBaseUrl}/__test__/reset-ai-jobs`, { method: 'POST' }).catch(() => {});
   });
 
   test.afterAll(async () => {
@@ -425,6 +456,218 @@ test.describe('Trigger.dev v4 Durable AI Jobs Browser E2E (AC-DW-04, AC-DW-05, C
 
       // Live canvas remains completely untouched
       await expect.poll(() => readStatusObjectCount(alice.page)).toBe(1);
+      expect(alice.errors).toEqual([]);
+    } finally {
+      await alice.context.close();
+    }
+  });
+
+  test('PR74-E2E-01: Async new_board from HomeGenerationBox opens cleanly with valid viewport & revision and auto-saves 200 OK with zero 409 board_conflict or Load failed', async ({
+    browser,
+  }) => {
+    const alice = await createActorContext(browser, PREMIUM_ALICE);
+    const putStatuses: number[] = [];
+    alice.page.on('response', (res) => {
+      if (res.request().method() === 'PUT' && /\/api\/boards\/[^/?]+/.test(res.url())) {
+        putStatuses.push(res.status());
+      }
+    });
+
+    try {
+      await alice.page.goto('/app');
+      const composerTextarea = alice.page.locator('textarea').first();
+      await expect(composerTextarea).toBeVisible({ timeout: 15_000 });
+      await alice.page.getByRole('button', { name: 'Board', exact: true }).click();
+      await composerTextarea.fill('Generate resilient event-driven gateway architecture');
+      await alice.page.getByRole('button', { name: 'Generate', exact: true }).click();
+
+      // Wait for HomeGenerationBox to settle the async new_board job and render its Generated Results card
+      const generatedCard = alice.page
+        .locator('article')
+        .filter({ hasText: 'AI Generated Flow' })
+        .first();
+      await expect(generatedCard).toBeVisible({ timeout: 15_000 });
+
+      // Click "Open" on the generated board card (exercises HomeGenerationBox new_board snapshot + revision preservation)
+      await generatedCard.getByRole('button', { name: 'Open', exact: true }).click();
+      await alice.page
+        .getByRole('region', { name: /Whiteboard canvas|白板画布/ })
+        .waitFor({ state: 'visible', timeout: 20_000 });
+      await expect(alice.page).toHaveURL(/\/boards\/.+/);
+
+      // Generated board must render shapes with valid viewport and zero "Load failed" error
+      await expect.poll(() => readStatusObjectCount(alice.page), { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
+      await expect(alice.page.getByText(/Load failed|加载失败/)).toHaveCount(0);
+
+      const countBeforeEdit = await readStatusObjectCount(alice.page);
+
+      // Draw a manual rectangle on the newly opened board so auto-save triggers
+      await drawRectangle(alice.page, { x: 260, y: 260 }, { x: 400, y: 350 });
+      await expect
+        .poll(() => readStatusObjectCount(alice.page), { timeout: 10_000 })
+        .toBe(countBeforeEdit + 1);
+
+      // Verify board persists cleanly to server (either via Yjs projection or 200 OK PUT) with ZERO 409 board_conflict!
+      const currentUrl = new URL(alice.page.url());
+      const openedBoardId = currentUrl.pathname.replace(/^\/boards\//, '').split('/')[0];
+      await expect
+        .poll(
+          async () => {
+            const res = await fetch(`${apiBaseUrl}/boards/${encodeURIComponent(openedBoardId)}`, {
+              headers: { Authorization: `Bearer ${PREMIUM_ALICE.token}` },
+            });
+            if (!res.ok) return 0;
+            const data = (await res.json()) as {
+              revision?: number;
+              snapshot?: { shapes?: unknown[]; viewport?: { scale?: number } };
+            };
+            return data.snapshot?.shapes?.length ?? 0;
+          },
+          { timeout: 15_000 },
+        )
+        .toBe(countBeforeEdit + 1);
+
+      expect(putStatuses.filter((status) => status === 409)).toEqual([]);
+      expect(putStatuses.every((status) => status === 200)).toBe(true);
+      await expect(alice.page.getByText(/Load failed|加载失败|conflict/i)).toHaveCount(0);
+      expect(alice.errors).toEqual([]);
+    } finally {
+      await alice.context.close();
+    }
+  });
+
+  test('PR74-E2E-02: Navigating back to /app while an in-board job finishes does NOT open a background WS room, and clicking capsule CTA navigates back cleanly', async ({
+    browser,
+  }) => {
+    const { boardId } = await seedBoard({
+      isPremium: true,
+      name: 'Background WS Guard Board',
+      shapes: [makeRectShape('ws-guard-seed', { text: 'Initial Node' })],
+    });
+
+    await setAiGate('hold');
+    const alice = await createActorContext(browser, PREMIUM_ALICE);
+    const wsTicketRequestsWhileOnApp: string[] = [];
+    let trackingOnApp = false;
+    alice.page.on('request', (req) => {
+      if (trackingOnApp && req.url().includes(`/boards/${boardId}/ws-ticket`)) {
+        wsTicketRequestsWhileOnApp.push(req.url());
+      }
+    });
+
+    try {
+      await openCollabBoard(alice.page, `/boards/${boardId}`);
+      await expect.poll(() => readStatusObjectCount(alice.page)).toBe(1);
+      await expect
+        .poll(async () => (await getRoomPeers(boardId)).activeHumanPeers, { timeout: 10_000 })
+        .toBe(1);
+
+      // Kick off an in-board AI generation while gate is held
+      await alice.page.getByRole('button', { name: 'AI board' }).click();
+      const aiDialog = alice.page.getByRole('dialog');
+      await expect(aiDialog).toBeVisible();
+      await aiDialog.locator('textarea').fill('Add gateway and async worker');
+      await aiDialog.getByRole('button', { name: 'Generate' }).click();
+      await expect(aiDialog).not.toBeVisible({ timeout: 10_000 });
+
+      const capsule = alice.page.locator('[data-testid="ai-job-progress-capsule"]');
+      await expect(capsule).toBeVisible({ timeout: 10_000 });
+      await expect
+        .poll(async () => (await getAiGateState()).pendingCount, { timeout: 10_000 })
+        .toBeGreaterThanOrEqual(1);
+
+      // Navigate back to /app using the Topbar Back button (client-side nav keeps capsule mounted)
+      await alice.page.getByRole('button', { name: 'Back', exact: true }).click();
+      await expect(alice.page).toHaveURL(/\/app/);
+
+      // Wait until the board WS connection fully closes on the server
+      await expect
+        .poll(async () => (await getRoomPeers(boardId)).activeHumanPeers, { timeout: 10_000 })
+        .toBe(0);
+
+      // Start tracking background WS ticket requests while on /app, then release the AI job!
+      trackingOnApp = true;
+      await setAiGate('release');
+
+      await expect(capsule).toHaveAttribute('data-status', 'completed', { timeout: 15_000 });
+      const openResultBtn = capsule.locator('[data-testid="ai-job-open-result-button"]');
+      await expect(openResultBtn).toBeVisible({ timeout: 10_000 });
+
+      // Must still be on /app with ZERO background WS ticket requests or active peers on the board
+      await expect(alice.page).toHaveURL(/\/app/);
+      expect(wsTicketRequestsWhileOnApp).toEqual([]);
+      expect((await getRoomPeers(boardId)).activeHumanPeers).toBe(0);
+
+      // Clicking capsule CTA navigates cleanly back to /boards/:boardId and displays the completed board!
+      trackingOnApp = false;
+      await openResultBtn.click();
+      await expect(alice.page).toHaveURL(new RegExp(`/boards/${boardId}`));
+      await alice.page
+        .getByRole('region', { name: /Whiteboard canvas|白板画布/ })
+        .waitFor({ state: 'visible', timeout: 20_000 });
+      await expect.poll(() => readStatusObjectCount(alice.page), { timeout: 10_000 }).toBeGreaterThanOrEqual(3);
+      expect(alice.errors).toEqual([]);
+    } finally {
+      await alice.context.close();
+    }
+  });
+
+  test('PR74-E2E-03: Direct-write AI generation Undo removes only AI-added shapes without reverting prior manual user shapes', async ({
+    browser,
+  }) => {
+    const { boardId } = await seedBoard({
+      isPremium: true,
+      name: 'Direct Undo Precision Board',
+      shapes: [makeRectShape('undo-seed-base', { text: 'Seed Base' })],
+    });
+
+    const alice = await createActorContext(browser, PREMIUM_ALICE);
+
+    try {
+      await openCollabBoard(alice.page, `/boards/${boardId}`);
+      await expect.poll(() => readStatusObjectCount(alice.page)).toBe(1);
+
+      // 1. User draws a manual shape BEFORE triggering direct-write AI
+      await drawRectangle(alice.page, { x: 240, y: 260 }, { x: 380, y: 350 });
+      await expect.poll(() => readStatusObjectCount(alice.page), { timeout: 10_000 }).toBe(2);
+
+      // Wait for the manual shape to be persisted to the server so AI context includes both shapes
+      await expect
+        .poll(
+          async () => {
+            const res = await fetch(`${apiBaseUrl}/boards/${boardId}`, {
+              headers: { Authorization: `Bearer ${PREMIUM_ALICE.token}` },
+            });
+            if (!res.ok) return 0;
+            const data = (await res.json()) as { snapshot?: { shapes?: unknown[] } };
+            return data.snapshot?.shapes?.length ?? 0;
+          },
+          { timeout: 10_000 },
+        )
+        .toBe(2);
+
+      // 2. Trigger direct-write AI generation (solo user, Always-Preview-Draft unchecked)
+      await alice.page.getByRole('button', { name: 'AI board' }).click();
+      const aiDialog = alice.page.getByRole('dialog');
+      await expect(aiDialog).toBeVisible();
+      const draftToggle = aiDialog.locator('[data-slot="ai-always-preview-draft-checkbox"]');
+      if (await draftToggle.isChecked()) {
+        await draftToggle.uncheck();
+      }
+      await aiDialog.locator('textarea').fill('Add gateway and worker nodes directly');
+      await aiDialog.getByRole('button', { name: 'Generate' }).click();
+      await expect(aiDialog).not.toBeVisible({ timeout: 10_000 });
+
+      const capsule = alice.page.locator('[data-testid="ai-job-progress-capsule"]');
+      await expect(capsule).toHaveAttribute('data-status', 'completed', { timeout: 15_000 });
+      await expect.poll(() => readStatusObjectCount(alice.page), { timeout: 10_000 }).toBeGreaterThanOrEqual(4);
+
+      // 3. Click Undo on the progress capsule -> ONLY AI-added shapes are removed; BOTH seed & manual shapes remain!
+      const undoBtn = capsule.locator('[data-testid="ai-job-undo-button"]');
+      await expect(undoBtn).toBeVisible({ timeout: 10_000 });
+      await undoBtn.click();
+
+      await expect.poll(() => readStatusObjectCount(alice.page), { timeout: 10_000 }).toBe(2);
       expect(alice.errors).toEqual([]);
     } finally {
       await alice.context.close();

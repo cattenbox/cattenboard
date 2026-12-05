@@ -1,4 +1,4 @@
-import { useAuth } from '@clerk/clerk-react';
+import { useAppAuth } from '@/lib/appAuth';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FilePlus2, FileUp, FolderOpen, RefreshCw, Trash2, Users } from 'lucide-react';
 import type { ReactNode } from 'react';
@@ -135,7 +135,7 @@ export function SavedBoardList({
   viewToggle,
   scope,
 }: SavedBoardListProps) {
-  const { getToken } = useAuth();
+  const { getToken } = useAppAuth();
   const queryClient = useQueryClient();
   const [status, setStatus] = useState('');
   const [openingBoardId, setOpeningBoardId] = useState<string>();

@@ -461,14 +461,29 @@ function parseDirectCommitDelta(raw: unknown): DirectCommitDelta | null {
           Boolean(item && typeof item === 'object' && !Array.isArray(item)),
       )
     : undefined;
-  const rawPatches = asObject(obj.updatedShapePatches);
   let updatedShapePatches: Record<string, Record<string, unknown>> | undefined;
-  if (rawPatches) {
-    updatedShapePatches = {};
-    for (const [id, patch] of Object.entries(rawPatches)) {
-      const patchObj = asObject(patch);
-      if (id && patchObj) {
-        updatedShapePatches[id] = patchObj;
+  if (Array.isArray(obj.updatedShapePatches)) {
+    const map: Record<string, Record<string, unknown>> = {};
+    for (const entry of obj.updatedShapePatches) {
+      const entryObj = asObject(entry);
+      if (!entryObj) continue;
+      const id = typeof entryObj.id === 'string' ? entryObj.id.trim() : '';
+      if (!id) continue;
+      const { id: _ignoredId, ...patchFields } = entryObj;
+      if (Object.keys(patchFields).length > 0) {
+        map[id] = patchFields;
+      }
+    }
+    updatedShapePatches = map;
+  } else {
+    const rawPatches = asObject(obj.updatedShapePatches);
+    if (rawPatches) {
+      updatedShapePatches = {};
+      for (const [id, patch] of Object.entries(rawPatches)) {
+        const patchObj = asObject(patch);
+        if (id && patchObj) {
+          updatedShapePatches[id] = patchObj;
+        }
       }
     }
   }
@@ -910,9 +925,20 @@ export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) 
         typeof job.stepArtifacts?.preferDraft === 'boolean'
           ? job.stepArtifacts.preferDraft
           : undefined;
+      const isPremium =
+        typeof job.stepArtifacts?.isPremium === 'boolean'
+          ? job.stepArtifacts.isPremium
+          : job.queueName === 'ai-premium'
+            ? true
+            : job.queueName === 'ai-free'
+              ? false
+              : !job.charged;
 
       const responsePayload: InternalJobContextResponse & {
-        job: ReturnType<typeof serializeAiJobPublicSummary>;
+        job: ReturnType<typeof serializeAiJobPublicSummary> & {
+          queueName: string;
+          isPremium: boolean;
+        };
         boardSnapshot: Record<string, unknown> | null;
         baseRevision: number | null;
         agentInstruction: string | null;
@@ -927,6 +953,8 @@ export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) 
         boardId: job.boardId,
         workspaceId: job.workspaceId,
         projectId: job.projectId,
+        queueName: job.queueName,
+        isPremium,
         revisionCount: job.revisionCount,
         maxRevisions: job.maxRevisions,
         draftId: job.draftId,
@@ -937,7 +965,11 @@ export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) 
         agentPrompt,
         stepArtifacts: job.stepArtifacts,
         presignedAssetUpload,
-        job: serializeAiJobPublicSummary(job),
+        job: {
+          ...serializeAiJobPublicSummary(job),
+          queueName: job.queueName,
+          isPremium,
+        },
         boardSnapshot,
         baseRevision,
         agentInstruction: agentPrompt,

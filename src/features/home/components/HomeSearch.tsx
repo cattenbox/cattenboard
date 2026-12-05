@@ -1,4 +1,4 @@
-import { useAuth } from '@clerk/clerk-react';
+import { useAppAuth } from '@/lib/appAuth';
 import { useQuery } from '@tanstack/react-query';
 import { Bot, FileText, ImageIcon, Loader2, PanelsTopLeft } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -51,7 +51,7 @@ export function HomeSearch({
   onOpenArticle,
   onOpenBoard,
 }: HomeSearchProps) {
-  const { getToken } = useAuth();
+  const { getToken } = useAppAuth();
   const [query, setQuery] = useState('');
   const [inputOpen, setInputOpen] = useState(false);
   const [inputKey, setInputKey] = useState(0);

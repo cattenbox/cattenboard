@@ -350,25 +350,53 @@ CREATE POLICY "AI jobs read by owner or board viewer"
 --> statement-breakpoint
 DROP POLICY IF EXISTS "AI jobs write by owner or board editor" ON "ai_jobs";
 --> statement-breakpoint
-CREATE POLICY "AI jobs write by owner or board editor"
-  ON "ai_jobs" FOR ALL
-  USING (
-    public.can_access_workspace(owner_id, 'edit')
-    OR (
-      board_owner_id IS NOT NULL
-      AND board_id IS NOT NULL
-      AND public.can_access_board(board_owner_id, board_id, 'edit')
-    )
-  )
+DROP POLICY IF EXISTS "AI jobs insert by owner and authorized board editor" ON "ai_jobs";
+--> statement-breakpoint
+CREATE POLICY "AI jobs insert by owner and authorized board editor"
+  ON "ai_jobs" FOR INSERT
   WITH CHECK (
-    public.can_access_workspace(owner_id, 'edit')
+    current_setting('app.system_bypass', true) = 'true'
     OR (
-      board_owner_id IS NOT NULL
-      AND board_id IS NOT NULL
-      AND public.can_access_board(board_owner_id, board_id, 'edit')
+      public.can_access_workspace(owner_id, 'view')
+      AND (
+        (
+          board_id IS NULL
+          AND board_owner_id IS NULL
+          AND public.can_access_workspace(owner_id, 'edit')
+        )
+        OR (
+          board_id IS NOT NULL
+          AND board_owner_id IS NOT NULL
+          AND public.can_access_board(board_owner_id, board_id, 'edit')
+        )
+      )
     )
   );
+--> statement-breakpoint
+DROP POLICY IF EXISTS "AI jobs update by workspace editor or system" ON "ai_jobs";
+--> statement-breakpoint
+CREATE POLICY "AI jobs update by workspace editor or system"
+  ON "ai_jobs" FOR UPDATE
+  USING (
+    current_setting('app.system_bypass', true) = 'true'
+    OR public.can_access_workspace(owner_id, 'edit')
+  )
+  WITH CHECK (
+    current_setting('app.system_bypass', true) = 'true'
+    OR public.can_access_workspace(owner_id, 'edit')
+  );
+--> statement-breakpoint
+DROP POLICY IF EXISTS "AI jobs delete by workspace owner or system" ON "ai_jobs";
+--> statement-breakpoint
+CREATE POLICY "AI jobs delete by workspace owner or system"
+  ON "ai_jobs" FOR DELETE
+  USING (
+    current_setting('app.system_bypass', true) = 'true'
+    OR public.can_access_workspace(owner_id, 'owner')
+  );
 ```
+
+> **安全加固说明（Wave A 审计落盘）**：`ai_jobs` 放弃粗粒度 `FOR ALL`，拆分为独立的 `SELECT` / `INSERT` / `UPDATE` / `DELETE` 四条 RLS 策略：外部画板协作者可 `SELECT` 画板任务并在具有 `edit` 权限时插入**自己 `owner_id`** 的任务，但无法伪造其他租户的 `owner_id`、无法绕过单板 `viewer`/`commenter` 降级，更无法 `UPDATE`/`DELETE` 其他租户的计费记录。此外，客户端 `Idempotency-Key` 在入库前自动附加 `${userId}:${taskType}:` 命名空间，防止同组织不同成员误撞键；若派单阶段发生 `dispatch_failed`，自动释放原幂等键以便原键重试。
 
 ### 3.4 原子幂等预扣与 CAS 退额事务流程（`server/aiJobs.ts`）
 
@@ -472,6 +500,8 @@ export async function refundJobOnce(
   });
 }
 ```
+> **产出后禁止退额护栏（防零成本白嫖）**：`refundJobOnce` 严格校验 `draft_id IS NULL AND last_commit_key IS NULL AND revision_count = 0`。一旦 Round 0 已产出草稿（进入 `waiting_review`）或处于后续免费修订轮次（Round 1/2），无论用户主动取消还是修订失败，均只推进任务终态而**绝不退还 `ai_count`**，且 Round 0 已落盘的草稿仍保持完整可合并。
+>
 > **兜底退额自愈（防 Railway 瞬时重启丢失 `onFailure` 回调）**：在 `GET /api/ai-jobs/:jobId` 与 `GET /api/boards/:boardId/ai-jobs` 查询时，若发现某条 `execution_mode = 'trigger'` 的记录处于 `queued`/`running` 且 `updated_at` 超过 `maxDuration + 60s`，服务端调用 `runs.retrieve(triggerRunId)` 核对 Trigger.dev 终态；若 Trigger 已判定 `FAILED`/`CRASHED`/`CANCELED`/`SYSTEM_FAILURE`，则当场触发幂等 `refundJobOnce()` 完成自愈。
 
 ---
@@ -667,7 +697,7 @@ export interface JobDispatcher {
 ```
 
 - **`TriggerJobDispatcher`**（当 `process.env.TRIGGER_SECRET_KEY?.trim()` 存在时启用）：
-  - `enqueueJob`: 调用 `tasks.trigger(taskType, payload, { idempotencyKey, queue: resolveQueueName(taskType, isPremium), priority: isPremium ? 300 : 0, concurrencyKey: isPremium ? undefined : \`free:${ownerId}\`, tags: [\`owner:${ownerId}\`, \`job:${jobId}\`] })`；
+  - `enqueueJob`: 调用 `tasks.trigger(taskType, payload, { idempotencyKey: \`job:${jobId}\`, queue: resolveQueueName(taskType, isPremium), priority: isPremium ? 300 : 0, tags: [\`owner:${ownerId}\`, \`job:${jobId}\`] })`（不传 `concurrencyKey`，避免 Trigger.dev v4 为每个 key 创建独立子队列导致 Free 全局 4 并发上限倍增；Free 单用户 `<= 2` 并发由 Postgres 事务内强制拦截；同时剥离 `shareToken` 绝不进入 Trigger Payload）；
   - `createReadToken`: 调用 `auth.createPublicToken({ scopes: { read: { runs: [runId] } }, expirationTime: '15m' })`——严格限定单 `runId` 只读权限，无法读取其他用户或其他任务流（`AC-DW-06`）；
   - `resumeWaitpoint`: 调用 `wait.completeToken(tokenId, payload)`；
   - `cancelRun`: 调用 `runs.cancel(runId)`。
@@ -686,7 +716,7 @@ export const aiPremiumQueue = queue({
   concurrencyLimit: 10,
 });
 
-// Free 文本/图表队列：总并发限制为 4，且按用户 concurrencyKey 限单用户 1~2 并发
+// Free 文本/图表全局共享队列：总并发限制为 4（单用户 <= 2 由 Postgres 事务强制控制）
 export const aiFreeQueue = queue({
   name: 'ai-free',
   concurrencyLimit: 4,
@@ -697,12 +727,23 @@ export const aiImageQueue = queue({
   name: 'ai-image',
   concurrencyLimit: 4,
 });
+
+// LLM 子任务队列隔离：Premium/Free 子任务各自限流，避免全局争抢 OpenRouter 额度
+export const llmPremiumQueue = queue({
+  name: 'llm-premium',
+  concurrencyLimit: 10,
+});
+
+export const llmFreeQueue = queue({
+  name: 'llm-free',
+  concurrencyLimit: 4,
+});
 ```
 
 | 护栏维度 | 精确配置值 | 达成目标 |
 | --- | --- | --- |
-| **总并发上限** | `10 (ai-premium) + 4 (ai-free) + 4 (ai-image) = 18` | 严控上游 OpenRouter 并发峰值防雪崩 `429`，且完美落在 Trigger Free（20 并发）与 Hobby（50 并发）额度内 |
-| **Free 单用户限流** | Trigger `concurrencyKey: free:${ownerId}` + Hono 入口查询 `ai_jobs` 活跃任务数 `<= 2`（超限返 `429 ai_concurrency_limit_exceeded`） | 防止单个 Free 账号刷爆 `ai-free` 队列 |
+| **总并发上限** | 编排父队列 `10 (ai-premium) + 4 (ai-free) + 4 (ai-image) = 18`；LLM 子任务队列 `10 (llm-premium) + 4 (llm-free)` | 严控上游 OpenRouter 并发峰值防雪崩 `429`，且完美落在 Trigger Free（20 并发）与 Hobby（50 并发）额度内 |
+| **Free 全局与单用户限流** | Trigger 全局共享 `ai-free` / `llm-free`（无 per-user `concurrencyKey` 子队列倍增）+ Hono 事务内 `ai_jobs` 活跃任务数 `<= 2`（超限返 `429 ai_concurrency_limit_exceeded`） | 既保证全站 Free 上游并发封顶为 4，又防止单个 Free 账号刷爆 `ai-free` 队列 |
 | **Machine 规格** | 所有 6 个 I/O 密集型 AI Task 统一 **`small-1x`**（0.5 vCPU / 0.5 GB RAM）；严禁给 LLM 任务配大内存 Machine | 最低云托管算力单价（Hobby $10/月额度可覆盖数万次 I/O 任务） |
 | **`maxDuration`** | 图表/聚类/生图 `180s`；长文合成/整篇生成 `240s`；`llm-complete` 子任务 `90s`；`trigger.config.ts` 全局保底 `300s` | 杜绝死循环与僵尸进程烧干额度（`AC-DW-10`） |
 | **重试策略** | `retry: { maxAttempts: 3, factor: 2, minTimeoutInMs: 1500, maxTimeoutInMs: 30000, randomize: true }`；对 OpenRouter `400`/`401`/`403` 抛出 `AbortTaskRunError` 立即终止不重试；仅对 `429`/`5xx`/网络超时退避重试 | 满足 `AC-DW-02`（429 自动恢复不重扣）且避免无效重试 |
