@@ -11,6 +11,11 @@ export const AI_QUEUE_CONCURRENCY_LIMITS = {
   'ai-image': 4,
 } as const;
 
+export const LLM_QUEUE_CONCURRENCY_LIMITS = {
+  'llm-premium': 10,
+  'llm-free': 4,
+} as const;
+
 export const TOTAL_AI_QUEUE_CONCURRENCY =
   AI_QUEUE_CONCURRENCY_LIMITS['ai-premium'] +
   AI_QUEUE_CONCURRENCY_LIMITS['ai-free'] +
@@ -32,4 +37,24 @@ export const aiFreeQueue = queue({
 export const aiImageQueue = queue({
   name: 'ai-image',
   concurrencyLimit: AI_QUEUE_CONCURRENCY_LIMITS['ai-image'],
+});
+
+/**
+ * Shared global OpenRouter LLM concurrency gate for Premium subtasks.
+ * Intentionally invoked WITHOUT per-user `concurrencyKey` so Trigger.dev enforces
+ * a true global cap across all Premium runs even while parent runs are paused.
+ */
+export const llmPremiumQueue = queue({
+  name: 'llm-premium',
+  concurrencyLimit: LLM_QUEUE_CONCURRENCY_LIMITS['llm-premium'],
+});
+
+/**
+ * Shared global OpenRouter LLM concurrency gate for Free subtasks.
+ * Intentionally invoked WITHOUT per-user `concurrencyKey` so Free bursts can never
+ * bypass `ai-free` when parent runs pause on `triggerAndWait`.
+ */
+export const llmFreeQueue = queue({
+  name: 'llm-free',
+  concurrencyLimit: LLM_QUEUE_CONCURRENCY_LIMITS['llm-free'],
 });

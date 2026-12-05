@@ -4,6 +4,7 @@ import {
   createTriggerWorkflowRuntime,
   executeBoardAiSynthesizeArticleWorkflow,
   handleTriggerTaskFailure,
+  resolveTriggerRunIsPremium,
   type WorkflowExecutionResult,
 } from '../lib/workflowCore';
 import { DEFAULT_AI_RETRY_POLICY } from './llmSubtasks';
@@ -19,8 +20,12 @@ export const boardAiSynthesizeArticleTask = task({
   ...BOARD_AI_SYNTHESIZE_ARTICLE_TASK_CONFIG,
   run: async (
     payload: BoardAiSynthesizeArticleJobPayload,
+    { ctx },
   ): Promise<WorkflowExecutionResult> => {
-    return executeBoardAiSynthesizeArticleWorkflow(payload, createTriggerWorkflowRuntime());
+    return executeBoardAiSynthesizeArticleWorkflow(
+      payload,
+      createTriggerWorkflowRuntime({ isPremium: resolveTriggerRunIsPremium(payload, ctx) }),
+    );
   },
   onFailure: async ({ payload, error }) => {
     await handleTriggerTaskFailure(payload.jobId, error);

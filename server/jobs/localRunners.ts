@@ -21,10 +21,12 @@ import {
 import {
   callOpenRouterChat,
   callOpenRouterImage,
+  normalizeImageUrlToDataUrl,
   OpenRouterRetryableError,
   type OpenRouterChatResult,
   type OpenRouterImageResult,
 } from '../../trigger/lib/openRouterClient';
+import { validateLlmCompletionOutput } from '../../trigger/tasks/llmSubtasks';
 import {
   classifyTaskError,
   executeArticleGenerateDocumentWorkflow,
@@ -47,6 +49,86 @@ const DEFAULT_MAX_PARENT_ATTEMPTS = 3;
 const DEFAULT_MAX_SUBTASK_ATTEMPTS = 3;
 const DEFAULT_RETRY_BASE_DELAY_MS = 1500;
 const MAX_RETRY_DELAY_MS = 30_000;
+const TRANSIENT_IMAGE_CACHE_TTL_MS = 60_000;
+
+type TransientImageCacheEntry = {
+  value: OpenRouterImageResult;
+  expiresAt: number;
+  timer?: ReturnType<typeof setTimeout>;
+};
+
+const transientImageCache = new Map<string, TransientImageCacheEntry>();
+
+function setTransientImageCache(
+  key: string,
+  value: OpenRouterImageResult,
+  ttlMs = TRANSIENT_IMAGE_CACHE_TTL_MS,
+): void {
+  const existing = transientImageCache.get(key);
+  if (existing?.timer) {
+    clearTimeout(existing.timer);
+  }
+  const timer = setTimeout(() => {
+    transientImageCache.delete(key);
+  }, ttlMs);
+  if (typeof timer.unref === 'function') {
+    timer.unref();
+  }
+  transientImageCache.set(key, {
+    value,
+    expiresAt: Date.now() + ttlMs,
+    timer,
+  });
+}
+
+function getTransientImageCache(key: string): OpenRouterImageResult | undefined {
+  const entry = transientImageCache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    if (entry.timer) clearTimeout(entry.timer);
+    transientImageCache.delete(key);
+    return undefined;
+  }
+  return entry.value;
+}
+
+function deleteTransientImageCache(key: string): void {
+  const entry = transientImageCache.get(key);
+  if (!entry) return;
+  if (entry.timer) clearTimeout(entry.timer);
+  transientImageCache.delete(key);
+}
+
+function buildLightweightImageArtifactMetadata(result: OpenRouterImageResult): {
+  cachedInMemory: true;
+  mimeType: string;
+  sizeBytes: number;
+  model: string;
+} {
+  const raw = typeof result.imageUrl === 'string' ? result.imageUrl.trim() : '';
+  const match = /^data:([^;]+);base64,/i.exec(raw);
+  const mimeType = match ? match[1].toLowerCase() : 'image/png';
+  const base64Body = match ? raw.slice(match[0].length) : '';
+  const sizeBytes = base64Body
+    ? Math.floor((base64Body.replace(/=+$/, '').length * 3) / 4)
+    : Buffer.byteLength(raw, 'utf8');
+  return {
+    cachedInMemory: true,
+    mimeType,
+    sizeBytes,
+    model: result.model,
+  };
+}
+
+function isImageCheckpointValue(key: string, value: unknown): value is OpenRouterImageResult {
+  if (key.startsWith('img:')) return true;
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as { imageUrl?: unknown };
+  return (
+    typeof candidate.imageUrl === 'string' &&
+    /^data:image\//i.test(candidate.imageUrl.trim())
+  );
+}
 
 export type LocalRunnerInternalApi = {
   fetchJobContext: (jobId: string) => Promise<InternalJobContextResponse>;
@@ -70,6 +152,7 @@ export type LocalRunnersDeps = {
   api: LocalRunnerInternalApi;
   callOpenRouterChat?: typeof callOpenRouterChat;
   callOpenRouterImage?: typeof callOpenRouterImage;
+  fetchRemoteImage?: typeof fetch;
   uploadPresignedAsset?: WorkflowRuntime['uploadPresignedAsset'];
   onPreviewText?: (jobId: string, chunk: string) => void | Promise<void>;
   /** Maximum attempts for parent workflow retries on transient Step 2/3 failures (default: 3). */
@@ -130,6 +213,9 @@ function readPersistedCheckpoint<T>(
   if (!stepArtifacts || typeof stepArtifacts !== 'object') return undefined;
   const candidate = stepArtifacts[`checkpoint:${key}`];
   if (candidate && typeof candidate === 'object') {
+    if ((candidate as { cachedInMemory?: unknown }).cachedInMemory === true) {
+      return undefined;
+    }
     return candidate as T;
   }
   return undefined;
@@ -187,6 +273,7 @@ export function createLocalJobHandler(
     // across Step 3 retries without re-invoking OpenRouter (`AC-DW-01`).
     const checkpoints = deps.checkpointStore ?? new Map<string, unknown>();
     const waitpointsByKey = new Map<string, WaitpointHandle>();
+    const createdImageCacheKeys = new Set<string>();
     let cachedContextArtifacts: Record<string, unknown> | null = null;
     let lastProgress: AiJobMetadataProgress | null = null;
 
@@ -195,6 +282,22 @@ export function createLocalJobHandler(
       key: string,
       value: unknown,
     ): Promise<void> => {
+      if (isImageCheckpointValue(key, value)) {
+        // Never persist multi-MB base64 `data:image/...` strings into Postgres `step_artifacts`.
+        checkpoints.set(key, value);
+        setTransientImageCache(key, value);
+        createdImageCacheKeys.add(key);
+        if (!deps.api.updateJobProgress || !lastProgress) return;
+        try {
+          await deps.api.updateJobProgress(jobId, lastProgress, {
+            [`checkpoint:${key}`]: buildLightweightImageArtifactMetadata(value),
+          });
+        } catch {
+          // Non-fatal: transient in-memory cache remains authoritative for current run retries
+        }
+        return;
+      }
+
       checkpoints.set(key, value);
       if (!deps.api.updateJobProgress || !lastProgress) return;
       try {
@@ -226,6 +329,8 @@ export function createLocalJobHandler(
         }
       },
       uploadPresignedAsset: deps.uploadPresignedAsset,
+      fetchRemoteImage: deps.fetchRemoteImage,
+      isPremium: localCtx.isPremium,
       isCanceled: () => localCtx.isCanceled(),
       callLlmComplete: async (params) => {
         const cached =
@@ -235,8 +340,17 @@ export function createLocalJobHandler(
             params.idempotencyKey,
           );
         if (cached) {
-          checkpoints.set(params.idempotencyKey, cached);
-          return cached;
+          let cachedValid = true;
+          try {
+            validateLlmCompletionOutput(cached.content, params.responseValidation);
+          } catch {
+            cachedValid = false;
+          }
+          if (cachedValid) {
+            checkpoints.set(params.idempotencyKey, cached);
+            return cached;
+          }
+          checkpoints.delete(params.idempotencyKey);
         }
 
         let lastError: unknown;
@@ -260,6 +374,7 @@ export function createLocalJobHandler(
                   }
                 : {}),
             });
+            validateLlmCompletionOutput(result.content, params.responseValidation);
             await persistCheckpointArtifact(params.jobId, params.idempotencyKey, result);
             return result;
           } catch (err) {
@@ -283,13 +398,19 @@ export function createLocalJobHandler(
         );
       },
       callLlmGenerateImage: async (params) => {
+        const cachedFromMap = checkpoints.get(params.idempotencyKey) as
+          | OpenRouterImageResult
+          | undefined;
         const cached =
-          (checkpoints.get(params.idempotencyKey) as OpenRouterImageResult | undefined) ??
+          (cachedFromMap && typeof cachedFromMap.imageUrl === 'string' && cachedFromMap.imageUrl
+            ? cachedFromMap
+            : undefined) ??
+          getTransientImageCache(params.idempotencyKey) ??
           readPersistedCheckpoint<OpenRouterImageResult>(
             cachedContextArtifacts,
             params.idempotencyKey,
           );
-        if (cached) {
+        if (cached && typeof cached.imageUrl === 'string' && cached.imageUrl.trim()) {
           checkpoints.set(params.idempotencyKey, cached);
           return cached;
         }
@@ -300,12 +421,19 @@ export function createLocalJobHandler(
             throw new AbortTaskRunError('Local job canceled before image generation');
           }
           try {
-            const result = await imageFn({
+            const rawResult = await imageFn({
               prompt: params.prompt,
               size: params.size,
               model: params.model,
               timeoutMs: params.timeoutMs,
             });
+            const normalized = await normalizeImageUrlToDataUrl(rawResult.imageUrl, {
+              fetchImpl: deps.fetchRemoteImage,
+            });
+            const result: OpenRouterImageResult = {
+              imageUrl: normalized.dataUrl,
+              model: rawResult.model,
+            };
             await persistCheckpointArtifact(params.jobId, params.idempotencyKey, result);
             return result;
           } catch (err) {
@@ -347,18 +475,8 @@ export function createLocalJobHandler(
     };
 
     let lastParentError: unknown;
-    for (let parentAttempt = 1; parentAttempt <= maxParentAttempts; parentAttempt += 1) {
-      if (localCtx.isCanceled()) {
-        return {
-          jobId: localCtx.jobId,
-          taskType,
-          status: 'canceled',
-        };
-      }
-
-      try {
-        return await runWorkflowByTaskType(taskType, payload, runtime);
-      } catch (err) {
+    try {
+      for (let parentAttempt = 1; parentAttempt <= maxParentAttempts; parentAttempt += 1) {
         if (localCtx.isCanceled()) {
           return {
             jobId: localCtx.jobId,
@@ -366,32 +484,48 @@ export function createLocalJobHandler(
             status: 'canceled',
           };
         }
-        lastParentError = err;
-        if (err instanceof AbortTaskRunError || parentAttempt >= maxParentAttempts) {
-          break;
+
+        try {
+          return await runWorkflowByTaskType(taskType, payload, runtime);
+        } catch (err) {
+          if (localCtx.isCanceled()) {
+            return {
+              jobId: localCtx.jobId,
+              taskType,
+              status: 'canceled',
+            };
+          }
+          lastParentError = err;
+          if (err instanceof AbortTaskRunError || parentAttempt >= maxParentAttempts) {
+            break;
+          }
+          await sleepWithAbort(
+            computeBackoffMs(parentAttempt, retryBaseDelayMs, err),
+            localCtx.signal,
+          );
         }
-        await sleepWithAbort(
-          computeBackoffMs(parentAttempt, retryBaseDelayMs, err),
-          localCtx.signal,
-        );
+      }
+
+      if (!localCtx.isCanceled()) {
+        const { errorCode, errorMessage } = classifyTaskError(lastParentError);
+        try {
+          await deps.api.reportJobFailure(localCtx.jobId, {
+            errorCode,
+            errorMessage,
+            targetStatus: 'refunded',
+            stepCode: 'failed',
+          });
+        } catch {
+          // Best-effort refund callback in local mode
+        }
+      }
+
+      throw lastParentError;
+    } finally {
+      for (const key of createdImageCacheKeys) {
+        deleteTransientImageCache(key);
       }
     }
-
-    if (!localCtx.isCanceled()) {
-      const { errorCode, errorMessage } = classifyTaskError(lastParentError);
-      try {
-        await deps.api.reportJobFailure(localCtx.jobId, {
-          errorCode,
-          errorMessage,
-          targetStatus: 'refunded',
-          stepCode: 'failed',
-        });
-      } catch {
-        // Best-effort refund callback in local mode
-      }
-    }
-
-    throw lastParentError;
   };
 }
 
@@ -422,7 +556,7 @@ export function createLocalInternalApiFromRoutes(
   options: LocalInternalApiFromRoutesOptions,
 ): LocalRunnerInternalApi {
   const prefix = (options.pathPrefix ?? '').replace(/\/+$/, '');
-  const secret = options.secret;
+  const secret = options.secret.trim();
 
   async function invoke<TResponse>(
     method: 'GET' | 'POST',
@@ -486,8 +620,12 @@ export function createLocalInternalApiFromRoutes(
     if (
       response.status === 400 ||
       response.status === 401 ||
+      response.status === 402 ||
       response.status === 403 ||
-      response.status === 404
+      response.status === 404 ||
+      response.status === 409 ||
+      response.status === 413 ||
+      response.status === 422
     ) {
       throw new AbortTaskRunError(
         `Local internal API ${method} ${pathWithQuery} failed (${response.status}): ${detail}`,

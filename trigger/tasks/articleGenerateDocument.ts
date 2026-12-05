@@ -4,6 +4,7 @@ import {
   createTriggerWorkflowRuntime,
   executeArticleGenerateDocumentWorkflow,
   handleTriggerTaskFailure,
+  resolveTriggerRunIsPremium,
   type WorkflowExecutionResult,
 } from '../lib/workflowCore';
 import { DEFAULT_AI_RETRY_POLICY } from './llmSubtasks';
@@ -19,8 +20,12 @@ export const articleGenerateDocumentTask = task({
   ...ARTICLE_GENERATE_DOCUMENT_TASK_CONFIG,
   run: async (
     payload: ArticleGenerateDocumentJobPayload,
+    { ctx },
   ): Promise<WorkflowExecutionResult> => {
-    return executeArticleGenerateDocumentWorkflow(payload, createTriggerWorkflowRuntime());
+    return executeArticleGenerateDocumentWorkflow(
+      payload,
+      createTriggerWorkflowRuntime({ isPremium: resolveTriggerRunIsPremium(payload, ctx) }),
+    );
   },
   onFailure: async ({ payload, error }) => {
     await handleTriggerTaskFailure(payload.jobId, error);

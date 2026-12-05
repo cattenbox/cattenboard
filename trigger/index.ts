@@ -35,6 +35,9 @@ export {
   aiImageQueue,
   aiPremiumQueue,
   AI_QUEUE_CONCURRENCY_LIMITS,
+  llmFreeQueue,
+  llmPremiumQueue,
+  LLM_QUEUE_CONCURRENCY_LIMITS,
   TOTAL_AI_QUEUE_CONCURRENCY,
 } from './queues';
 export { aiTextStream, updateRunProgress } from './streams';

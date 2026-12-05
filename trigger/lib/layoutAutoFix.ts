@@ -1,8 +1,14 @@
 import {
   checkBoardLayout,
+  computeShapeAabb,
   type LayoutCheckShapeInput,
 } from '../../server/lib/boardLayoutCheck';
-import type { BoardLayoutCheckReport, LayoutRect } from '../../shared/boardLayout';
+import {
+  NODE_OVERLAP_RATIO_THRESHOLD,
+  NODE_SEPARATION_GAP_PX,
+  type BoardLayoutCheckReport,
+  type LayoutRect,
+} from '../../shared/boardLayout';
 import type { BoardShape } from '../../src/types';
 
 export type LayoutAutoFixOptions = {
@@ -64,12 +70,12 @@ function indexShapesById(shapes: MutableShapeRecord[]): Map<string, MutableShape
 function applyDanglingConnectorFixes(
   shapes: MutableShapeRecord[],
   report: BoardLayoutCheckReport,
-): { shapes: MutableShapeRecord[]; fixes: number } {
+  byId: Map<string, MutableShapeRecord>,
+): { shapes: MutableShapeRecord[]; fixes: number; removed: number } {
   const danglingIssues = report.issues.filter((i) => i.code === 'dangling_connector');
-  if (danglingIssues.length === 0) return { shapes, fixes: 0 };
+  if (danglingIssues.length === 0) return { shapes, fixes: 0, removed: 0 };
 
-  const byId = indexShapesById(shapes);
-  const removeIds = new Set<string>();
+  const removedShapes = new Set<MutableShapeRecord>();
   let fixes = 0;
 
   for (const issue of danglingIssues) {
@@ -90,7 +96,8 @@ function applyDanglingConnectorFixes(
 
     // Remove completely broken connectors (both endpoints bound & missing, or missing valid points)
     if ((startMissing && endMissing) || !hasValidPoints) {
-      removeIds.add(connectorId);
+      removedShapes.add(connector);
+      byId.delete(connectorId);
       fixes += 1;
       continue;
     }
@@ -109,23 +116,21 @@ function applyDanglingConnectorFixes(
     }
   }
 
-  if (removeIds.size === 0) return { shapes, fixes };
+  if (removedShapes.size === 0) return { shapes, fixes, removed: 0 };
 
-  const remaining = shapes.filter((shape, idx) => {
-    const id = readOptionalTrimmedString(shape.id) ?? `shape-${idx}`;
-    return !removeIds.has(id);
-  });
-  return { shapes: remaining, fixes };
+  // Filter by exact object reference rather than array index so remaining shapes
+  // (including shapes without explicit IDs) never suffer shifted index lookups.
+  const remaining = shapes.filter((shape) => !removedShapes.has(shape));
+  return { shapes: remaining, fixes, removed: removedShapes.size };
 }
 
 function applyAspectRatioFixes(
-  shapes: MutableShapeRecord[],
+  byId: Map<string, MutableShapeRecord>,
   report: BoardLayoutCheckReport,
 ): number {
   const aspectIssues = report.issues.filter((i) => i.code === 'extreme_aspect_ratio');
   if (aspectIssues.length === 0) return 0;
 
-  const byId = indexShapesById(shapes);
   let fixes = 0;
 
   for (const issue of aspectIssues) {
@@ -151,13 +156,12 @@ function applyAspectRatioFixes(
 }
 
 function applyTextOverflowFixes(
-  shapes: MutableShapeRecord[],
+  byId: Map<string, MutableShapeRecord>,
   report: BoardLayoutCheckReport,
 ): number {
   const overflowIssues = report.issues.filter((i) => i.code === 'text_overflow');
   if (overflowIssues.length === 0) return 0;
 
-  const byId = indexShapesById(shapes);
   let fixes = 0;
 
   for (const issue of overflowIssues) {
@@ -182,32 +186,120 @@ function applyTextOverflowFixes(
   return fixes;
 }
 
+type OverlapMetrics = {
+  count: number;
+  totalArea: number;
+};
+
+function computeOverlapMetrics(report: BoardLayoutCheckReport): OverlapMetrics {
+  let count = 0;
+  let totalArea = 0;
+  for (const issue of report.issues) {
+    if (issue.code === 'node_overlap') {
+      count += 1;
+      totalArea += issue.overlapArea ?? 0;
+    }
+  }
+  return { count, totalArea };
+}
+
+function isStrictOverlapImprovement(before: OverlapMetrics, after: OverlapMetrics): boolean {
+  if (after.count < before.count) return true;
+  if (after.count === before.count && after.totalArea < before.totalArea) return true;
+  return false;
+}
+
+/**
+ * Monotonic sweep overlap resolver: sorts content nodes by `(y, x, id)` and ALWAYS pushes
+ * the lower/rightward overlapping node forward (`+dy` or `+dx`) rather than pushing a
+ * middle node backward into an earlier node, eliminating 3-node sandwich oscillation.
+ */
 function applyNodeOverlapFixes(
   shapes: MutableShapeRecord[],
   report: BoardLayoutCheckReport,
+  scopeFrameId?: string,
 ): number {
   const overlapIssues = report.issues.filter((i) => i.code === 'node_overlap');
   if (overlapIssues.length === 0) return 0;
 
   const byId = indexShapesById(shapes);
-  // Translate each overlapping second shape at most once per sub-pass to avoid oscillation/overshoot.
-  const translatedIds = new Set<string>();
+  const overlappingIds = new Set<string>();
+  for (const issue of overlapIssues) {
+    for (const id of issue.shapeIds) {
+      overlappingIds.add(id);
+    }
+  }
+
+  type SweepNode = {
+    id: string;
+    shape: MutableShapeRecord;
+    aabb: NonNullable<ReturnType<typeof computeShapeAabb>>;
+  };
+
+  const nodes: SweepNode[] = [];
+  for (const [id, shape] of byId.entries()) {
+    const type = readOptionalTrimmedString(shape.type) ?? '';
+    if (type === 'frame' || type === 'connector' || type === 'pen') continue;
+    if (!isFiniteNumber(shape.x) || !isFiniteNumber(shape.y)) continue;
+
+    if (scopeFrameId !== undefined) {
+      const shapeFrameId = readOptionalTrimmedString(shape.frameId);
+      if (shapeFrameId !== scopeFrameId && !overlappingIds.has(id)) {
+        continue;
+      }
+    }
+
+    const aabb = computeShapeAabb(shape);
+    if (!aabb || aabb.area <= 0) continue;
+    nodes.push({ id, shape, aabb });
+  }
+
+  if (nodes.length < 2) return 0;
+
+  nodes.sort((a, b) => {
+    if (a.aabb.top !== b.aabb.top) return a.aabb.top - b.aabb.top;
+    if (a.aabb.left !== b.aabb.left) return a.aabb.left - b.aabb.left;
+    return a.id.localeCompare(b.id);
+  });
+
   let fixes = 0;
 
-  for (const issue of overlapIssues) {
-    const targetId = issue.shapeIds[1];
-    const translate = issue.suggestion.translate;
-    if (!targetId || !translate) continue;
-    if (translatedIds.has(targetId)) continue;
-    if (translate.dx === 0 && translate.dy === 0) continue;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const first = nodes[i];
+    const boxA = first.aabb;
 
-    const shape = byId.get(targetId);
-    if (!shape || !isFiniteNumber(shape.x) || !isFiniteNumber(shape.y)) continue;
+    for (let j = i + 1; j < nodes.length; j += 1) {
+      const second = nodes[j];
+      const boxB = second.aabb;
 
-    shape.x = shape.x + translate.dx;
-    shape.y = shape.y + translate.dy;
-    translatedIds.add(targetId);
-    fixes += 1;
+      const interW = Math.min(boxA.right, boxB.right) - Math.max(boxA.left, boxB.left);
+      const interH = Math.min(boxA.bottom, boxB.bottom) - Math.max(boxA.top, boxB.top);
+      if (interW <= 0 || interH <= 0) continue;
+
+      const overlapArea = interW * interH;
+      const minArea = Math.min(boxA.area, boxB.area);
+      if (minArea <= 0) continue;
+
+      const overlapRatio = overlapArea / minArea;
+      if (overlapRatio <= NODE_OVERLAP_RATIO_THRESHOLD) continue;
+
+      // Always push monotonically forward (+dy or +dx) along the sweep direction so
+      // sandwiched middle nodes never ping-pong backward into upper/leftward nodes.
+      const pushDown = Math.max(1, Math.ceil(boxA.bottom + NODE_SEPARATION_GAP_PX - boxB.top));
+      const pushRight = Math.max(1, Math.ceil(boxA.right + NODE_SEPARATION_GAP_PX - boxB.left));
+
+      if (pushDown <= pushRight) {
+        second.shape.y = (second.shape.y as number) + pushDown;
+      } else {
+        second.shape.x = (second.shape.x as number) + pushRight;
+      }
+
+      const updatedAabb = computeShapeAabb(second.shape);
+      if (updatedAabb) {
+        second.aabb = updatedAabb;
+      }
+      fixes += 1;
+    }
   }
 
   return fixes;
@@ -314,22 +406,36 @@ export function autoFixBoardLayout<TShape extends LayoutCheckShapeInput = BoardS
 
     // 1. Clean up dangling connectors, degenerate/extreme aspect ratios, and text overflow first
     //    so downstream overlap and frame containment checks operate on final node dimensions.
-    const connectorResult = applyDanglingConnectorFixes(working, currentReport);
+    //    Build a single ID map BEFORE removing connectors so shapes without explicit IDs
+    //    keep exact report identity even when earlier connectors are removed.
+    const preRemovalById = indexShapesById(working);
+    const connectorResult = applyDanglingConnectorFixes(working, currentReport, preRemovalById);
     working = connectorResult.shapes;
     passFixes += connectorResult.fixes;
-    passFixes += applyAspectRatioFixes(working, currentReport);
-    passFixes += applyTextOverflowFixes(working, currentReport);
+    passFixes += applyAspectRatioFixes(preRemovalById, currentReport);
+    passFixes += applyTextOverflowFixes(preRemovalById, currentReport);
 
     if (passFixes > 0) {
       currentReport = checkBoardLayout(working, checkOptions);
     }
 
-    // 2. Iteratively separate overlapping nodes (up to 3 inner steps per pass for 3+ clusters).
-    for (let overlapStep = 0; overlapStep < 3 && currentReport.countsByCode.node_overlap > 0; overlapStep += 1) {
-      const overlapFixes = applyNodeOverlapFixes(working, currentReport);
+    // 2. Iteratively separate overlapping nodes monotonically along (y, x), keeping each step's
+    //    coordinate mutations ONLY if total overlap count or overlap area strictly improved.
+    for (let overlapStep = 0; overlapStep < 6 && currentReport.countsByCode.node_overlap > 0; overlapStep += 1) {
+      const snapshotBefore = working.map(cloneShapeRecord);
+      const beforeMetrics = computeOverlapMetrics(currentReport);
+      const overlapFixes = applyNodeOverlapFixes(working, currentReport, options.frameId);
       if (overlapFixes === 0) break;
+
+      const nextReport = checkBoardLayout(working, checkOptions);
+      const afterMetrics = computeOverlapMetrics(nextReport);
+      if (!isStrictOverlapImprovement(beforeMetrics, afterMetrics)) {
+        working = snapshotBefore;
+        break;
+      }
+
       passFixes += overlapFixes;
-      currentReport = checkBoardLayout(working, checkOptions);
+      currentReport = nextReport;
     }
 
     // 3. Expand parent frames to enclose resized and shifted children (or clear orphaned frameIds).

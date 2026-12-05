@@ -4,6 +4,7 @@ import {
   createTriggerWorkflowRuntime,
   executeAssetGenerateImageWorkflow,
   handleTriggerTaskFailure,
+  resolveTriggerRunIsPremium,
   type WorkflowExecutionResult,
 } from '../lib/workflowCore';
 import { aiImageQueue } from '../queues';
@@ -19,8 +20,11 @@ export const ASSET_GENERATE_IMAGE_TASK_CONFIG = {
 
 export const assetGenerateImageTask = task({
   ...ASSET_GENERATE_IMAGE_TASK_CONFIG,
-  run: async (payload: AssetGenerateImageJobPayload): Promise<WorkflowExecutionResult> => {
-    return executeAssetGenerateImageWorkflow(payload, createTriggerWorkflowRuntime());
+  run: async (payload: AssetGenerateImageJobPayload, { ctx }): Promise<WorkflowExecutionResult> => {
+    return executeAssetGenerateImageWorkflow(
+      payload,
+      createTriggerWorkflowRuntime({ isPremium: resolveTriggerRunIsPremium(payload, ctx) }),
+    );
   },
   onFailure: async ({ payload, error }) => {
     await handleTriggerTaskFailure(payload.jobId, error);
