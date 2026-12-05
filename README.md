@@ -104,6 +104,11 @@ The API runs at `http://localhost:8787`.
 | `OPENROUTER_IMAGE_MODALITIES` | No | API runtime | Usually `image`. Use `image,text` only for models that support both output modalities. |
 | `OPENROUTER_SITE_URL` | No | API runtime | Public site URL sent to OpenRouter. |
 | `OPENROUTER_APP_NAME` | No | API runtime | App name sent to OpenRouter. |
+| `TRIGGER_PROJECT_REF` | No | Trigger.dev CLI | Trigger.dev v4 Cloud project ref (defaults to `proj_soxkusdbwzervhwmumtb`). |
+| `TRIGGER_SECRET_KEY` | No | API runtime | Trigger.dev v4 secret key (`tr_prod_...` / `tr_dev_...`). Leave unset in local dev to use the zero-key in-process `LocalAsyncJobDispatcher` fallback automatically. |
+| `TRIGGER_INTERNAL_WEBHOOK_SECRET` | With Trigger | API + Trigger worker | Shared HMAC-SHA256 secret signing internal `/api/internal/ai-jobs/*` callbacks (`>= 16` chars). |
+| `INTERNAL_CALLBACK_BASE_URL` | With Trigger | Trigger worker | Base URL for Trigger.dev worker callbacks to the Hono API (e.g. `https://whiteboard-api.cattenbox.com`). |
+| `TRIGGER_API_URL` | No | API runtime & Frontend | Trigger.dev Realtime API origin (defaults to `https://api.trigger.dev`). |
 
 Do not commit `.env`. Use `.env.example` as the public template.
 

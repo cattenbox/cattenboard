@@ -279,6 +279,10 @@ export class LocalAsyncJobDispatcher implements JobDispatcher {
     this.instanceHandlers.delete(taskType);
   }
 
+  hasHandler(taskType: AiJobTaskType): boolean {
+    return this.resolveHandler(taskType) !== undefined;
+  }
+
   private resolveHandler(taskType: AiJobTaskType): LocalJobHandler | undefined {
     const local = this.instanceHandlers.get(taskType);
     if (local) return local;

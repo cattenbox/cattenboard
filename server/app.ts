@@ -13,7 +13,13 @@ import { logger } from './logger';
 import { rateLimit, readTrustedProxyHops } from './rateLimit';
 import { DOCUMENT_BODY_LIMIT, requestBodyLimit } from './bodyLimits';
 import { securityHeaders } from './securityHeaders';
-import { aiUsageRefund } from './lib/services';
+import { aiUsageRefund, jobDispatcher } from './lib/services';
+import { LocalAsyncJobDispatcher } from './jobs/dispatcher';
+import {
+  createEphemeralLocalInternalSecret,
+  createLocalInternalApiFromRoutes,
+  registerAllLocalJobRunners,
+} from './jobs/localRunners';
 import { billingRoutes } from './routes/billing';
 import { workspacesRoutes } from './routes/workspaces';
 import { agentsRoutes } from './routes/agents';
@@ -30,7 +36,7 @@ import { boardCommentsRoutes } from './routes/boardComments';
 import { boardDraftsRoutes } from './routes/boardDrafts';
 import { collaborationRoutes } from './routes/collaboration';
 import { aiJobsRoutes } from './routes/aiJobs';
-import { internalAiJobsRoutes } from './routes/internalAiJobs';
+import { createInternalAiJobsRoutes, internalAiJobsRoutes } from './routes/internalAiJobs';
 
 // Block automated scanner probes before they hit CORS, rate-limit, or auth.
 // These paths never exist in our app; early-returning avoids Sentry noise.
@@ -179,7 +185,38 @@ export type CreateAppOptions = {
   findPublicBoard?: (shareId: string) => Promise<{ name: string; publicShareId: string } | null>;
 };
 
+let defaultLocalRunnersWired = false;
+
+/**
+ * Automatically wires all 6 in-process Durable AI job runners onto the default
+ * `LocalAsyncJobDispatcher` when `TRIGGER_SECRET_KEY` is not set (`AC-DW-09`).
+ * Uses a dedicated local-only HMAC secret so local dev works with zero Trigger env vars.
+ */
+export function ensureDefaultLocalJobRunnersRegistered(): void {
+  if (defaultLocalRunnersWired) return;
+  if (!(jobDispatcher instanceof LocalAsyncJobDispatcher)) return;
+  if (jobDispatcher.hasHandler('board-ai-generate')) {
+    defaultLocalRunnersWired = true;
+    return;
+  }
+
+  const localSecret = createEphemeralLocalInternalSecret();
+  const localInternalRouter = createInternalAiJobsRoutes({
+    getSecret: () => localSecret,
+  });
+  const localApi = createLocalInternalApiFromRoutes(localInternalRouter, {
+    secret: localSecret,
+  });
+
+  registerAllLocalJobRunners({
+    dispatcher: jobDispatcher,
+    api: localApi,
+  });
+  defaultLocalRunnersWired = true;
+}
+
 export function createApp(options: CreateAppOptions = {}) {
+  ensureDefaultLocalJobRunnersRegistered();
   const distDir = options.distDir ?? './dist';
   const indexHtmlPath = join(distDir, 'index.html');
 

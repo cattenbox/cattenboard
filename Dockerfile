@@ -35,6 +35,7 @@ RUN bun install --frozen-lockfile --production
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/shared ./shared
 COPY server ./server
+COPY trigger ./trigger
 COPY scripts ./scripts
 COPY drizzle ./drizzle
 COPY drizzle.config.ts ./

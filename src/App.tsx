@@ -470,6 +470,9 @@ export function App() {
       },
       onDraftEvent: (event: DraftEventControlEvent) => {
         setActiveDrafts((prev) => applyDraftEventToList(prev, event));
+        if (event.action === 'merged' || event.action === 'discarded') {
+          finalizeAiJobsForDraftRef.current(event.draft.draftId);
+        }
         if (activeDraftIdRef.current && event.draft.draftId === activeDraftIdRef.current) {
           if (event.action === 'merged' || event.action === 'discarded') {
             setDraftReviewOpen(false);
@@ -873,8 +876,10 @@ export function App() {
   const aiJobSettledHandlerRef = useRef<AiJobSettledListener>(() => {});
   const pendingAutoOpenNewBoardJobIdsRef = useRef<Set<string>>(new Set());
   const pendingImageInsertJobIdsRef = useRef<Set<string>>(new Set());
+  const finalizeAiJobsForDraftRef = useRef<(draftId: string) => void>(() => {});
 
   const {
+    allJobs: allTrackedAiJobs,
     activeStreamingJobs,
     capsuleJobs: aiJobCapsuleItems,
     cancelingJobIds: aiJobCancelingIds,
@@ -883,6 +888,7 @@ export function App() {
     updateLiveOverlay,
     cancelTrackedJob,
     dismissTrackedJob,
+    refreshActiveJobs: refreshActiveAiJobs,
     getTrackedJob,
     invokeRetryForJob,
     subscribeJobSettled: subscribeAiJobSettled,
@@ -897,6 +903,15 @@ export function App() {
     canCancel: !collabReadOnly,
     onJobSettled: (job, meta) => aiJobSettledHandlerRef.current(job, meta),
   });
+
+  finalizeAiJobsForDraftRef.current = (targetDraftId: string) => {
+    for (const job of allTrackedAiJobs) {
+      if (job.draftId === targetDraftId && job.status === 'waiting_review') {
+        dismissTrackedJob(job.jobId);
+      }
+    }
+    void refreshActiveAiJobs();
+  };
 
   const handlePreviewVersionDiff = useCallback(
     (version: BoardVersionSummary, targetSnapshot: BoardSnapshot) => {
@@ -1017,18 +1032,38 @@ export function App() {
     [],
   );
 
+  const undoDirectAiWrite = useCallback(
+    (addedShapeIds?: readonly string[]) => {
+      const ids = Array.isArray(addedShapeIds)
+        ? addedShapeIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+        : [];
+      if (ids.length > 0) {
+        const removeSet = new Set(ids);
+        const current = getShapes();
+        const filtered = current.filter((shape) => !removeSet.has(shape.id));
+        if (filtered.length !== current.length) {
+          commitShapes(filtered);
+          setSelectedId(undefined);
+          return;
+        }
+      }
+      if (undoHistory()) setSelectedId(undefined);
+    },
+    [commitShapes, getShapes, setSelectedId, undoHistory],
+  );
+
   const showAiDirectWriteUndoToast = useCallback(
-    (message: string) => {
+    (message: string, addedShapeIds?: readonly string[]) => {
       toast.success(message, {
         action: {
           label: tRef.current.draftUndoAction,
           onClick: () => {
-            if (undoHistory()) setSelectedId(undefined);
+            undoDirectAiWrite(addedShapeIds);
           },
         },
       });
     },
-    [setSelectedId, undoHistory],
+    [undoDirectAiWrite],
   );
 
   const handleMergeActiveDraft = useCallback(async () => {
@@ -1083,6 +1118,7 @@ export function App() {
       setActiveDrafts((prev) =>
         prev.filter((item) => item.draftId !== activeDraftDetail.draftId),
       );
+      finalizeAiJobsForDraftRef.current(activeDraftDetail.draftId);
       handleExitDraftReview();
       notify(tRef.current.draftMergedSuccess, 'success');
       void refreshActiveDrafts(boardId);
@@ -1177,6 +1213,7 @@ export function App() {
       setActiveDrafts((prev) =>
         prev.filter((item) => item.draftId !== activeDraftDetail.draftId),
       );
+      finalizeAiJobsForDraftRef.current(activeDraftDetail.draftId);
       handleExitDraftReview();
       notify(tRef.current.draftDiscardedSuccess, 'success');
     } catch {
@@ -3319,7 +3356,13 @@ export function App() {
     }
 
     if (committedMode === 'direct') {
+      if (job.taskType === 'board-ai-synthesize-article') {
+        void queryClient.invalidateQueries({ queryKey: ['articles'] });
+      }
       if (job.boardId && job.boardId === currentBoardIdRef.current) {
+        if (typeof ref.revision === 'number') {
+          boardSaveClient.setRevision(job.boardId, ref.revision);
+        }
         if (!remoteSyncActive) {
           openBoardByIdRef.current(job.boardId, {
             boardOwnerId: job.boardOwnerId ?? activeBoardOwnerId,
@@ -3327,13 +3370,25 @@ export function App() {
           });
         }
         if (!meta.isInitialDiscovery) {
+          if (job.taskType === 'board-ai-synthesize-article') {
+            const articleObj = ref.article as { articleId?: string } | undefined;
+            const resolvedArticleId =
+              (typeof ref.articleId === 'string' && ref.articleId) || articleObj?.articleId || null;
+            if (resolvedArticleId) {
+              setSplitInitialDraft(null);
+              setSplitArticleId(resolvedArticleId);
+            }
+          }
+          const addedShapeIds = Array.isArray(ref.addedShapeIds)
+            ? ref.addedShapeIds.filter((id): id is string => typeof id === 'string')
+            : undefined;
           const message =
             job.taskType === 'board-ai-cluster'
               ? tRef.current.aiClustered
               : job.taskType === 'board-ai-synthesize-article'
                 ? tRef.current.aiSynthesizedArticle
                 : tRef.current.aiChangesAppliedToast;
-          showAiDirectWriteUndoToast(message);
+          showAiDirectWriteUndoToast(message, addedShapeIds);
         }
       }
     }
@@ -3444,12 +3499,16 @@ export function App() {
 
   const handleUndoAiDirectResult = useCallback(
     (job: CapsuleJobItem) => {
-      if (boardRouteActive && canUndo) {
-        handleUndo();
+      if (boardRouteActive) {
+        const fullJob = getTrackedJob(job.jobId);
+        const addedShapeIds = Array.isArray(fullJob?.resultRef?.addedShapeIds)
+          ? fullJob.resultRef.addedShapeIds.filter((id): id is string => typeof id === 'string')
+          : undefined;
+        undoDirectAiWrite(addedShapeIds);
       }
       dismissTrackedJob(job.jobId);
     },
-    [boardRouteActive, canUndo, dismissTrackedJob],
+    [boardRouteActive, dismissTrackedJob, getTrackedJob, undoDirectAiWrite],
   );
 
   const handleRetryAiJob = useCallback(

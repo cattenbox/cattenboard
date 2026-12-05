@@ -1,4 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import { AbortTaskRunError } from '@trigger.dev/sdk';
+import type { Hono } from 'hono';
+import { signInternalRequest } from './internalAuth';
 import {
   AI_JOB_TASK_TYPES,
   type AiJobMetadataProgress,
@@ -401,4 +404,147 @@ export function registerAllLocalJobRunners(deps: LocalRunnersDeps): void {
   for (const taskType of AI_JOB_TASK_TYPES) {
     dispatcher.registerHandler(taskType, createLocalJobHandler(taskType, handlerDeps));
   }
+}
+
+export type LocalInternalApiFromRoutesOptions = {
+  /** Shared HMAC secret accepted by the target `internalAiJobsRoutes` router. */
+  secret: string;
+  /** Optional mount prefix on the router (e.g. `""` for a standalone internal router, `"/api"` for the main Hono app). */
+  pathPrefix?: string;
+};
+
+/**
+ * Adapts a Hono router mounting `createInternalAiJobsRoutes` into a `LocalRunnerInternalApi`
+ * backed by real in-process HMAC-signed requests (`context`, `progress`, `commit`, `fail`).
+ */
+export function createLocalInternalApiFromRoutes(
+  router: Pick<Hono, 'fetch'>,
+  options: LocalInternalApiFromRoutesOptions,
+): LocalRunnerInternalApi {
+  const prefix = (options.pathPrefix ?? '').replace(/\/+$/, '');
+  const secret = options.secret;
+
+  async function invoke<TResponse>(
+    method: 'GET' | 'POST',
+    relativePath: string,
+    body?: unknown,
+    opts: { ignoreConflict?: boolean } = {},
+  ): Promise<TResponse> {
+    const pathWithQuery = `${prefix}${relativePath}`;
+    const rawBody = method === 'GET' ? '' : JSON.stringify(body ?? {});
+    const signed = signInternalRequest({
+      secret,
+      method,
+      pathWithQuery,
+      rawBody,
+    });
+
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      ...signed.headers,
+      ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+    };
+
+    const response = await router.fetch(
+      new Request(`http://local-ai-worker.internal${pathWithQuery}`, {
+        method,
+        headers,
+        ...(method === 'POST' ? { body: rawBody } : {}),
+      }),
+    );
+
+    const text = await response.text().catch(() => '');
+    let parsed: Record<string, unknown> | null = null;
+    if (text.trim()) {
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        parsed = null;
+      }
+    }
+
+    if (response.ok) {
+      return (parsed ?? {}) as TResponse;
+    }
+
+    if (response.status === 409) {
+      if (opts.ignoreConflict) {
+        return (parsed ?? { ok: false }) as TResponse;
+      }
+      if (parsed?.canceled === true) {
+        throw new AbortTaskRunError(
+          `Local internal API ${method} ${pathWithQuery} aborted: job canceled`,
+        );
+      }
+    }
+
+    const detail =
+      (typeof parsed?.error === 'string' && parsed.error.trim()) ||
+      text.slice(0, 200) ||
+      `HTTP ${response.status}`;
+
+    if (
+      response.status === 400 ||
+      response.status === 401 ||
+      response.status === 403 ||
+      response.status === 404
+    ) {
+      throw new AbortTaskRunError(
+        `Local internal API ${method} ${pathWithQuery} failed (${response.status}): ${detail}`,
+      );
+    }
+
+    throw new Error(
+      `Local internal API ${method} ${pathWithQuery} failed (${response.status}): ${detail}`,
+    );
+  }
+
+  return {
+    fetchJobContext(jobId: string) {
+      return invoke<InternalJobContextResponse>(
+        'GET',
+        `/internal/ai-jobs/${encodeURIComponent(jobId)}/context`,
+      );
+    },
+    commitJobResult(jobId: string, body: InternalJobCommitRequest) {
+      return invoke<InternalJobCommitResponse>(
+        'POST',
+        `/internal/ai-jobs/${encodeURIComponent(jobId)}/commit`,
+        body,
+      );
+    },
+    reportJobFailure(jobId: string, body: InternalJobFailRequest) {
+      return invoke<InternalJobFailResponse>(
+        'POST',
+        `/internal/ai-jobs/${encodeURIComponent(jobId)}/fail`,
+        body,
+      );
+    },
+    async updateJobProgress(
+      jobId: string,
+      progress: AiJobMetadataProgress,
+      stepArtifactsPatch?: Record<string, unknown>,
+    ) {
+      await invoke<Record<string, unknown>>(
+        'POST',
+        `/internal/ai-jobs/${encodeURIComponent(jobId)}/progress`,
+        {
+          status: progress.status,
+          currentStep: progress.step,
+          totalSteps: progress.totalSteps,
+          stepLabel: progress.stepCode,
+          ...(stepArtifactsPatch ? { stepArtifactsPatch } : {}),
+        },
+        { ignoreConflict: true },
+      );
+    },
+  };
+}
+
+/**
+ * Generates an ephemeral high-entropy 32-byte hex secret for in-process local fallback calls
+ * when `TRIGGER_INTERNAL_WEBHOOK_SECRET` is not configured in local dev / tests.
+ */
+export function createEphemeralLocalInternalSecret(): string {
+  return `local_hmac_${randomBytes(24).toString('hex')}`;
 }

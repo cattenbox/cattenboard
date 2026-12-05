@@ -289,7 +289,17 @@ function buildBoardCommitContent(
         merged.push(shape);
       }
     }
-    return { nextShapes: merged, articleDiffs: explicitArticleDiffs };
+    // Keep frames ordered before non-frame shapes so cluster/diagram frames render behind children.
+    const frames: Record<string, unknown>[] = [];
+    const nonFrames: Record<string, unknown>[] = [];
+    for (const shape of merged) {
+      if (shape.type === 'frame') {
+        frames.push(shape);
+      } else {
+        nonFrames.push(shape);
+      }
+    }
+    return { nextShapes: [...frames, ...nonFrames], articleDiffs: explicitArticleDiffs };
   }
 
   if (kind === 'board-ai-generate' || kind === 'article-selection-to-diagram') {
@@ -576,6 +586,12 @@ export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) 
       }
       if (existing.status === 'canceled' || existing.status === 'refunded') {
         return context.json({ ok: false, canceled: true, status: existing.status }, 409);
+      }
+      if (existing.status === 'completed') {
+        return context.json({
+          ok: true,
+          job: serializeAiJobPublicSummary(existing),
+        });
       }
 
       const updated = await service.updateJobProgress(jobId, {

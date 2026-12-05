@@ -188,6 +188,21 @@ export function createInternalApiClient(
         const errorBody = await response.text().catch(() => '');
         const detail = readErrorText(errorBody, response.status);
 
+        if (response.status === 409) {
+          try {
+            const parsed = JSON.parse(errorBody) as { canceled?: unknown };
+            if (parsed.canceled === true) {
+              throw new AbortTaskRunError(
+                `Internal API ${method} ${pathWithQuery} aborted (job canceled): ${detail}`,
+              );
+            }
+          } catch (parseOrAbortErr) {
+            if (parseOrAbortErr instanceof AbortTaskRunError) {
+              throw parseOrAbortErr;
+            }
+          }
+        }
+
         if (NON_RETRYABLE_STATUS_CODES.has(response.status)) {
           throw new AbortTaskRunError(
             `Internal API ${method} ${pathWithQuery} failed (${response.status}): ${detail}`,

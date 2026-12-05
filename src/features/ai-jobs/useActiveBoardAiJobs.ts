@@ -317,16 +317,20 @@ export function useActiveBoardAiJobs(options: UseActiveBoardAiJobsOptions) {
   }, []);
 
   const hasInitialFetchedRef = useRef<string>('');
-  const refreshInFlightRef = useRef(false);
+  const inFlightScopeRef = useRef<string | null>(null);
+  const refreshSeqRef = useRef(0);
 
   const refreshActiveJobs = useCallback(async () => {
     // Skip silently in unauthenticated local-only mode so offline/anonymous mode has zero network noise.
     if (!apiEndpoint) return;
     if (!isSignedIn && !shareToken) return;
-    if (refreshInFlightRef.current) return;
 
-    refreshInFlightRef.current = true;
     const scopeKey = `${boardId ?? '__global__'}:${boardOwnerId ?? ''}:${shareToken ?? ''}`;
+    // Only coalesce duplicate refreshes for the EXACT same scope; never drop a newly activated boardId scope!
+    if (inFlightScopeRef.current === scopeKey) return;
+
+    inFlightScopeRef.current = scopeKey;
+    const seq = ++refreshSeqRef.current;
     const isInitialForScope = hasInitialFetchedRef.current !== scopeKey;
 
     try {
@@ -366,12 +370,17 @@ export function useActiveBoardAiJobs(options: UseActiveBoardAiJobsOptions) {
         }
       }
 
+      // Ignore stale responses if a newer scope refresh superseded this call.
+      if (refreshSeqRef.current !== seq) return;
+
       hasInitialFetchedRef.current = scopeKey;
       if (collected.length > 0) {
         upsertJobs(deduplicateAiJobs(collected), isInitialForScope);
       }
     } finally {
-      refreshInFlightRef.current = false;
+      if (inFlightScopeRef.current === scopeKey) {
+        inFlightScopeRef.current = null;
+      }
     }
   }, [apiEndpoint, boardId, boardOwnerId, isSignedIn, shareToken, upsertJobs]);
 
