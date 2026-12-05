@@ -16,6 +16,11 @@ import {
   parseAiActionResponse,
 } from '@/features/ai-jobs/aiJobApi';
 import { extractCommittedModeFromJob } from '@/features/ai-jobs/useAiJobStream';
+import {
+  DEFAULT_SNAPSHOT_VIEWPORT,
+  ensureSnapshotViewport,
+  resolveNewBoardOpenPayload,
+} from '@/features/ai-jobs/aiJobClientHelpers';
 import { EmptyListState } from '@/components/EmptyListState';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
@@ -33,7 +38,6 @@ import {
   buildGeneratedBoardShapes,
   createBoardId,
   getWorkspaceToken,
-  isBoardSnapshot,
 } from '../homeUtils';
 import type {
   BoardHomeProps,
@@ -309,10 +313,14 @@ export function HomeGenerationBox({
       fallbackAgentId: string,
       explicitBoardId?: string,
       explicitSnapshot?: BoardSnapshot,
+      explicitRevision?: number,
     ) => {
       if (explicitSnapshot) {
         const snapBoardId = explicitBoardId || explicitSnapshot.boardId || createBoardId();
-        const normalizedSnapshot: BoardSnapshot = { ...explicitSnapshot, boardId: snapBoardId };
+        const normalizedSnapshot = ensureSnapshotViewport({
+          ...explicitSnapshot,
+          boardId: snapBoardId,
+        });
         setResults((current) => {
           if (current.some((item) => item.id === `board-${snapBoardId}`)) return current;
           return [
@@ -323,6 +331,7 @@ export function HomeGenerationBox({
               excerpt: `${normalizedSnapshot.shapes.length} ${t.objects}`,
               boardId: snapBoardId,
               snapshot: normalizedSnapshot,
+              ...(typeof explicitRevision === 'number' ? { revision: explicitRevision } : {}),
               createdAt: new Date().toISOString(),
             },
             ...current,
@@ -337,6 +346,40 @@ export function HomeGenerationBox({
         !hasGeneratedDiagramContent(generatedDiagram) &&
         !generatedArticles.length
       ) {
+        if (explicitBoardId && typeof explicitRevision === 'number') {
+          const fallbackName = data.board?.name?.trim() || t.appTitle;
+          const fallbackSnapshot: BoardSnapshot = {
+            version: 1,
+            boardId: explicitBoardId,
+            workspaceId: scope.workspaceId,
+            projectId: scope.projectId,
+            name: fallbackName,
+            savedAt: new Date().toISOString(),
+            language,
+            shapes: [],
+            viewport: {
+              scale: DEFAULT_SNAPSHOT_VIEWPORT.scale,
+              position: { ...DEFAULT_SNAPSHOT_VIEWPORT.position },
+            },
+          };
+          setResults((current) => {
+            if (current.some((item) => item.id === `board-${explicitBoardId}`)) return current;
+            return [
+              {
+                id: `board-${explicitBoardId}`,
+                kind: 'board',
+                title: fallbackName,
+                excerpt: t.boardGenerated,
+                boardId: explicitBoardId,
+                snapshot: fallbackSnapshot,
+                revision: explicitRevision,
+                createdAt: new Date().toISOString(),
+              },
+              ...current,
+            ];
+          });
+          return;
+        }
         throw new Error('Missing generated board');
       }
       const boardId = explicitBoardId || createBoardId();
@@ -384,13 +427,14 @@ export function HomeGenerationBox({
               : `${generatedArticles.length} ${t.articles}`,
             boardId,
             snapshot,
+            ...(typeof explicitRevision === 'number' ? { revision: explicitRevision } : {}),
             createdAt: new Date().toISOString(),
           },
           ...current,
         ];
       });
     },
-    [language, scope.projectId, scope.workspaceId, t.appTitle, t.articles, t.diagramNodes, t.objects],
+    [language, scope.projectId, scope.workspaceId, t.appTitle, t.articles, t.boardGenerated, t.diagramNodes, t.objects],
   );
 
   // React to async Durable Worker completions (including jobs recovered after page reload)
@@ -445,17 +489,21 @@ export function HomeGenerationBox({
         (job.taskType === 'board-ai-generate' && !job.boardId) ||
         committedMode === 'new_board'
       ) {
-        const refBoardId =
-          typeof ref.boardId === 'string' && ref.boardId.trim() ? ref.boardId.trim() : undefined;
-        const refSnapshot = isBoardSnapshot(ref.snapshot) ? ref.snapshot : undefined;
+        const resolved = resolveNewBoardOpenPayload(ref, {
+          workspaceId: scope.workspaceId,
+          projectId: scope.projectId,
+          name: t.appTitle,
+          language,
+        });
         const refBoard = ref.board as GeneratedBoardResponse['board'] | undefined;
         try {
-          if (refSnapshot || refBoard) {
+          if (resolved.snapshot || refBoard || resolved.boardId) {
             appendGeneratedBoardResult(
               { board: refBoard },
               agentId,
-              refBoardId,
-              refSnapshot,
+              resolved.boardId ?? undefined,
+              resolved.snapshot ?? undefined,
+              resolved.revision,
             );
           }
         } catch {
@@ -472,8 +520,12 @@ export function HomeGenerationBox({
   }, [
     agentId,
     appendGeneratedBoardResult,
+    language,
     queryClient,
+    scope.projectId,
+    scope.workspaceId,
     subscribeAiJobSettled,
+    t.appTitle,
     t.boardGenerated,
     t.contentGenerated,
     t.emptyArticle,
@@ -524,6 +576,14 @@ export function HomeGenerationBox({
         if (parsed.kind === 'async') {
           onEnqueueAiJob(parsed.job, {
             onRetry: () => void submitGeneration(trimmedPrompt, targetKind, targetAgentId),
+            retryDescriptor: {
+              taskType: 'article-generate-document',
+              prompt: trimmedPrompt,
+              agentId: targetAgentId || undefined,
+              workspaceId: scope.workspaceId,
+              projectId: scope.projectId,
+              language,
+            },
           });
           setPrompt('');
           setStatus(t.aiJobStepQueued);
@@ -556,6 +616,15 @@ export function HomeGenerationBox({
       if (parsed.kind === 'async') {
         onEnqueueAiJob(parsed.job, {
           onRetry: () => void submitGeneration(trimmedPrompt, targetKind, targetAgentId),
+          retryDescriptor: {
+            taskType: 'board-ai-generate',
+            prompt: trimmedPrompt,
+            agentId: targetAgentId || undefined,
+            insertIntoCurrent: false,
+            workspaceId: scope.workspaceId,
+            projectId: scope.projectId,
+            language,
+          },
         });
         setPrompt('');
         setStatus(t.aiJobStepQueued);
@@ -789,11 +858,11 @@ export function HomeGenerationBox({
                   className={cardAsTileClassName}
                   role="button"
                   tabIndex={0}
-                  onClick={() => onOpenBoard(result.boardId, result.snapshot)}
+                  onClick={() => onOpenBoard(result.boardId, result.snapshot, result.revision)}
                   onKeyDown={(event) => {
                     if (event.key === 'Enter' || event.key === ' ') {
                       event.preventDefault();
-                      onOpenBoard(result.boardId, result.snapshot);
+                      onOpenBoard(result.boardId, result.snapshot, result.revision);
                     }
                   }}
                   onMouseMove={(event) => {
@@ -815,7 +884,7 @@ export function HomeGenerationBox({
                       type="button"
                       onClick={(event) => {
                         event.stopPropagation();
-                        onOpenBoard(result.boardId, result.snapshot);
+                        onOpenBoard(result.boardId, result.snapshot, result.revision);
                       }}
                     >
                       <FolderOpen size={16} />

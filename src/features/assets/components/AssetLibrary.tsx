@@ -296,6 +296,11 @@ function AssetLibraryContent({ apiEndpoint, t, onUsageLimitExceeded }: Pick<Asse
       if (parsed.kind === 'async') {
         appCtx?.onEnqueueAiJob(parsed.job, {
           onRetry: () => void submitGenerateImage(trimmedPrompt, targetSize),
+          retryDescriptor: {
+            taskType: 'asset-generate-image',
+            prompt: trimmedPrompt,
+            size: targetSize,
+          },
         });
         setPrompt('');
         setIsAddOpen(false);

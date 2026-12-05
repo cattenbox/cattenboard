@@ -11,6 +11,11 @@ import {
   type AiJobApiScopeOptions,
 } from './aiJobApi';
 import {
+  deleteAiJobRetryDescriptor,
+  saveAiJobRetryDescriptor,
+  type AiJobRetryDescriptor,
+} from './aiJobClientHelpers';
+import {
   mapAiJobToCapsuleItem,
   type AiJobLiveOverlay,
 } from './useAiJobStream';
@@ -36,15 +41,87 @@ export type UseActiveBoardAiJobsOptions = AiJobApiScopeOptions & {
   onJobSettled?: AiJobSettledListener;
 };
 
+export type EnqueueAiJobOptions = {
+  onRetry?: () => void;
+  retryDescriptor?: AiJobRetryDescriptor;
+};
+
+export type AiJobSettledTransition = {
+  job: AiJobPublicSummary;
+  previousStatus: AiJobPublicSummary['status'] | null;
+  isInitialDiscovery: boolean;
+  transitionKey: string;
+};
+
+export type AiJobTransitionsResult = {
+  settled: AiJobSettledTransition[];
+  reopenedJobIds: string[];
+  nextHandledKeys: Set<string>;
+};
+
 const SETTLED_STATUSES = new Set<AiJobPublicSummary['status']>([
   'waiting_review',
   'completed',
+  'failed',
   'refunded',
   'canceled',
 ]);
 
-function makeSettledMarker(job: AiJobPublicSummary): string {
+export function makeAiJobTransitionKey(job: AiJobPublicSummary): string {
   return `${job.jobId}:${job.status}:${job.revisionCount}:${job.draftId ?? ''}`;
+}
+
+/**
+ * Pure, React 19 batching-safe transition detector comparing `prevMap` against `nextJobs`.
+ * Runs outside `setState` updaters (inside `useEffect`) and deduplicates repeated polls via
+ * `previouslyHandledKeys`.
+ */
+export function computeAiJobTransitions(
+  prevMap: ReadonlyMap<string, AiJobPublicSummary>,
+  nextJobs: ReadonlyMap<string, AiJobPublicSummary> | readonly AiJobPublicSummary[],
+  previouslyHandledKeys: ReadonlySet<string>,
+  initialDiscoveryJobIds?: ReadonlySet<string>,
+): AiJobTransitionsResult {
+  const nextList = nextJobs instanceof Map ? Array.from(nextJobs.values()) : nextJobs;
+  const nextHandledKeys = new Set(previouslyHandledKeys);
+  const settled: AiJobSettledTransition[] = [];
+  const reopenedJobIds: string[] = [];
+
+  for (const job of nextList) {
+    if (!job?.jobId) continue;
+    const prev = prevMap.get(job.jobId);
+    const transitionKey = makeAiJobTransitionKey(job);
+
+    if (previouslyHandledKeys.has(transitionKey)) {
+      continue;
+    }
+
+    if (job.status === 'queued' || job.status === 'running') {
+      nextHandledKeys.add(transitionKey);
+      reopenedJobIds.push(job.jobId);
+      continue;
+    }
+
+    if (SETTLED_STATUSES.has(job.status)) {
+      nextHandledKeys.add(transitionKey);
+      if (job.status === 'waiting_review') {
+        reopenedJobIds.push(job.jobId);
+      }
+      const isInitialDiscovery = !prev && Boolean(initialDiscoveryJobIds?.has(job.jobId));
+      settled.push({
+        job,
+        previousStatus: prev?.status ?? null,
+        isInitialDiscovery,
+        transitionKey,
+      });
+    }
+  }
+
+  return {
+    settled,
+    reopenedJobIds,
+    nextHandledKeys,
+  };
 }
 
 /**
@@ -108,8 +185,10 @@ export function useActiveBoardAiJobs(options: UseActiveBoardAiJobsOptions) {
   const jobsMapRef = useRef(jobsMap);
   jobsMapRef.current = jobsMap;
 
+  const prevJobsRef = useRef<Map<string, AiJobPublicSummary>>(new Map());
+  const handledTransitionKeysRef = useRef<Set<string>>(new Set());
+  const initialDiscoveryJobIdsRef = useRef<Set<string>>(new Set());
   const retryHandlersRef = useRef<Map<string, () => void>>(new Map());
-  const settledMarkersRef = useRef<Set<string>>(new Set());
   const extraSettledListenersRef = useRef<Set<AiJobSettledListener>>(new Set());
 
   const onJobSettledRef = useRef(onJobSettled);
@@ -132,42 +211,21 @@ export function useActiveBoardAiJobs(options: UseActiveBoardAiJobsOptions) {
     callerOrgId,
   };
 
-  const emitJobSettledIfNeeded = useCallback(
-    (
-      job: AiJobPublicSummary,
-      previous: AiJobPublicSummary | undefined,
-      isInitialDiscovery: boolean,
-    ) => {
-      if (!SETTLED_STATUSES.has(job.status)) return;
-      const marker = makeSettledMarker(job);
-      if (settledMarkersRef.current.has(marker)) return;
-      settledMarkersRef.current.add(marker);
-
-      const meta: AiJobSettledMeta = {
-        isInitialDiscovery,
-        previousStatus: previous?.status ?? null,
-      };
-      onJobSettledRef.current?.(job, meta);
-      for (const listener of extraSettledListenersRef.current) {
-        try {
-          listener(job, meta);
-        } catch {
-          // Isolate listener errors so other listeners still run.
-        }
-      }
-    },
-    [],
-  );
-
+  // Pure state update: NEVER mutate side-effect queues inside a React 19 batched setState updater!
   const upsertJobs = useCallback(
     (incomingList: readonly AiJobPublicSummary[], isInitialDiscovery: boolean) => {
       if (incomingList.length === 0) return;
 
-      const settledQueue: Array<{
-        job: AiJobPublicSummary;
-        previous: AiJobPublicSummary | undefined;
-      }> = [];
-      const reopenedJobIds: string[] = [];
+      for (const incoming of incomingList) {
+        if (!incoming?.jobId) continue;
+        if (isInitialDiscovery) {
+          if (!prevJobsRef.current.has(incoming.jobId) && !jobsMapRef.current.has(incoming.jobId)) {
+            initialDiscoveryJobIdsRef.current.add(incoming.jobId);
+          }
+        } else {
+          initialDiscoveryJobIdsRef.current.delete(incoming.jobId);
+        }
+      }
 
       setJobsMap((prev) => {
         const next = new Map(prev);
@@ -176,40 +234,65 @@ export function useActiveBoardAiJobs(options: UseActiveBoardAiJobsOptions) {
           const previous = next.get(incoming.jobId);
           const merged = mergeAiJobSummary(previous, incoming);
           next.set(merged.jobId, merged);
-
-          if (merged.status === 'queued' || merged.status === 'running') {
-            reopenedJobIds.push(merged.jobId);
-          }
-
-          if (SETTLED_STATUSES.has(merged.status)) {
-            settledQueue.push({ job: merged, previous });
-          }
         }
         return next;
       });
-
-      if (reopenedJobIds.length > 0) {
-        setDismissedJobIds((prev) => {
-          let changed = false;
-          const next = new Set(prev);
-          for (const id of reopenedJobIds) {
-            if (next.delete(id)) changed = true;
-          }
-          return changed ? next : prev;
-        });
-      }
-
-      for (const item of settledQueue) {
-        emitJobSettledIfNeeded(item.job, item.previous, isInitialDiscovery);
-      }
     },
-    [emitJobSettledIfNeeded],
+    [],
   );
 
+  // Detect status/revision transitions AFTER React commits `jobsMap` (safe under React 19 automatic batching).
+  useEffect(() => {
+    const { settled, reopenedJobIds, nextHandledKeys } = computeAiJobTransitions(
+      prevJobsRef.current,
+      jobsMap,
+      handledTransitionKeysRef.current,
+      initialDiscoveryJobIdsRef.current,
+    );
+    handledTransitionKeysRef.current = nextHandledKeys;
+    prevJobsRef.current = new Map(jobsMap);
+
+    for (const jobId of jobsMap.keys()) {
+      initialDiscoveryJobIdsRef.current.delete(jobId);
+    }
+
+    if (reopenedJobIds.length > 0) {
+      setDismissedJobIds((prev) => {
+        let changed = false;
+        const next = new Set(prev);
+        for (const id of reopenedJobIds) {
+          if (next.delete(id)) changed = true;
+        }
+        return changed ? next : prev;
+      });
+    }
+
+    for (const item of settled) {
+      if (item.job.status === 'completed') {
+        deleteAiJobRetryDescriptor(item.job.jobId);
+      }
+      const meta: AiJobSettledMeta = {
+        isInitialDiscovery: item.isInitialDiscovery,
+        previousStatus: item.previousStatus,
+      };
+      onJobSettledRef.current?.(item.job, meta);
+      for (const listener of extraSettledListenersRef.current) {
+        try {
+          listener(item.job, meta);
+        } catch {
+          // Isolate listener errors so other listeners still run.
+        }
+      }
+    }
+  }, [jobsMap]);
+
   const enqueueTrackedJob = useCallback(
-    (job: AiJobPublicSummary, enqueueOptions?: { onRetry?: () => void }) => {
+    (job: AiJobPublicSummary, enqueueOptions?: EnqueueAiJobOptions) => {
       if (enqueueOptions?.onRetry) {
         retryHandlersRef.current.set(job.jobId, enqueueOptions.onRetry);
+      }
+      if (enqueueOptions?.retryDescriptor) {
+        saveAiJobRetryDescriptor(job.jobId, enqueueOptions.retryDescriptor);
       }
       // Explicitly re-show if the job was previously dismissed (e.g. Waitpoint resume after reject).
       setDismissedJobIds((prev) => {
@@ -405,6 +488,9 @@ export function useActiveBoardAiJobs(options: UseActiveBoardAiJobsOptions) {
   useEffect(() => {
     if (!apiEndpoint || (!isSignedIn && !shareToken)) {
       if (!isSignedIn && !shareToken) {
+        prevJobsRef.current = new Map();
+        handledTransitionKeysRef.current = new Set();
+        initialDiscoveryJobIdsRef.current = new Set();
         setJobsMap(new Map());
       }
       return;

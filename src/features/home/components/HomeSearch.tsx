@@ -6,7 +6,8 @@ import { GooeyInput } from '@/components/ui/gooey-input';
 import { showToast } from '@/lib/notifications';
 import type { WorkspaceSearchResult, WorkspaceSearchResultKind } from '@/types';
 import { buildWorkspaceSearchUrl, homeSearchGooeyGeometry } from '../search';
-import { getWorkspaceToken, isBoardSnapshot } from '../homeUtils';
+import { normalizeBoardSnapshot } from '@/features/ai-jobs/aiJobClientHelpers';
+import { getWorkspaceToken } from '../homeUtils';
 import type { BoardHomeProps, Scope } from '../types';
 
 type HomeSearchProps = Pick<
@@ -107,8 +108,10 @@ export function HomeSearch({
         });
         if (!response.ok) throw new Error('Failed to load board');
         const data = (await response.json()) as { snapshot?: unknown; revision?: unknown };
-        if (!isBoardSnapshot(data.snapshot)) throw new Error('Invalid board snapshot');
-        onOpenBoard(result.meta?.boardId || result.id, data.snapshot, typeof data.revision === 'number' ? data.revision : undefined);
+        const targetBoardId = result.meta?.boardId || result.id;
+        const normalized = normalizeBoardSnapshot(data.snapshot, { boardId: targetBoardId });
+        if (!normalized) throw new Error('Invalid board snapshot');
+        onOpenBoard(targetBoardId, normalized, typeof data.revision === 'number' ? data.revision : undefined);
       } else if (result.kind === 'article') {
         onOpenArticle(result.meta?.articleId || result.id);
       } else if (result.kind === 'agent') {

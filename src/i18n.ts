@@ -919,6 +919,7 @@ export const messages = {
     aiJobRefundedNotice: 'Generation failed and your AI credit was automatically refunded.',
     aiJobFailedNotice: 'Generation failed. You can retry with a fresh request.',
     aiJobCanceledNotice: 'This AI task was canceled before completion.',
+    aiJobAssetSavedToLibrary: 'Asset saved to library',
   },
   zh: {
     appTitle: '未命名画板',
@@ -1837,6 +1838,7 @@ export const messages = {
     aiJobRefundedNotice: '本次生成未能完成，已自动退还本次 AI 额度。',
     aiJobFailedNotice: '生成未能完成，你可以发起重试。',
     aiJobCanceledNotice: '本次 AI 任务已在完成前取消。',
+    aiJobAssetSavedToLibrary: '图片已保存到资源库',
   },
 } as const;
 

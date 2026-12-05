@@ -24,7 +24,11 @@ import type { ToastKind } from '@/lib/notifications';
 import type { PngExportResult } from '@/features/board/pngExport';
 import type { AiJobPublicSummary } from '../shared/aiJobs';
 import type { CapsuleJobItem } from '@/components/ai-jobs/AiJobProgressCapsule';
-import type { AiJobSettledListener } from '@/features/ai-jobs/useActiveBoardAiJobs';
+import type {
+  AiJobSettledListener,
+  EnqueueAiJobOptions,
+} from '@/features/ai-jobs/useActiveBoardAiJobs';
+import type { PendingImageInsertTarget } from '@/features/ai-jobs/aiJobClientHelpers';
 
 export type AppContextValue = {
   // Auth & config
@@ -216,7 +220,7 @@ export type AppContextValue = {
   // Durable AI Jobs (Trigger.dev v4 Realtime & Reload Recovery)
   aiJobCapsuleItems: CapsuleJobItem[];
   aiJobCancelingIds: ReadonlySet<string>;
-  onEnqueueAiJob: (job: AiJobPublicSummary, options?: { onRetry?: () => void }) => void;
+  onEnqueueAiJob: (job: AiJobPublicSummary, options?: EnqueueAiJobOptions) => void;
   onCancelAiJob: (jobId: string) => void | Promise<void>;
   onDismissAiJob: (jobId: string) => void;
   onReviewAiJobDraft: (job: CapsuleJobItem) => void;
@@ -224,6 +228,14 @@ export type AppContextValue = {
   onUndoAiDirectResult: (job: CapsuleJobItem) => void;
   onRetryAiJob: (job: CapsuleJobItem) => void;
   subscribeAiJobSettled: (listener: AiJobSettledListener) => () => void;
+  onRegisterPendingImageInsertTarget: (
+    jobId: string,
+    target: PendingImageInsertTarget,
+  ) => void;
+  registerArticleImageInserter: (
+    articleId: string,
+    inserter: (src: string, name: string) => void,
+  ) => () => void;
 
   // Navigation helpers
   /** `revision` is the server revision the snapshot was loaded at, when it came from the server. */

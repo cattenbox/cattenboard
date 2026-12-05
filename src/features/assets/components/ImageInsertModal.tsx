@@ -7,6 +7,7 @@ import {
   buildAsyncAiHeaders,
   parseAiActionResponse,
 } from '@/features/ai-jobs/aiJobApi';
+import type { PendingImageInsertTarget } from '@/features/ai-jobs/aiJobClientHelpers';
 import { IMAGE_ACCEPT, validateFile } from '@/lib/fileValidation';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -45,6 +46,8 @@ type ImageInsertModalProps = {
   onInsert: (src: string, name: string) => void;
   /** Batch-aware board insertion; callers without it (articles) keep their original single-image path. */
   onInsertFiles?: (files: File[]) => void;
+  /** Originating surface target so async image generation only auto-inserts into the exact originating canvas or article. */
+  insertTarget?: PendingImageInsertTarget;
   /** Called when `POST /assets/generate-image` returns `202 Accepted` so the caller can auto-insert on completion. */
   onAsyncImageJobAccepted?: (job: AiJobPublicSummary) => void;
   onUsageLimitExceeded: () => void;
@@ -52,7 +55,7 @@ type ImageInsertModalProps = {
 
 type AuthenticatedImageTabsProps = Pick<
   ImageInsertModalProps,
-  'apiEndpoint' | 't' | 'onInsert' | 'onClose' | 'onAsyncImageJobAccepted'
+  'apiEndpoint' | 't' | 'onInsert' | 'onClose' | 'insertTarget' | 'onAsyncImageJobAccepted'
 > & {
   activeTab: 'library' | 'upload' | 'generate';
   loading: boolean;
@@ -105,6 +108,7 @@ function AuthenticatedImageTabs({
   t,
   onClose,
   onInsert,
+  insertTarget,
   onAsyncImageJobAccepted,
   setLoading,
   setPrompt,
@@ -209,9 +213,17 @@ function AuthenticatedImageTabs({
 
       const parsed = await parseAiActionResponse<{ asset?: AssetItem }>(response);
       if (parsed.kind === 'async') {
+        if (insertTarget) {
+          appCtx?.onRegisterPendingImageInsertTarget(parsed.job.jobId, insertTarget);
+        }
         onAsyncImageJobAccepted?.(parsed.job);
         appCtx?.onEnqueueAiJob(parsed.job, {
-          onRetry: () => void submitGenerateImage(trimmedPrompt, targetSize),
+          retryDescriptor: {
+            taskType: 'asset-generate-image',
+            prompt: trimmedPrompt,
+            size: targetSize,
+            ...(insertTarget ? { insertTarget } : {}),
+          },
         });
         setPrompt('');
         setStatus(t.aiJobStepQueued, 'info');
@@ -311,7 +323,7 @@ function AuthenticatedImageTabs({
   return null;
 }
 
-export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInsert, onInsertFiles, onAsyncImageJobAccepted, onUsageLimitExceeded }: ImageInsertModalProps) {
+export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInsert, onInsertFiles, insertTarget, onAsyncImageJobAccepted, onUsageLimitExceeded }: ImageInsertModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [activeTab, setActiveTab] = useState<'library' | 'upload' | 'generate'>('library');
   const [dragActive, setDragActive] = useState(false);
@@ -448,6 +460,7 @@ export function ImageInsertModal({ authEnabled, apiEndpoint, t, onClose, onInser
                 t={t}
                 onClose={onClose}
                 onInsert={onInsert}
+                insertTarget={insertTarget}
                 onAsyncImageJobAccepted={onAsyncImageJobAccepted}
                 setLoading={setLoading}
               setPrompt={setPrompt}

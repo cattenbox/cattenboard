@@ -6,7 +6,7 @@ import { useAppContext } from '@/AppContext';
 import { Button } from '@/components/ui/button';
 import { getBoardShapeRect } from '@/features/board/boardVisibility';
 import { createMinimapLayout, worldToMinimap } from '@/features/board/components/minimapGeometry';
-import { isBoardSnapshot } from '@/features/home/homeUtils';
+import { normalizeBoardSnapshot } from '@/features/ai-jobs/aiJobClientHelpers';
 import { useAppAuth } from '@/lib/appAuth';
 import type { BoardShape } from '@/types';
 
@@ -39,7 +39,7 @@ export function BoardEmbedNodeView({ node }: NodeViewProps) {
       });
       if (!res.ok) return null;
       const data = (await res.json()) as { snapshot?: unknown };
-      return isBoardSnapshot(data.snapshot) ? data.snapshot : null;
+      return normalizeBoardSnapshot(data.snapshot, { boardId });
     },
   });
 
