@@ -1,12 +1,15 @@
 import { metadata, task } from '@trigger.dev/sdk';
+import { normalizeGeneratedDiagramContent } from '../../server/lib/diagram';
+import { extractJsonObject } from '../../server/lib/openRouter';
 import {
   callOpenRouterChat,
   callOpenRouterImage,
+  normalizeImageUrlToDataUrl,
   type OpenRouterChatResult,
   type OpenRouterImageResult,
   type OpenRouterMessage,
 } from '../lib/openRouterClient';
-import { aiImageQueue } from '../queues';
+import { aiImageQueue, llmFreeQueue } from '../queues';
 import { aiTextStream } from '../streams';
 
 export const DEFAULT_AI_RETRY_POLICY = {
@@ -19,6 +22,7 @@ export const DEFAULT_AI_RETRY_POLICY = {
 
 export const LLM_COMPLETE_TASK_CONFIG = {
   id: 'llm-complete' as const,
+  queue: llmFreeQueue,
   machine: 'small-1x' as const,
   maxDuration: 90,
   retry: DEFAULT_AI_RETRY_POLICY,
@@ -32,6 +36,13 @@ export const LLM_GENERATE_IMAGE_TASK_CONFIG = {
   retry: DEFAULT_AI_RETRY_POLICY,
 } as const;
 
+export type LlmResponseValidationMode =
+  | 'json_object'
+  | 'diagram_json'
+  | 'cluster_json'
+  | 'article_json'
+  | 'non_empty_text';
+
 export type LlmCompleteSubtaskPayload = {
   jobId: string;
   round: number;
@@ -40,7 +51,10 @@ export type LlmCompleteSubtaskPayload = {
   temperature?: number;
   maxTokens?: number;
   responseFormat?: { type: 'json_object' } | Record<string, unknown>;
+  responseValidation?: LlmResponseValidationMode;
   timeoutMs?: number;
+  /** When true, routes to `llm-premium` with priority 300; otherwise `llm-free` with priority 0. */
+  isPremium?: boolean;
   /** When true, streams OpenRouter SSE chunks to the parent run's `aiTextStream`. */
   streamToParent?: boolean;
 };
@@ -53,6 +67,7 @@ export type LlmGenerateImageSubtaskPayload = {
   size?: string;
   model?: string;
   timeoutMs?: number;
+  isPremium?: boolean;
 };
 
 export type LlmGenerateImageSubtaskOutput = OpenRouterImageResult;
@@ -60,8 +75,78 @@ export type LlmGenerateImageSubtaskOutput = OpenRouterImageResult;
 export type LlmSubtaskDeps = {
   callChat?: typeof callOpenRouterChat;
   callImage?: typeof callOpenRouterImage;
+  fetchImage?: typeof fetch;
   appendStream?: (chunk: string) => Promise<void>;
 };
+
+/**
+ * Validates LLM completion text BEFORE returning/caching under `idempotencyKey` so
+ * truncated or empty structured outputs trigger a clean subtask retry rather than
+ * poisoning all parent retries with corrupt cached output.
+ */
+export function validateLlmCompletionOutput(
+  content: string,
+  mode?: LlmResponseValidationMode,
+): void {
+  const trimmed = typeof content === 'string' ? content.trim() : '';
+  if (!trimmed) {
+    throw new Error('Model returned incomplete or invalid structured output: empty completion');
+  }
+
+  if (!mode) return;
+
+  if (mode === 'non_empty_text') {
+    if (trimmed === '{}' || trimmed === '[]') {
+      throw new Error('Model returned incomplete or invalid structured output: empty object');
+    }
+    return;
+  }
+
+  const extracted = extractJsonObject(trimmed);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(extracted);
+  } catch (err) {
+    throw new Error(
+      `Model returned incomplete or invalid structured output: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Model returned incomplete or invalid structured output: expected JSON object');
+  }
+
+  const record = parsed as Record<string, unknown>;
+
+  if (mode === 'json_object') {
+    if (Object.keys(record).length === 0) {
+      throw new Error('Model returned incomplete or invalid structured output: empty JSON object');
+    }
+    return;
+  }
+
+  if (mode === 'diagram_json') {
+    if (!normalizeGeneratedDiagramContent(record)) {
+      throw new Error('Model returned incomplete or invalid structured output: invalid diagram JSON');
+    }
+    return;
+  }
+
+  if (mode === 'cluster_json') {
+    if (!Array.isArray(record.clusters) || record.clusters.length === 0) {
+      throw new Error('Model returned incomplete or invalid structured output: missing clusters');
+    }
+    return;
+  }
+
+  if (mode === 'article_json') {
+    const hasMarkdown = typeof record.markdown === 'string' && record.markdown.trim().length > 0;
+    const hasContent = typeof record.content === 'string' && record.content.trim().length > 0;
+    if (!hasMarkdown && !hasContent) {
+      throw new Error('Model returned incomplete or invalid structured output: empty article body');
+    }
+  }
+}
 
 async function safeAppendToParentStream(chunk: string): Promise<void> {
   if (!chunk || !metadata.current()) return;
@@ -110,6 +195,8 @@ export async function runLlmCompleteSubtask(
     await flushPreviewBuffer();
   }
 
+  validateLlmCompletionOutput(result.content, payload.responseValidation);
+
   return result;
 }
 
@@ -118,12 +205,21 @@ export async function runLlmGenerateImageSubtask(
   deps: LlmSubtaskDeps = {},
 ): Promise<LlmGenerateImageSubtaskOutput> {
   const callImage = deps.callImage ?? callOpenRouterImage;
-  return callImage({
+  const result = await callImage({
     prompt: payload.prompt,
     size: payload.size,
     model: payload.model,
     timeoutMs: payload.timeoutMs,
   });
+
+  const normalized = await normalizeImageUrlToDataUrl(result.imageUrl, {
+    fetchImpl: deps.fetchImage,
+  });
+
+  return {
+    imageUrl: normalized.dataUrl,
+    model: result.model,
+  };
 }
 
 /**

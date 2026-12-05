@@ -29,14 +29,17 @@ import {
 } from '../../shared/aiJobs';
 import type { BoardLayoutCheckReport } from '../../shared/boardLayout';
 import type { ArticleDraftDiffEntry } from '../../shared/collaboration';
+import { aiImageQueue, llmFreeQueue, llmPremiumQueue } from '../queues';
 import { aiTextStream, updateRunProgress } from '../streams';
 import {
   llmCompleteSubtask,
   llmGenerateImageSubtask,
+  type LlmResponseValidationMode,
 } from '../tasks/llmSubtasks';
 import { commitJobResult, fetchJobContext, reportJobFailure } from './internalApi';
 import { autoFixBoardLayout } from './layoutAutoFix';
 import {
+  normalizeImageUrlToDataUrl,
   OpenRouterRetryableError,
   type OpenRouterChatResult,
   type OpenRouterImageResult,
@@ -121,8 +124,10 @@ export type WorkflowLlmChatParams = {
   temperature?: number;
   maxTokens?: number;
   responseFormat?: { type: 'json_object' } | Record<string, unknown>;
+  responseValidation?: LlmResponseValidationMode;
   timeoutMs?: number;
   streamPreview?: boolean;
+  isPremium?: boolean;
 };
 
 export type WorkflowLlmImageParams = {
@@ -132,6 +137,19 @@ export type WorkflowLlmImageParams = {
   size?: string;
   model?: string;
   timeoutMs?: number;
+  isPremium?: boolean;
+};
+
+export type DirectDeltaShapePatch = {
+  id: string;
+  x: number;
+  y: number;
+  frameId: string | null;
+};
+
+export type CanvasDirectDelta = {
+  addedShapes: Record<string, unknown>[];
+  updatedShapePatches: DirectDeltaShapePatch[];
 };
 
 export type WorkflowRuntime = {
@@ -161,6 +179,8 @@ export type WorkflowRuntime = {
     contentType: string;
     body: Uint8Array;
   }) => Promise<void>;
+  fetchRemoteImage?: typeof fetch;
+  isPremium?: boolean;
   isCanceled?: () => boolean;
   now?: () => Date;
 };
@@ -733,6 +753,146 @@ function summarizeLlmArtifact(content: string): string {
   return content.length > 32_000 ? content.slice(0, 32_000) : content;
 }
 
+type ExtendedJobContext = InternalJobContextResponse & {
+  job?: {
+    revisionCount?: number;
+    draftId?: string | null;
+    stepArtifacts?: Record<string, unknown> | null;
+    queueName?: string | null;
+    isPremium?: boolean;
+  };
+  draftSnapshot?: Record<string, unknown> | null;
+  isPremium?: boolean;
+  queueName?: string | null;
+};
+
+export function resolveTriggerRunIsPremium(
+  payload: unknown,
+  ctx?: { queue?: { name?: string }; run?: { priority?: number } },
+): boolean {
+  if (payload && typeof payload === 'object') {
+    const candidate = (payload as { isPremium?: unknown }).isPremium;
+    if (typeof candidate === 'boolean') return candidate;
+  }
+  if (ctx?.queue?.name === 'ai-premium') return true;
+  if (typeof ctx?.run?.priority === 'number' && ctx.run.priority > 0) return true;
+  return false;
+}
+
+function resolveJobIsPremium(
+  payload: unknown,
+  context: InternalJobContextResponse,
+  runtime: WorkflowRuntime,
+): boolean {
+  if (payload && typeof payload === 'object') {
+    const fromPayload = (payload as { isPremium?: unknown }).isPremium;
+    if (typeof fromPayload === 'boolean') return fromPayload;
+  }
+  const ext = context as ExtendedJobContext;
+  if (typeof ext.isPremium === 'boolean') return ext.isPremium;
+  if (typeof ext.job?.isPremium === 'boolean') return ext.job.isPremium;
+  if (typeof context.stepArtifacts?.isPremium === 'boolean') {
+    return context.stepArtifacts.isPremium;
+  }
+  if (typeof ext.queueName === 'string') return ext.queueName === 'ai-premium';
+  if (typeof ext.job?.queueName === 'string') return ext.job.queueName === 'ai-premium';
+  if (typeof runtime.isPremium === 'boolean') return runtime.isPremium;
+  return false;
+}
+
+function resolveResumeState(
+  context: InternalJobContextResponse,
+  maxRevisions: number,
+): {
+  currentDraftId: string | null;
+  startRound: number;
+  persistedStepArtifacts: Record<string, unknown> | null;
+  restoredReviewNote: string | null;
+} {
+  const ext = context as ExtendedJobContext;
+  const currentDraftId = ext.job?.draftId ?? context.draftId ?? null;
+  const rawRevisionCount = ext.job?.revisionCount ?? context.revisionCount ?? 0;
+  const startRound =
+    currentDraftId && Number.isFinite(rawRevisionCount) && rawRevisionCount > 0
+      ? Math.min(maxRevisions, Math.max(0, Math.floor(rawRevisionCount)))
+      : 0;
+  const persistedStepArtifacts = ext.job?.stepArtifacts ?? context.stepArtifacts ?? null;
+
+  let restoredReviewNote: string | null = null;
+  if (startRound > 0 && persistedStepArtifacts && typeof persistedStepArtifacts === 'object') {
+    const perRoundNote = persistedStepArtifacts[`reviewNote_r${startRound}`];
+    const lastNote = persistedStepArtifacts.lastReviewNote;
+    if (typeof perRoundNote === 'string' && perRoundNote.trim()) {
+      restoredReviewNote = perRoundNote.trim();
+    } else if (typeof lastNote === 'string' && lastNote.trim()) {
+      restoredReviewNote = lastNote.trim();
+    }
+  }
+
+  return { currentDraftId, startRound, persistedStepArtifacts, restoredReviewNote };
+}
+
+function buildAddedShapesDirectDelta(
+  baseShapes: readonly Record<string, unknown>[],
+  finalShapes: readonly Record<string, unknown>[],
+): CanvasDirectDelta {
+  const baseIds = new Set(
+    baseShapes.map((s) => (typeof s.id === 'string' ? s.id : '')).filter(Boolean),
+  );
+  const addedShapes = finalShapes.filter(
+    (shape) => !(typeof shape.id === 'string' && baseIds.has(shape.id)),
+  );
+  return {
+    addedShapes,
+    updatedShapePatches: [],
+  };
+}
+
+function buildClusterDirectDelta(
+  baseShapes: readonly Record<string, unknown>[],
+  finalShapes: readonly Record<string, unknown>[],
+  clusterResult: ClusterResult,
+): CanvasDirectDelta {
+  const baseIds = new Set(
+    baseShapes.map((s) => (typeof s.id === 'string' ? s.id : '')).filter(Boolean),
+  );
+  const clusteredExistingIds = new Set<string>();
+  for (const group of clusterResult.clusters) {
+    for (const id of group.itemIds) {
+      if (baseIds.has(id)) {
+        clusteredExistingIds.add(id);
+      }
+    }
+  }
+
+  const addedShapes: Record<string, unknown>[] = [];
+  const updatedShapePatches: DirectDeltaShapePatch[] = [];
+
+  for (const shape of finalShapes) {
+    const id = typeof shape.id === 'string' ? shape.id : '';
+    if (!id || !baseIds.has(id)) {
+      addedShapes.push(shape);
+      continue;
+    }
+    if (
+      clusteredExistingIds.has(id) &&
+      typeof shape.x === 'number' &&
+      Number.isFinite(shape.x) &&
+      typeof shape.y === 'number' &&
+      Number.isFinite(shape.y)
+    ) {
+      updatedShapePatches.push({
+        id,
+        x: shape.x,
+        y: shape.y,
+        frameId: typeof shape.frameId === 'string' ? shape.frameId : null,
+      });
+    }
+  }
+
+  return { addedShapes, updatedShapePatches };
+}
+
 export function classifyTaskError(error: unknown): {
   errorCode: string;
   errorMessage: string;
@@ -1045,6 +1205,7 @@ export async function executeBoardAiGenerateWorkflow(
 
   const context = await runtime.fetchJobContext(payload.jobId);
   const maxRevisions = resolveMaxRevisions(payload.maxRevisions, context.maxRevisions);
+  const isPremium = resolveJobIsPremium(payload, context, runtime);
   const baseShapes = Array.isArray(context.baseShapes) ? context.baseShapes : [];
   const hasTargetBoard = Boolean((payload.boardId ?? context.boardId)?.trim());
   const agentInstruction = context.agentPrompt?.trim() || DEFAULT_AGENT_INSTRUCTION;
@@ -1054,12 +1215,25 @@ export async function executeBoardAiGenerateWorkflow(
   );
   const systemPrompt = buildBoardGenerationSystemPrompt(agentInstruction, language);
 
-  let currentDraftId: string | null = context.draftId ?? null;
+  const resume = resolveResumeState(context, maxRevisions);
+  let currentDraftId: string | null = resume.currentDraftId;
   let previousDiagram: GeneratedDiagramContent | null = null;
   let previousLayoutReport: BoardLayoutCheckReport | null = null;
-  let reviewNote: string | null = null;
+  let reviewNote: string | null = resume.restoredReviewNote;
 
-  for (let round = 0; round <= maxRevisions; round += 1) {
+  if (resume.startRound > 0 && resume.persistedStepArtifacts) {
+    const prevRaw = resume.persistedStepArtifacts[`llmOutput_r${resume.startRound - 1}`];
+    if (typeof prevRaw === 'string' && prevRaw.trim()) {
+      try {
+        previousDiagram =
+          normalizeGeneratedDiagramContent(parseJsonFromLlm(prevRaw, 'Previous board')) ?? null;
+      } catch {
+        // Ignore unparseable previous artifact on resume
+      }
+    }
+  }
+
+  for (let round = resume.startRound; round <= maxRevisions; round += 1) {
     await emitProgress(runtime, {
       jobId: payload.jobId,
       taskType: 'board-ai-generate',
@@ -1093,7 +1267,9 @@ export async function executeBoardAiGenerateWorkflow(
         { role: 'user', content: userContent },
       ],
       responseFormat: { type: 'json_object' },
+      responseValidation: 'diagram_json',
       streamPreview: true,
+      isPremium,
     });
 
     const parsed = parseJsonFromLlm(llmResult.content, 'Board generation');
@@ -1168,6 +1344,10 @@ export async function executeBoardAiGenerateWorkflow(
       },
     };
 
+    const directDelta = hasTargetBoard
+      ? buildAddedShapesDirectDelta(baseShapes, finalAutoFix.shapes)
+      : undefined;
+
     const commitRes = await runtime.commitJobResult(payload.jobId, {
       commitKey: `commit:${payload.jobId}:r${round}`,
       round,
@@ -1181,6 +1361,12 @@ export async function executeBoardAiGenerateWorkflow(
         board: boardPayload,
         shapes: finalAutoFix.shapes,
         generatedShapes: diagramAutoFix.shapes,
+        ...(hasTargetBoard
+          ? {
+              draftSnapshot: { version: 1, shapes: finalAutoFix.shapes },
+              directDelta,
+            }
+          : {}),
       },
       layoutReport: finalAutoFix.finalReport,
       waitpointTokenId: waitpoint?.tokenId ?? null,
@@ -1252,6 +1438,7 @@ export async function executeBoardAiClusterWorkflow(
 
   const context = await runtime.fetchJobContext(payload.jobId);
   const maxRevisions = resolveMaxRevisions(payload.maxRevisions, context.maxRevisions);
+  const isPremium = resolveJobIsPremium(payload, context, runtime);
   const baseShapes = Array.isArray(context.baseShapes) ? context.baseShapes : [];
   const hasTargetBoard = Boolean((payload.boardId ?? context.boardId)?.trim());
   const language = resolveLanguageLabel(
@@ -1260,11 +1447,24 @@ export async function executeBoardAiClusterWorkflow(
   );
   const systemPrompt = buildClusterSystemPrompt(language);
 
-  let currentDraftId: string | null = context.draftId ?? null;
+  const resume = resolveResumeState(context, maxRevisions);
+  let currentDraftId: string | null = resume.currentDraftId;
   let previousCluster: ClusterResult | null = null;
-  let reviewNote: string | null = null;
+  let reviewNote: string | null = resume.restoredReviewNote;
 
-  for (let round = 0; round <= maxRevisions; round += 1) {
+  if (resume.startRound > 0 && resume.persistedStepArtifacts) {
+    const prevRaw = resume.persistedStepArtifacts[`llmOutput_r${resume.startRound - 1}`];
+    if (typeof prevRaw === 'string' && prevRaw.trim()) {
+      try {
+        previousCluster =
+          normalizeClusterResponse(parseJsonFromLlm(prevRaw, 'Previous cluster'), items) ?? null;
+      } catch {
+        // Ignore unparseable previous artifact on resume
+      }
+    }
+  }
+
+  for (let round = resume.startRound; round <= maxRevisions; round += 1) {
     await emitProgress(runtime, {
       jobId: payload.jobId,
       taskType: 'board-ai-cluster',
@@ -1297,6 +1497,8 @@ export async function executeBoardAiClusterWorkflow(
         { role: 'user', content: userContent },
       ],
       responseFormat: { type: 'json_object' },
+      responseValidation: 'cluster_json',
+      isPremium,
     });
 
     const parsed = parseJsonFromLlm(llmResult.content, 'Canvas clustering');
@@ -1344,6 +1546,10 @@ export async function executeBoardAiClusterWorkflow(
         })
       : null;
 
+    const directDelta = hasTargetBoard
+      ? buildClusterDirectDelta(baseShapes, layoutResult.shapes, normalized)
+      : undefined;
+
     const commitRes = await runtime.commitJobResult(payload.jobId, {
       commitKey: `commit:${payload.jobId}:r${round}`,
       round,
@@ -1355,6 +1561,12 @@ export async function executeBoardAiClusterWorkflow(
         summary: normalized.summary,
         actionItems: normalized.actionItems,
         shapes: layoutResult.shapes,
+        ...(hasTargetBoard
+          ? {
+              draftSnapshot: { version: 1, shapes: layoutResult.shapes },
+              directDelta,
+            }
+          : {}),
       },
       layoutReport: layoutResult.finalReport,
       waitpointTokenId: waitpoint?.tokenId ?? null,
@@ -1424,6 +1636,7 @@ export async function executeBoardAiSynthesizeArticleWorkflow(
 
   const context = await runtime.fetchJobContext(payload.jobId);
   const maxRevisions = resolveMaxRevisions(payload.maxRevisions, context.maxRevisions);
+  const isPremium = resolveJobIsPremium(payload, context, runtime);
   const baseShapes = Array.isArray(context.baseShapes) ? context.baseShapes : [];
   const hasTargetBoard = Boolean((payload.boardId ?? context.boardId)?.trim());
   const boardName = (payload.boardName ?? context.boardName ?? '').trim().slice(0, 120);
@@ -1434,12 +1647,42 @@ export async function executeBoardAiSynthesizeArticleWorkflow(
   );
   const systemPrompt = buildSynthesizeArticleSystemPrompt(language);
 
-  let currentDraftId: string | null = context.draftId ?? null;
-  let stableArticleId: string | undefined;
+  const resume = resolveResumeState(context, maxRevisions);
+  let currentDraftId: string | null = resume.currentDraftId;
+  const persistedArticleId =
+    (typeof resume.persistedStepArtifacts?.stableArticleId === 'string' &&
+      resume.persistedStepArtifacts.stableArticleId.trim()) ||
+    (typeof resume.persistedStepArtifacts?.articleId === 'string' &&
+      resume.persistedStepArtifacts.articleId.trim()) ||
+    '';
+  let stableArticleId: string =
+    persistedArticleId ||
+    normalizeSafeId(`ai-synth-${payload.jobId.replace(/[^a-zA-Z0-9_-]/g, '')}`, 'ai-synth');
   let previousArticle: { title: string; excerpt: string; markdown: string } | null = null;
-  let reviewNote: string | null = null;
+  let reviewNote: string | null = resume.restoredReviewNote;
 
-  for (let round = 0; round <= maxRevisions; round += 1) {
+  if (resume.startRound > 0 && resume.persistedStepArtifacts) {
+    const prevRaw = resume.persistedStepArtifacts[`llmOutput_r${resume.startRound - 1}`];
+    if (typeof prevRaw === 'string' && prevRaw.trim()) {
+      try {
+        const prevNorm = normalizeSynthesizedArticle(
+          parseJsonFromLlm(prevRaw, 'Previous article synthesis'),
+          boardName || 'Board Synthesis',
+        );
+        if (prevNorm) {
+          previousArticle = {
+            title: prevNorm.title,
+            excerpt: prevNorm.excerpt,
+            markdown: prevNorm.markdown,
+          };
+        }
+      } catch {
+        // Ignore unparseable previous artifact on resume
+      }
+    }
+  }
+
+  for (let round = resume.startRound; round <= maxRevisions; round += 1) {
     await emitProgress(runtime, {
       jobId: payload.jobId,
       taskType: 'board-ai-synthesize-article',
@@ -1480,7 +1723,9 @@ export async function executeBoardAiSynthesizeArticleWorkflow(
         { role: 'user', content: userContent },
       ],
       responseFormat: { type: 'json_object' },
+      responseValidation: 'article_json',
       streamPreview: true,
+      isPremium,
     });
 
     const parsed = parseJsonFromLlm(llmResult.content, 'Article synthesis');
@@ -1521,6 +1766,10 @@ export async function executeBoardAiSynthesizeArticleWorkflow(
         })
       : null;
 
+    const directDelta = hasTargetBoard
+      ? buildAddedShapesDirectDelta(baseShapes, layoutResult.shapes)
+      : undefined;
+
     const commitRes = await runtime.commitJobResult(payload.jobId, {
       commitKey: `commit:${payload.jobId}:r${round}`,
       round,
@@ -1532,6 +1781,12 @@ export async function executeBoardAiSynthesizeArticleWorkflow(
         articleId: built.articleId,
         shapes: layoutResult.shapes,
         articleDiffs: built.articleDiffs,
+        ...(hasTargetBoard
+          ? {
+              draftSnapshot: { version: 1, shapes: layoutResult.shapes },
+              directDelta,
+            }
+          : {}),
       },
       layoutReport: layoutResult.finalReport,
       waitpointTokenId: waitpoint?.tokenId ?? null,
@@ -1540,6 +1795,7 @@ export async function executeBoardAiSynthesizeArticleWorkflow(
       stepArtifacts: {
         [`llmOutput_r${round}`]: summarizeLlmArtifact(llmResult.content),
         articleId: built.articleId,
+        stableArticleId: built.articleId,
       },
     });
 
@@ -1601,6 +1857,7 @@ export async function executeArticleSelectionToDiagramWorkflow(
 
   const context = await runtime.fetchJobContext(payload.jobId);
   const maxRevisions = resolveMaxRevisions(payload.maxRevisions, context.maxRevisions);
+  const isPremium = resolveJobIsPremium(payload, context, runtime);
   const baseShapes = Array.isArray(context.baseShapes) ? context.baseShapes : [];
   const hasTargetBoard = Boolean((payload.boardId ?? context.boardId)?.trim());
   const language = resolveLanguageLabel(
@@ -1609,11 +1866,24 @@ export async function executeArticleSelectionToDiagramWorkflow(
   );
   const systemPrompt = buildSelectionToDiagramSystemPrompt(payload.diagramType, language);
 
-  let currentDraftId: string | null = context.draftId ?? null;
+  const resume = resolveResumeState(context, maxRevisions);
+  let currentDraftId: string | null = resume.currentDraftId;
   let previousDiagram: GeneratedDiagramContent | null = null;
-  let reviewNote: string | null = null;
+  let reviewNote: string | null = resume.restoredReviewNote;
 
-  for (let round = 0; round <= maxRevisions; round += 1) {
+  if (resume.startRound > 0 && resume.persistedStepArtifacts) {
+    const prevRaw = resume.persistedStepArtifacts[`llmOutput_r${resume.startRound - 1}`];
+    if (typeof prevRaw === 'string' && prevRaw.trim()) {
+      try {
+        previousDiagram =
+          normalizeGeneratedDiagramContent(parseJsonFromLlm(prevRaw, 'Previous diagram')) ?? null;
+      } catch {
+        // Ignore unparseable previous artifact on resume
+      }
+    }
+  }
+
+  for (let round = resume.startRound; round <= maxRevisions; round += 1) {
     await emitProgress(runtime, {
       jobId: payload.jobId,
       taskType: 'article-selection-to-diagram',
@@ -1646,7 +1916,9 @@ export async function executeArticleSelectionToDiagramWorkflow(
         { role: 'user', content: userContent },
       ],
       responseFormat: { type: 'json_object' },
+      responseValidation: 'diagram_json',
       streamPreview: true,
+      isPremium,
     });
 
     const parsed = parseJsonFromLlm(llmResult.content, 'Selection diagram generation');
@@ -1701,6 +1973,10 @@ export async function executeArticleSelectionToDiagramWorkflow(
         })
       : null;
 
+    const directDelta = hasTargetBoard
+      ? buildAddedShapesDirectDelta(baseShapes, finalAutoFix.shapes)
+      : undefined;
+
     const commitRes = await runtime.commitJobResult(payload.jobId, {
       commitKey: `commit:${payload.jobId}:r${round}`,
       round,
@@ -1721,6 +1997,12 @@ export async function executeArticleSelectionToDiagramWorkflow(
         },
         shapes: finalAutoFix.shapes,
         generatedShapes: diagramAutoFix.shapes,
+        ...(hasTargetBoard
+          ? {
+              draftSnapshot: { version: 1, shapes: finalAutoFix.shapes },
+              directDelta,
+            }
+          : {}),
       },
       layoutReport: finalAutoFix.finalReport,
       waitpointTokenId: waitpoint?.tokenId ?? null,
@@ -1788,6 +2070,7 @@ export async function executeArticleGenerateDocumentWorkflow(
   });
 
   const context = await runtime.fetchJobContext(payload.jobId);
+  const isPremium = resolveJobIsPremium(payload, context, runtime);
   const agentInstruction = context.agentPrompt?.trim() || DEFAULT_AGENT_INSTRUCTION;
   const language = resolveLanguageLabel(
     payload.language,
@@ -1815,7 +2098,9 @@ export async function executeArticleGenerateDocumentWorkflow(
       { role: 'user', content: prompt },
     ],
     responseFormat: { type: 'json_object' },
+    responseValidation: 'article_json',
     streamPreview: true,
+    isPremium,
   });
 
   const generated = parseJsonFromLlm(llmResult.content, 'Article generation') as {
@@ -1834,7 +2119,10 @@ export async function executeArticleGenerateDocumentWorkflow(
       ? generated.content.trim()
       : typeof generated.markdown === 'string' && generated.markdown.trim()
         ? generated.markdown.trim()
-        : prompt;
+        : '';
+  if (!markdown) {
+    throw new Error('Article generation returned empty article content');
+  }
   const excerpt =
     typeof generated.excerpt === 'string' && generated.excerpt.trim()
       ? generated.excerpt.trim().slice(0, 180)
@@ -1948,6 +2236,7 @@ export async function executeAssetGenerateImageWorkflow(
   });
 
   const context = await runtime.fetchJobContext(payload.jobId);
+  const isPremium = resolveJobIsPremium(payload, context, runtime);
 
   await emitProgress(runtime, {
     jobId: payload.jobId,
@@ -1965,22 +2254,19 @@ export async function executeAssetGenerateImageWorkflow(
     idempotencyKey: `img:${payload.jobId}`,
     prompt,
     size: payload.size,
+    isPremium,
   });
 
-  const rawImageUrl = imageResult.imageUrl.trim();
-  let mimeType = 'image/png';
-  let isDataUrl = false;
-
-  if (rawImageUrl.startsWith('data:')) {
-    const assetType = resolveAssetType(rawImageUrl, { kind: 'image' });
-    if (!assetType) {
-      throw new Error('Image generation returned unsupported or invalid data URL');
-    }
-    mimeType = assetType.mimeType;
-    isDataUrl = true;
-  } else if (!/^https?:\/\//i.test(rawImageUrl)) {
-    throw new Error('Image generation returned invalid image URL');
+  const normalizedImage = await normalizeImageUrlToDataUrl(imageResult.imageUrl, {
+    fetchImpl: runtime.fetchRemoteImage,
+  });
+  const rawImageUrl = normalizedImage.dataUrl;
+  const assetType = resolveAssetType(rawImageUrl, { kind: 'image' });
+  if (!assetType) {
+    throw new Error('Image generation returned unsupported or invalid data URL');
   }
+  const mimeType = assetType.mimeType;
+  const isDataUrl = true;
 
   const name = prompt.slice(0, 60) || 'Generated image';
   let storageKey: string | null = null;
@@ -2079,18 +2365,33 @@ function formatSubtaskError(error: unknown, fallback: string): string {
   return fallback;
 }
 
-export function createTriggerWorkflowRuntime(): WorkflowRuntime {
+export type TriggerWorkflowRuntimeOptions = {
+  isPremium?: boolean;
+  llmComplete?: Pick<typeof llmCompleteSubtask, 'triggerAndWait'>;
+  llmGenerateImage?: Pick<typeof llmGenerateImageSubtask, 'triggerAndWait'>;
+  fetchRemoteImage?: typeof fetch;
+};
+
+export function createTriggerWorkflowRuntime(
+  options: TriggerWorkflowRuntimeOptions = {},
+): WorkflowRuntime {
+  const llmComplete = options.llmComplete ?? llmCompleteSubtask;
+  const llmGenerateImage = options.llmGenerateImage ?? llmGenerateImageSubtask;
+
   return {
     fetchJobContext,
     commitJobResult,
     reportJobFailure,
     updateProgress: updateRunProgress,
+    isPremium: options.isPremium,
+    fetchRemoteImage: options.fetchRemoteImage,
     appendPreviewText: async (text: string) => {
       if (!text || !metadata.current()) return;
       await aiTextStream.append(text);
     },
     callLlmComplete: async (params) => {
-      const result = await llmCompleteSubtask.triggerAndWait(
+      const isPremium = Boolean(params.isPremium ?? options.isPremium);
+      const result = await llmComplete.triggerAndWait(
         {
           jobId: params.jobId,
           round: params.round,
@@ -2099,11 +2400,15 @@ export function createTriggerWorkflowRuntime(): WorkflowRuntime {
           temperature: params.temperature,
           maxTokens: params.maxTokens,
           responseFormat: params.responseFormat,
+          ...(params.responseValidation ? { responseValidation: params.responseValidation } : {}),
           timeoutMs: params.timeoutMs,
           streamToParent: params.streamPreview,
+          isPremium,
         },
         {
           idempotencyKey: params.idempotencyKey,
+          queue: isPremium ? llmPremiumQueue.name : llmFreeQueue.name,
+          priority: isPremium ? 300 : 0,
         },
       );
 
@@ -2117,16 +2422,20 @@ export function createTriggerWorkflowRuntime(): WorkflowRuntime {
       return result.output;
     },
     callLlmGenerateImage: async (params) => {
-      const result = await llmGenerateImageSubtask.triggerAndWait(
+      const isPremium = Boolean(params.isPremium ?? options.isPremium);
+      const result = await llmGenerateImage.triggerAndWait(
         {
           jobId: params.jobId,
           prompt: params.prompt,
           size: params.size,
           model: params.model,
           timeoutMs: params.timeoutMs,
+          isPremium,
         },
         {
           idempotencyKey: params.idempotencyKey,
+          queue: aiImageQueue.name,
+          priority: isPremium ? 300 : 0,
         },
       );
 

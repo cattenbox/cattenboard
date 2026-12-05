@@ -4,6 +4,7 @@ import {
   createTriggerWorkflowRuntime,
   executeBoardAiClusterWorkflow,
   handleTriggerTaskFailure,
+  resolveTriggerRunIsPremium,
   type WorkflowExecutionResult,
 } from '../lib/workflowCore';
 import { DEFAULT_AI_RETRY_POLICY } from './llmSubtasks';
@@ -17,8 +18,11 @@ export const BOARD_AI_CLUSTER_TASK_CONFIG = {
 
 export const boardAiClusterTask = task({
   ...BOARD_AI_CLUSTER_TASK_CONFIG,
-  run: async (payload: BoardAiClusterJobPayload): Promise<WorkflowExecutionResult> => {
-    return executeBoardAiClusterWorkflow(payload, createTriggerWorkflowRuntime());
+  run: async (payload: BoardAiClusterJobPayload, { ctx }): Promise<WorkflowExecutionResult> => {
+    return executeBoardAiClusterWorkflow(
+      payload,
+      createTriggerWorkflowRuntime({ isPremium: resolveTriggerRunIsPremium(payload, ctx) }),
+    );
   },
   onFailure: async ({ payload, error }) => {
     await handleTriggerTaskFailure(payload.jobId, error);

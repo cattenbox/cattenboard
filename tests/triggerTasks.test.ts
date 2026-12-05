@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { AbortTaskRunError } from '@trigger.dev/sdk';
 import { LocalAsyncJobDispatcher } from '../server/jobs/dispatcher';
 import {
@@ -19,16 +21,34 @@ import {
   aiImageQueue,
   AI_QUEUE_CONCURRENCY_LIMITS,
   ALL_TRIGGER_TASKS,
+  LLM_COMPLETE_TASK_CONFIG,
+  LLM_QUEUE_CONCURRENCY_LIMITS,
+  llmFreeQueue,
+  llmPremiumQueue,
   TOTAL_AI_QUEUE_CONCURRENCY,
   TRIGGER_TASK_GUARDRAILS,
 } from '../trigger/index';
 import {
+  createInternalApiClient,
+  signInternalRequest,
+} from '../trigger/lib/internalApi';
+import {
   callOpenRouterChat,
   callOpenRouterImage,
+  normalizeImageUrlToDataUrl,
   OpenRouterRetryableError,
+  validatePublicHttpsImageUrl,
   type OpenRouterChatRequest,
   type OpenRouterChatResult,
 } from '../trigger/lib/openRouterClient';
+import {
+  createTriggerWorkflowRuntime,
+  executeArticleSelectionToDiagramWorkflow,
+  executeBoardAiClusterWorkflow,
+  executeBoardAiGenerateWorkflow,
+  executeBoardAiSynthesizeArticleWorkflow,
+  type WorkflowRuntime,
+} from '../trigger/lib/workflowCore';
 import {
   runLlmCompleteSubtask,
   runLlmGenerateImageSubtask,
@@ -1034,5 +1054,874 @@ describe('AC-DW-10: Static guardrails audit across all exported Trigger tasks, c
     ).toBe(18);
     expect(TOTAL_AI_QUEUE_CONCURRENCY).toBe(18);
     expect(TOTAL_AI_QUEUE_CONCURRENCY).toBeLessThanOrEqual(20);
+
+    // Subtask global OpenRouter concurrency queues & default llm-complete queue
+    expect(LLM_QUEUE_CONCURRENCY_LIMITS['llm-premium']).toBe(10);
+    expect(LLM_QUEUE_CONCURRENCY_LIMITS['llm-free']).toBe(4);
+    expect(llmPremiumQueue.name).toBe('llm-premium');
+    expect(llmFreeQueue.name).toBe('llm-free');
+    expect(LLM_COMPLETE_TASK_CONFIG.queue).toBe(llmFreeQueue);
+
+    // Deploy workflow pins Trigger CLI version and watches server/assetTypes.ts
+    const deployWorkflow = readFileSync(
+      resolve(process.cwd(), '.github/workflows/deploy-trigger.yml'),
+      'utf8',
+    );
+    expect(deployWorkflow).toContain('trigger.dev@4.9.3');
+    expect(deployWorkflow).not.toContain('trigger.dev@latest');
+    expect(deployWorkflow).toContain('server/assetTypes.ts');
+  });
+});
+
+describe('PR #74 Wave A2 Remediation Regressions', () => {
+  test('1. llm-complete & llm-generate-image route to global llm-premium (priority 300) vs llm-free (priority 0) without per-user concurrencyKey', async () => {
+    const llmCalls: Array<{ payload: Record<string, unknown>; options?: Record<string, unknown> }> =
+      [];
+    const imgCalls: Array<{ payload: Record<string, unknown>; options?: Record<string, unknown> }> =
+      [];
+
+    const mockLlmSubtask = {
+      triggerAndWait: (async (payload: unknown, options?: unknown) => {
+        llmCalls.push({
+          payload: payload as Record<string, unknown>,
+          options: options as Record<string, unknown>,
+        });
+        return {
+          ok: true as const,
+          output: { content: VALID_FLOWCHART_JSON, model: 'google/gemini-2.5-flash' },
+        };
+      }) as unknown as Parameters<typeof createTriggerWorkflowRuntime>[0] extends {
+        llmComplete?: infer T;
+      }
+        ? NonNullable<T>
+        : never,
+    };
+
+    const mockImgSubtask = {
+      triggerAndWait: (async (payload: unknown, options?: unknown) => {
+        imgCalls.push({
+          payload: payload as Record<string, unknown>,
+          options: options as Record<string, unknown>,
+        });
+        return {
+          ok: true as const,
+          output: {
+            imageUrl:
+              'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+            model: 'google/gemini-2.5-flash-image',
+          },
+        };
+      }) as unknown as Parameters<typeof createTriggerWorkflowRuntime>[0] extends {
+        llmGenerateImage?: infer T;
+      }
+        ? NonNullable<T>
+        : never,
+    };
+
+    const premiumRuntime = createTriggerWorkflowRuntime({
+      isPremium: true,
+      llmComplete: mockLlmSubtask,
+      llmGenerateImage: mockImgSubtask,
+    });
+    const freeRuntime = createTriggerWorkflowRuntime({
+      isPremium: false,
+      llmComplete: mockLlmSubtask,
+      llmGenerateImage: mockImgSubtask,
+    });
+
+    await premiumRuntime.callLlmComplete({
+      jobId: 'job_q_prem',
+      round: 0,
+      idempotencyKey: 'llm:job_q_prem:r0',
+      messages: [{ role: 'user', content: 'hi' }],
+      isPremium: true,
+      responseValidation: 'diagram_json',
+    });
+
+    await freeRuntime.callLlmComplete({
+      jobId: 'job_q_free',
+      round: 0,
+      idempotencyKey: 'llm:job_q_free:r0',
+      messages: [{ role: 'user', content: 'hi' }],
+      isPremium: false,
+      responseValidation: 'diagram_json',
+    });
+
+    await premiumRuntime.callLlmGenerateImage({
+      jobId: 'job_img_prem',
+      idempotencyKey: 'img:job_img_prem',
+      prompt: 'isometric diagram',
+      isPremium: true,
+    });
+
+    await freeRuntime.callLlmGenerateImage({
+      jobId: 'job_img_free',
+      idempotencyKey: 'img:job_img_free',
+      prompt: 'isometric diagram',
+      isPremium: false,
+    });
+
+    expect(llmCalls).toHaveLength(2);
+    expect(llmCalls[0].options?.queue).toBe('llm-premium');
+    expect(llmCalls[0].options?.priority).toBe(300);
+    expect(llmCalls[0].options?.concurrencyKey).toBeUndefined();
+    expect(llmCalls[0].payload.isPremium).toBe(true);
+    expect(llmCalls[0].payload.responseValidation).toBe('diagram_json');
+
+    expect(llmCalls[1].options?.queue).toBe('llm-free');
+    expect(llmCalls[1].options?.priority).toBe(0);
+    expect(llmCalls[1].options?.concurrencyKey).toBeUndefined();
+    expect(llmCalls[1].payload.isPremium).toBe(false);
+
+    expect(imgCalls).toHaveLength(2);
+    expect(imgCalls[0].options?.queue).toBe('ai-image');
+    expect(imgCalls[0].options?.priority).toBe(300);
+    expect(imgCalls[1].options?.queue).toBe('ai-image');
+    expect(imgCalls[1].options?.priority).toBe(0);
+  });
+
+  test('2. internalApi retry matrix: 402/409/413/422 abort on attempt 1 with 1 fetch, 500 fails fast without 3x retries, 503 retries and recovers, secret.trim() is consistent', async () => {
+    for (const status of [400, 401, 402, 403, 404, 409, 413, 422]) {
+      let fetchCalls = 0;
+      const client = createInternalApiClient({
+        baseUrl: 'https://api.example.test',
+        secret: '  test-secret-with-spaces  ',
+        retryBaseDelayMs: 0,
+        maxAttempts: 3,
+        fetchImpl: (async () => {
+          fetchCalls += 1;
+          return new Response(JSON.stringify({ error: `err_${status}` }), { status });
+        }) as typeof fetch,
+      });
+
+      await expect(
+        client.commitJobResult('job_matrix', {
+          commitKey: 'commit:job_matrix:r0',
+          round: 0,
+          kind: 'board-ai-generate',
+          payload: {},
+        }),
+      ).rejects.toBeInstanceOf(AbortTaskRunError);
+      expect(fetchCalls).toBe(1);
+    }
+
+    // HTTP 500 fails fast on attempt 1 without looping inside internalApi (avoids 3x3=9 amplification)
+    let calls500 = 0;
+    const client500 = createInternalApiClient({
+      baseUrl: 'https://api.example.test',
+      secret: 'test-secret',
+      retryBaseDelayMs: 0,
+      maxAttempts: 3,
+      fetchImpl: (async () => {
+        calls500 += 1;
+        return new Response(JSON.stringify({ error: 'internal server error' }), { status: 500 });
+      }) as typeof fetch,
+    });
+    await expect(client500.fetchJobContext('job_500')).rejects.toThrow('failed (500)');
+    expect(calls500).toBe(1);
+
+    // HTTP 503 retries and recovers cleanly
+    let calls503 = 0;
+    const client503 = createInternalApiClient({
+      baseUrl: 'https://api.example.test',
+      secret: 'test-secret',
+      retryBaseDelayMs: 0,
+      maxAttempts: 3,
+      fetchImpl: (async () => {
+        calls503 += 1;
+        if (calls503 < 3) {
+          return new Response(JSON.stringify({ error: 'service unavailable' }), { status: 503 });
+        }
+        return new Response(JSON.stringify(createBaseContext({ jobId: 'job_503' })), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch,
+    });
+    const ctx = await client503.fetchJobContext('job_503');
+    expect(ctx.jobId).toBe('job_503');
+    expect(calls503).toBe(3);
+
+    // signInternalRequest consistently trims secret
+    const sigTrimmed = signInternalRequest({
+      secret: 'my-secret',
+      timestamp: '1764900000000',
+      method: 'POST',
+      pathWithQuery: '/api/internal/ai-jobs/j1/commit',
+      rawBody: '{"ok":true}',
+    });
+    const sigPadded = signInternalRequest({
+      secret: '  my-secret \n',
+      timestamp: '1764900000000',
+      method: 'POST',
+      pathWithQuery: '/api/internal/ai-jobs/j1/commit',
+      rawBody: '{"ok":true}',
+    });
+    expect(sigPadded).toBe(sigTrimmed);
+  });
+
+  test('3A. openRouterClient throws on mid-stream SSE error frames instead of returning truncated text', async () => {
+    const makeSseStream = (chunks: string[]) =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          const encoder = new TextEncoder();
+          for (const chunk of chunks) {
+            controller.enqueue(encoder.encode(chunk));
+          }
+          controller.close();
+        },
+      });
+
+    // Mid-stream 502 error frame after partial JSON delta -> OpenRouterRetryableError
+    await expect(
+      callOpenRouterChat({
+        apiKey: 'test-key',
+        messages: [{ role: 'user', content: 'Generate article' }],
+        onChunk: () => {},
+        fetchImpl: (async () =>
+          new Response(
+            makeSseStream([
+              'data: {"choices":[{"delta":{"content":"{\\"title\\":\\"Partial"}}]}\n\n',
+              'data: {"error":{"message":"Upstream provider disconnected","code":502}}\n\n',
+            ]),
+            { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+          )) as typeof fetch,
+      }),
+    ).rejects.toBeInstanceOf(OpenRouterRetryableError);
+
+    // Mid-stream 401 error frame -> AbortTaskRunError
+    await expect(
+      callOpenRouterChat({
+        apiKey: 'test-key',
+        messages: [{ role: 'user', content: 'Generate article' }],
+        onChunk: () => {},
+        fetchImpl: (async () =>
+          new Response(
+            makeSseStream([
+              'data: {"error":{"message":"Invalid API key","code":401}}\n\n',
+            ]),
+            { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+          )) as typeof fetch,
+      }),
+    ).rejects.toBeInstanceOf(AbortTaskRunError);
+
+    // Mid-stream finish_reason="error" -> OpenRouterRetryableError
+    await expect(
+      callOpenRouterChat({
+        apiKey: 'test-key',
+        messages: [{ role: 'user', content: 'Generate article' }],
+        onChunk: () => {},
+        fetchImpl: (async () =>
+          new Response(
+            makeSseStream([
+              'data: {"choices":[{"delta":{"content":"partial"},"finish_reason":"error"}]}\n\n',
+            ]),
+            { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+          )) as typeof fetch,
+      }),
+    ).rejects.toBeInstanceOf(OpenRouterRetryableError);
+  });
+
+  test('3B. llm-complete validates structured output before returning and article-generate-document retries {} and never saves raw prompt', async () => {
+    // Subtask rejects `{}` before returning so Trigger.dev never caches corrupt output under idempotencyKey
+    await expect(
+      runLlmCompleteSubtask(
+        {
+          jobId: 'job_empty_obj',
+          round: 0,
+          messages: [{ role: 'user', content: 'Write a design doc' }],
+          responseValidation: 'article_json',
+        },
+        {
+          callChat: async () => ({ content: '{}', model: 'google/gemini-2.5-flash' }),
+        },
+      ),
+    ).rejects.toThrow('incomplete or invalid structured output');
+
+    // End-to-end recovery: model returns `{}` on attempts 1 & 2, valid article on attempt 3
+    const dispatcherRecover = new LocalAsyncJobDispatcher({ useGlobalRegistry: false });
+    let recoverCalls = 0;
+    const recoverCommits: InternalJobCommitRequest[] = [];
+    const recoverArtifacts: Array<Record<string, unknown>> = [];
+
+    registerAllLocalJobRunners({
+      dispatcher: dispatcherRecover,
+      retryBaseDelayMs: 0,
+      api: {
+        fetchJobContext: async (jobId) =>
+          createBaseContext({
+            jobId,
+            taskType: 'article-generate-document',
+            boardId: null,
+            boardOwnerId: null,
+          }),
+        commitJobResult: async (_jobId, body) => {
+          recoverCommits.push(body);
+          return { ok: true, committedMode: 'article', status: 'completed' };
+        },
+        reportJobFailure: async () => ({ ok: true, refunded: true, status: 'refunded' }),
+        updateJobProgress: async (_jobId, _progress, patch) => {
+          if (patch) recoverArtifacts.push(patch);
+        },
+      },
+      callOpenRouterChat: async () => {
+        recoverCalls += 1;
+        if (recoverCalls < 3) {
+          return { content: '{}', model: 'google/gemini-2.5-flash' };
+        }
+        return {
+          content: JSON.stringify({
+            title: 'Real Generated Doc',
+            excerpt: 'Actual generated summary.',
+            content: '## Introduction\n\nReal generated article body.',
+          }),
+          model: 'google/gemini-2.5-flash',
+        };
+      },
+    });
+
+    const runRecover = await dispatcherRecover.enqueueJob({
+      jobId: 'job_art_recover',
+      taskType: 'article-generate-document',
+      idempotencyKey: 'idem-art-recover',
+      ownerId: 'org_test',
+      isPremium: false,
+      payload: {
+        jobId: 'job_art_recover',
+        ownerId: 'org_test',
+        userId: 'user_test',
+        workspaceId: 'default',
+        projectId: 'default',
+        prompt: 'RAW_PROMPT_MUST_NEVER_BE_SAVED_AS_BODY',
+      },
+    });
+
+    const recoverStatus = await dispatcherRecover.waitForRun(runRecover.runId!);
+    expect(recoverStatus).toEqual({ status: 'COMPLETED', isTerminal: true });
+    expect(recoverCalls).toBe(3);
+    expect(recoverCommits).toHaveLength(1);
+    const committedArticle = recoverCommits[0].payload.article as { markdown: string };
+    expect(committedArticle.markdown).toContain('Real generated article body.');
+    expect(committedArticle.markdown).not.toContain('RAW_PROMPT_MUST_NEVER_BE_SAVED_AS_BODY');
+    // Corrupt `{}` was never persisted into step_artifacts
+    expect(JSON.stringify(recoverArtifacts)).not.toContain('"{}"');
+
+    // End-to-end persistent `{}` fails & refunds instead of writing raw prompt
+    const dispatcherFail = new LocalAsyncJobDispatcher({ useGlobalRegistry: false });
+    const failCommits: InternalJobCommitRequest[] = [];
+    const failReports: InternalJobFailRequest[] = [];
+    let failCalls = 0;
+
+    registerAllLocalJobRunners({
+      dispatcher: dispatcherFail,
+      retryBaseDelayMs: 0,
+      api: {
+        fetchJobContext: async (jobId) =>
+          createBaseContext({
+            jobId,
+            taskType: 'article-generate-document',
+            boardId: null,
+            boardOwnerId: null,
+          }),
+        commitJobResult: async (_jobId, body) => {
+          failCommits.push(body);
+          return { ok: true, committedMode: 'article', status: 'completed' };
+        },
+        reportJobFailure: async (_jobId, body) => {
+          failReports.push(body);
+          return { ok: true, refunded: true, status: 'refunded' };
+        },
+      },
+      callOpenRouterChat: async () => {
+        failCalls += 1;
+        return { content: '{}', model: 'google/gemini-2.5-flash' };
+      },
+    });
+
+    const runFail = await dispatcherFail.enqueueJob({
+      jobId: 'job_art_empty_fail',
+      taskType: 'article-generate-document',
+      idempotencyKey: 'idem-art-empty-fail',
+      ownerId: 'org_test',
+      isPremium: false,
+      payload: {
+        jobId: 'job_art_empty_fail',
+        ownerId: 'org_test',
+        userId: 'user_test',
+        workspaceId: 'default',
+        projectId: 'default',
+        prompt: 'RAW_PROMPT_MUST_NEVER_BE_SAVED_AS_BODY',
+      },
+    });
+
+    const failStatus = await dispatcherFail.waitForRun(runFail.runId!);
+    expect(failStatus?.status).toBe('FAILED');
+    expect(failCalls).toBe(3);
+    expect(failCommits).toHaveLength(0);
+    expect(failReports).toHaveLength(1);
+    expect(failReports[0].targetStatus).toBe('refunded');
+  });
+
+  test('4A. parent retry with context.job.revisionCount === 1 & draftId resumes at Round 1 without replaying Round 0, and board-ai-synthesize-article uses deterministic stableArticleId', async () => {
+    const llmRounds: number[] = [];
+    const commitCalls: InternalJobCommitRequest[] = [];
+
+    const runtime: WorkflowRuntime = {
+      fetchJobContext: async (jobId) =>
+        ({
+          ...createBaseContext({
+            jobId,
+            revisionCount: 1,
+            draftId: 'draft_existing_r1',
+            maxRevisions: 2,
+          }),
+          job: {
+            revisionCount: 1,
+            draftId: 'draft_existing_r1',
+            stepArtifacts: {
+              reviewNote_r1: 'Add read replica',
+            },
+          },
+        }) as InternalJobContextResponse,
+      commitJobResult: async (_jobId, body) => {
+        commitCalls.push(body);
+        return {
+          ok: true,
+          committedMode: 'draft',
+          status: 'waiting_review',
+          draftId: 'draft_existing_r1',
+        };
+      },
+      callLlmComplete: async (params) => {
+        llmRounds.push(params.round);
+        return { content: REVISED_FLOWCHART_JSON, model: 'google/gemini-2.5-flash' };
+      },
+      callLlmGenerateImage: async () => {
+        throw new Error('unused');
+      },
+      createWaitpointToken: async (options) => ({
+        tokenId: `wp_${options.idempotencyKey}`,
+        waitForDecision: async () => ({
+          ok: true,
+          output: { action: 'merged', actorUserId: 'reviewer_1' },
+        }),
+      }),
+    };
+
+    const result = await executeBoardAiGenerateWorkflow(
+      {
+        jobId: 'job_resume_r1',
+        ownerId: 'org_test',
+        userId: 'user_test',
+        workspaceId: 'default',
+        projectId: 'default',
+        boardId: 'board_1',
+        boardOwnerId: 'org_test',
+        prompt: 'Orders architecture',
+      },
+      runtime,
+    );
+
+    expect(result.status).toBe('completed');
+    expect(llmRounds).toEqual([1]);
+    expect(commitCalls).toHaveLength(1);
+    expect(commitCalls[0].round).toBe(1);
+    expect(commitCalls[0].commitKey).toBe('commit:job_resume_r1:r1');
+    expect(commitCalls[0].draftId).toBe('draft_existing_r1');
+
+    // Deterministic stableArticleId across fresh retries of board-ai-synthesize-article
+    const synthArticleIds: string[] = [];
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const synthRuntime: WorkflowRuntime = {
+        fetchJobContext: async (jobId) =>
+          createBaseContext({
+            jobId,
+            taskType: 'board-ai-synthesize-article',
+            preferDraft: false,
+          }),
+        commitJobResult: async (_jobId, body) => {
+          synthArticleIds.push(body.payload.articleId as string);
+          return { ok: true, committedMode: 'direct', status: 'completed' };
+        },
+        callLlmComplete: async () => ({
+          content: JSON.stringify({
+            title: 'System Design',
+            excerpt: 'Summary',
+            markdown: '## Architecture\n\nDetails here.',
+          }),
+          model: 'google/gemini-2.5-flash',
+        }),
+        callLlmGenerateImage: async () => {
+          throw new Error('unused');
+        },
+        createWaitpointToken: async (options) => ({
+          tokenId: `wp_${options.idempotencyKey}`,
+          waitForDecision: async () => ({
+            ok: true,
+            output: { action: 'merged', actorUserId: 'user_test' },
+          }),
+        }),
+      };
+
+      await executeBoardAiSynthesizeArticleWorkflow(
+        {
+          jobId: 'job_synth_det_42',
+          ownerId: 'org_test',
+          userId: 'user_test',
+          workspaceId: 'default',
+          projectId: 'default',
+          boardId: 'board_1',
+          boardOwnerId: 'org_test',
+          nodes: [{ id: 'n1', type: 'rectangle', title: 'Gateway' }],
+          edges: [],
+        },
+        synthRuntime,
+      );
+    }
+
+    expect(synthArticleIds).toHaveLength(2);
+    expect(synthArticleIds[0]).toBe('ai-synth-job_synth_det_42');
+    expect(synthArticleIds[1]).toBe(synthArticleIds[0]);
+  });
+
+  test('4B. canvas commits include directDelta (addedShapes & updatedShapePatches) alongside draftSnapshot', async () => {
+    const existingShapes: Record<string, unknown>[] = [
+      { id: 'human-1', type: 'sticky', x: 0, y: 0, width: 200, height: 140, text: 'Auth bug' },
+      { id: 'human-2', type: 'sticky', x: 260, y: 0, width: 200, height: 140, text: 'SSO login' },
+      { id: 'unrelated-1', type: 'rectangle', x: 600, y: 0, width: 180, height: 90, text: 'Keep untouched' },
+    ];
+
+    // 1) board-ai-generate directDelta
+    const genCommits: InternalJobCommitRequest[] = [];
+    await executeBoardAiGenerateWorkflow(
+      {
+        jobId: 'job_delta_gen',
+        ownerId: 'org_test',
+        userId: 'user_test',
+        workspaceId: 'default',
+        projectId: 'default',
+        boardId: 'board_1',
+        boardOwnerId: 'org_test',
+        prompt: 'Orders diagram',
+      },
+      {
+        fetchJobContext: async (jobId) =>
+          createBaseContext({ jobId, baseShapes: existingShapes, preferDraft: false }),
+        commitJobResult: async (_jobId, body) => {
+          genCommits.push(body);
+          return { ok: true, committedMode: 'direct', status: 'completed' };
+        },
+        callLlmComplete: async () => ({
+          content: VALID_FLOWCHART_JSON,
+          model: 'google/gemini-2.5-flash',
+        }),
+        callLlmGenerateImage: async () => {
+          throw new Error('unused');
+        },
+        createWaitpointToken: async () => ({
+          tokenId: 'wp_gen',
+          waitForDecision: async () => ({ ok: true, output: { action: 'merged', actorUserId: 'u' } }),
+        }),
+      },
+    );
+
+    const genDelta = genCommits[0].payload.directDelta as {
+      addedShapes: Array<Record<string, unknown>>;
+      updatedShapePatches: unknown[];
+    };
+    expect(genCommits[0].payload.draftSnapshot).toBeDefined();
+    expect(genDelta.addedShapes.length).toBeGreaterThan(0);
+    expect(genDelta.addedShapes.some((s) => s.id === 'human-1' || s.id === 'unrelated-1')).toBe(
+      false,
+    );
+    expect(genDelta.updatedShapePatches).toEqual([]);
+
+    // 2) article-selection-to-diagram directDelta
+    const selCommits: InternalJobCommitRequest[] = [];
+    await executeArticleSelectionToDiagramWorkflow(
+      {
+        jobId: 'job_delta_sel',
+        ownerId: 'org_test',
+        userId: 'user_test',
+        workspaceId: 'default',
+        projectId: 'default',
+        boardId: 'board_1',
+        boardOwnerId: 'org_test',
+        text: 'Client calls API Gateway which talks to Orders Service.',
+      },
+      {
+        fetchJobContext: async (jobId) =>
+          createBaseContext({
+            jobId,
+            taskType: 'article-selection-to-diagram',
+            baseShapes: existingShapes,
+            preferDraft: false,
+          }),
+        commitJobResult: async (_jobId, body) => {
+          selCommits.push(body);
+          return { ok: true, committedMode: 'direct', status: 'completed' };
+        },
+        callLlmComplete: async () => ({
+          content: VALID_FLOWCHART_JSON,
+          model: 'google/gemini-2.5-flash',
+        }),
+        callLlmGenerateImage: async () => {
+          throw new Error('unused');
+        },
+        createWaitpointToken: async () => ({
+          tokenId: 'wp_sel',
+          waitForDecision: async () => ({ ok: true, output: { action: 'merged', actorUserId: 'u' } }),
+        }),
+      },
+    );
+
+    const selDelta = selCommits[0].payload.directDelta as {
+      addedShapes: Array<Record<string, unknown>>;
+      updatedShapePatches: unknown[];
+    };
+    expect(selDelta.addedShapes.length).toBeGreaterThan(0);
+    expect(selDelta.addedShapes.some((s) => s.id === 'human-1')).toBe(false);
+    expect(selDelta.updatedShapePatches).toEqual([]);
+
+    // 3) board-ai-cluster directDelta: addedShapes = new frames only; updatedShapePatches = clustered items only
+    const clusterCommits: InternalJobCommitRequest[] = [];
+    await executeBoardAiClusterWorkflow(
+      {
+        jobId: 'job_delta_cluster',
+        ownerId: 'org_test',
+        userId: 'user_test',
+        workspaceId: 'default',
+        projectId: 'default',
+        boardId: 'board_1',
+        boardOwnerId: 'org_test',
+        items: [
+          { id: 'human-1', type: 'sticky', text: 'Auth bug' },
+          { id: 'human-2', type: 'sticky', text: 'SSO login' },
+        ],
+      },
+      {
+        fetchJobContext: async (jobId) =>
+          createBaseContext({
+            jobId,
+            taskType: 'board-ai-cluster',
+            baseShapes: existingShapes,
+            preferDraft: false,
+          }),
+        commitJobResult: async (_jobId, body) => {
+          clusterCommits.push(body);
+          return { ok: true, committedMode: 'direct', status: 'completed' };
+        },
+        callLlmComplete: async () => ({
+          content: JSON.stringify({
+            clusters: [{ title: 'Identity', color: '#bfdbfe', itemIds: ['human-1', 'human-2'] }],
+            summary: 'Identity cluster',
+            actionItems: [],
+          }),
+          model: 'google/gemini-2.5-flash',
+        }),
+        callLlmGenerateImage: async () => {
+          throw new Error('unused');
+        },
+        createWaitpointToken: async () => ({
+          tokenId: 'wp_cluster',
+          waitForDecision: async () => ({ ok: true, output: { action: 'merged', actorUserId: 'u' } }),
+        }),
+      },
+    );
+
+    const clusterDelta = clusterCommits[0].payload.directDelta as {
+      addedShapes: Array<Record<string, unknown>>;
+      updatedShapePatches: Array<{ id: string; x: number; y: number; frameId: string | null }>;
+    };
+    expect(clusterDelta.addedShapes).toHaveLength(1);
+    expect(clusterDelta.addedShapes[0].type).toBe('frame');
+    expect(clusterDelta.updatedShapePatches.map((p) => p.id).sort()).toEqual([
+      'human-1',
+      'human-2',
+    ]);
+    for (const patch of clusterDelta.updatedShapePatches) {
+      expect(patch.frameId).toBe(clusterDelta.addedShapes[0].id as string);
+      expect(typeof patch.x).toBe('number');
+      expect(typeof patch.y).toBe('number');
+    }
+  });
+
+  test('5. asset-generate-image converts https:// image to data URL, blocks SSRF targets, and localRunners avoids base64 bloat in step_artifacts', async () => {
+    // SSRF target validation blocks link-local metadata, loopback, RFC1918, and non-HTTPS
+    for (const blockedUrl of [
+      'http://169.254.169.254/latest/meta-data/iam/security-credentials',
+      'https://169.254.169.254/latest/meta-data',
+      'https://127.0.0.1/secret.png',
+      'https://localhost/secret.png',
+      'https://10.0.0.5/internal.png',
+      'https://172.16.0.1/internal.png',
+      'https://192.168.1.10/internal.png',
+      'https://[::ffff:169.254.169.254]/meta.png',
+      'http://cdn.example.com/non-https.png',
+    ]) {
+      expect(() => validatePublicHttpsImageUrl(blockedUrl)).toThrow(AbortTaskRunError);
+    }
+
+    // Rejects non-image Content-Type (e.g., text/html)
+    await expect(
+      normalizeImageUrlToDataUrl('https://cdn.example.test/evil.html', {
+        fetchImpl: (async () =>
+          new Response('<html><body>not an image</body></html>', {
+            status: 200,
+            headers: { 'Content-Type': 'text/html' },
+          })) as typeof fetch,
+      }),
+    ).rejects.toBeInstanceOf(AbortTaskRunError);
+
+    // End-to-end: OpenRouter returns https:// PNG URL -> converted to data:image/png;base64,...
+    // AND Step 3 commit retries without re-calling OpenRouter AND step_artifacts stores only lightweight metadata!
+    const pngBytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    );
+    const dispatcher = new LocalAsyncJobDispatcher({ useGlobalRegistry: false });
+    let imageGenCalls = 0;
+    let remoteFetchCalls = 0;
+    const commits: InternalJobCommitRequest[] = [];
+    const artifactPatches: Array<Record<string, unknown>> = [];
+
+    registerAllLocalJobRunners({
+      dispatcher,
+      retryBaseDelayMs: 0,
+      api: {
+        fetchJobContext: async (jobId) =>
+          createBaseContext({
+            jobId,
+            taskType: 'asset-generate-image',
+            boardId: null,
+            boardOwnerId: null,
+            presignedAssetUpload: null,
+          }),
+        commitJobResult: async (_jobId, body) => {
+          commits.push(body);
+          if (commits.length === 1) {
+            throw new Error('Transient 503 during image commit');
+          }
+          return { ok: true, committedMode: 'asset', status: 'completed' };
+        },
+        reportJobFailure: async () => ({ ok: true, refunded: true, status: 'refunded' }),
+        updateJobProgress: async (_jobId, _progress, patch) => {
+          if (patch) artifactPatches.push(patch);
+        },
+      },
+      callOpenRouterImage: async () => {
+        imageGenCalls += 1;
+        return {
+          imageUrl: 'https://images.example.test/generated/blueprint.png',
+          model: 'google/gemini-2.5-flash-image',
+        };
+      },
+      fetchRemoteImage: (async (url) => {
+        remoteFetchCalls += 1;
+        expect(String(url)).toBe('https://images.example.test/generated/blueprint.png');
+        return new Response(pngBytes, {
+          status: 200,
+          headers: { 'Content-Type': 'image/png' },
+        });
+      }) as typeof fetch,
+    });
+
+    const enqueued = await dispatcher.enqueueJob({
+      jobId: 'job_img_https_1',
+      taskType: 'asset-generate-image',
+      idempotencyKey: 'idem-img-https-1',
+      ownerId: 'org_test',
+      isPremium: true,
+      payload: {
+        jobId: 'job_img_https_1',
+        ownerId: 'org_test',
+        userId: 'user_test',
+        workspaceId: 'default',
+        projectId: 'default',
+        prompt: 'Blueprint icon from https url',
+        size: '1024x1024',
+      },
+    });
+
+    const status = await dispatcher.waitForRun(enqueued.runId!);
+    expect(status).toEqual({ status: 'COMPLETED', isTerminal: true });
+    expect(imageGenCalls).toBe(1);
+    expect(remoteFetchCalls).toBe(1);
+    expect(commits).toHaveLength(2);
+    const committedAsset = commits[1].payload.asset as { dataUrl: string; mimeType: string };
+    expect(committedAsset.mimeType).toBe('image/png');
+    expect(committedAsset.dataUrl.startsWith('data:image/png;base64,')).toBe(true);
+
+    // step_artifacts MUST contain lightweight metadata only — NEVER base64 data:image/... strings
+    expect(artifactPatches.length).toBeGreaterThan(0);
+    const serializedPatches = JSON.stringify(artifactPatches);
+    expect(serializedPatches).not.toContain('data:image/');
+    const checkpointMeta = artifactPatches[0]['checkpoint:img:job_img_https_1'] as {
+      cachedInMemory: boolean;
+      mimeType: string;
+      sizeBytes: number;
+    };
+    expect(checkpointMeta.cachedInMemory).toBe(true);
+    expect(checkpointMeta.mimeType).toBe('image/png');
+    expect(checkpointMeta.sizeBytes).toBeGreaterThan(0);
+
+    // End-to-end SSRF URL from OpenRouter aborts on attempt 1 with 0 retries & 1 refund
+    const ssrfDispatcher = new LocalAsyncJobDispatcher({ useGlobalRegistry: false });
+    let ssrfImageCalls = 0;
+    let ssrfRemoteFetchCalls = 0;
+    const ssrfFailures: InternalJobFailRequest[] = [];
+
+    registerAllLocalJobRunners({
+      dispatcher: ssrfDispatcher,
+      retryBaseDelayMs: 0,
+      api: {
+        fetchJobContext: async (jobId) =>
+          createBaseContext({
+            jobId,
+            taskType: 'asset-generate-image',
+            boardId: null,
+            boardOwnerId: null,
+          }),
+        commitJobResult: async () => ({ ok: true, committedMode: 'asset', status: 'completed' }),
+        reportJobFailure: async (_jobId, body) => {
+          ssrfFailures.push(body);
+          return { ok: true, refunded: true, status: 'refunded' };
+        },
+      },
+      callOpenRouterImage: async () => {
+        ssrfImageCalls += 1;
+        return {
+          imageUrl: 'http://169.254.169.254/latest/meta-data/',
+          model: 'google/gemini-2.5-flash-image',
+        };
+      },
+      fetchRemoteImage: (async () => {
+        ssrfRemoteFetchCalls += 1;
+        return new Response(pngBytes, { status: 200, headers: { 'Content-Type': 'image/png' } });
+      }) as typeof fetch,
+    });
+
+    const ssrfRun = await ssrfDispatcher.enqueueJob({
+      jobId: 'job_img_ssrf',
+      taskType: 'asset-generate-image',
+      idempotencyKey: 'idem-img-ssrf',
+      ownerId: 'org_test',
+      isPremium: false,
+      payload: {
+        jobId: 'job_img_ssrf',
+        ownerId: 'org_test',
+        userId: 'user_test',
+        workspaceId: 'default',
+        projectId: 'default',
+        prompt: 'SSRF attempt',
+      },
+    });
+
+    const ssrfStatus = await ssrfDispatcher.waitForRun(ssrfRun.runId!);
+    expect(ssrfStatus?.status).toBe('FAILED');
+    expect(ssrfImageCalls).toBe(1);
+    expect(ssrfRemoteFetchCalls).toBe(0);
+    expect(ssrfFailures).toHaveLength(1);
+    expect(ssrfFailures[0].errorCode).toBe('non_retryable_error');
   });
 });

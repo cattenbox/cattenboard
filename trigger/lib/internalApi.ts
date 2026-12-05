@@ -16,8 +16,8 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_ATTEMPTS = 3;
 const DEFAULT_RETRY_BASE_DELAY_MS = 500;
 
-const NON_RETRYABLE_STATUS_CODES = new Set([400, 401, 403, 404]);
-const RETRYABLE_STATUS_CODES = new Set([502, 503, 504]);
+const NON_RETRYABLE_STATUS_CODES = new Set([400, 401, 402, 403, 404, 409, 413, 422]);
+const RETRYABLE_STATUS_CODES = new Set([429, 502, 503, 504]);
 
 /**
  * Builds the exact canonical HMAC-SHA256 signing string shared with `server/jobs/internalAuth.ts`:
@@ -48,7 +48,8 @@ export function signInternalRequest(params: {
     params.pathWithQuery,
     params.rawBody,
   );
-  const digest = createHmac('sha256', params.secret).update(canonical, 'utf8').digest('hex');
+  const secret = params.secret.trim();
+  const digest = createHmac('sha256', secret).update(canonical, 'utf8').digest('hex');
   return `v1=${digest}`;
 }
 
@@ -61,7 +62,7 @@ export function buildInternalAuthHeaders(params: {
 }): Record<string, string> {
   const timestamp = params.timestamp ?? String(Date.now());
   const signature = signInternalRequest({
-    secret: params.secret,
+    secret: params.secret.trim(),
     timestamp,
     method: params.method,
     pathWithQuery: params.pathWithQuery,
@@ -173,53 +174,14 @@ export function createInternalApiClient(
         ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
       };
 
+      let response: Response;
       try {
-        const response = await fetchImpl(url.toString(), {
+        response = await fetchImpl(url.toString(), {
           method,
           headers,
           ...(method === 'POST' ? { body: rawBody } : {}),
           signal: AbortSignal.timeout(timeoutMs),
         });
-
-        if (response.ok) {
-          return (await response.json()) as TResponse;
-        }
-
-        const errorBody = await response.text().catch(() => '');
-        const detail = readErrorText(errorBody, response.status);
-
-        if (response.status === 409) {
-          try {
-            const parsed = JSON.parse(errorBody) as { canceled?: unknown };
-            if (parsed.canceled === true) {
-              throw new AbortTaskRunError(
-                `Internal API ${method} ${pathWithQuery} aborted (job canceled): ${detail}`,
-              );
-            }
-          } catch (parseOrAbortErr) {
-            if (parseOrAbortErr instanceof AbortTaskRunError) {
-              throw parseOrAbortErr;
-            }
-          }
-        }
-
-        if (NON_RETRYABLE_STATUS_CODES.has(response.status)) {
-          throw new AbortTaskRunError(
-            `Internal API ${method} ${pathWithQuery} failed (${response.status}): ${detail}`,
-          );
-        }
-
-        const err = new Error(
-          `Internal API ${method} ${pathWithQuery} failed (${response.status}): ${detail}`,
-        );
-        lastError = err;
-
-        if (RETRYABLE_STATUS_CODES.has(response.status) && attempt < maxAttempts) {
-          await sleep(retryBaseDelayMs * 2 ** (attempt - 1));
-          continue;
-        }
-
-        throw err;
       } catch (err) {
         if (err instanceof AbortTaskRunError) {
           throw err;
@@ -233,6 +195,53 @@ export function createInternalApiClient(
         }
         throw normalized;
       }
+
+      if (response.ok) {
+        return (await response.json()) as TResponse;
+      }
+
+      const errorBody = await response.text().catch(() => '');
+      const detail = readErrorText(errorBody, response.status);
+
+      if (response.status === 409) {
+        let isCanceled = false;
+        try {
+          const parsed = JSON.parse(errorBody) as { canceled?: unknown };
+          isCanceled = parsed.canceled === true;
+        } catch {
+          // Not JSON; fall through to standard non-retryable 409 AbortTaskRunError
+        }
+        if (isCanceled) {
+          throw new AbortTaskRunError(
+            `Internal API ${method} ${pathWithQuery} aborted (job canceled): ${detail}`,
+          );
+        }
+        throw new AbortTaskRunError(
+          `Internal API ${method} ${pathWithQuery} failed (409): ${detail}`,
+        );
+      }
+
+      if (
+        NON_RETRYABLE_STATUS_CODES.has(response.status) ||
+        (response.status >= 400 && response.status < 500 && !RETRYABLE_STATUS_CODES.has(response.status))
+      ) {
+        throw new AbortTaskRunError(
+          `Internal API ${method} ${pathWithQuery} failed (${response.status}): ${detail}`,
+        );
+      }
+
+      const err = new Error(
+        `Internal API ${method} ${pathWithQuery} failed (${response.status}): ${detail}`,
+      );
+      lastError = err;
+
+      if (RETRYABLE_STATUS_CODES.has(response.status) && attempt < maxAttempts) {
+        await sleep(retryBaseDelayMs * 2 ** (attempt - 1));
+        continue;
+      }
+
+      // Non-transient server errors (e.g. HTTP 500) fail fast on attempt 1 without multiplying retries.
+      throw err;
     }
 
     throw lastError ?? new Error(`Internal API ${method} ${pathWithQuery} failed`);
