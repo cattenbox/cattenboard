@@ -22,6 +22,10 @@ import {
 export const AI_TEXT_PREVIEW_STREAM_KEY = 'ai-text-preview';
 export const LOCAL_ASYNC_POLL_INTERVAL_MS = 1000;
 export const REALTIME_ERROR_FALLBACK_POLL_MS = 2500;
+/** Renew Trigger.dev 15-minute `publicAccessToken` every 10 minutes while a job is active or waiting for review. */
+export const TRIGGER_TOKEN_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
+export const REALTIME_SYNC_RETRY_BASE_MS = 1500;
+export const REALTIME_SYNC_MAX_RETRIES = 4;
 
 const TRIGGER_TERMINAL_RUN_STATUSES = new Set([
   'COMPLETED',
@@ -46,6 +50,7 @@ export type UseAiJobStreamOptions = AiJobApiScopeOptions & {
   actorName?: string | null;
   localPollIntervalMs?: number;
   fallbackPollIntervalMs?: number;
+  tokenRefreshIntervalMs?: number;
   onJobUpdated?: (job: AiJobPublicSummary) => void;
 };
 
@@ -70,6 +75,44 @@ function isAiJobCommittedMode(value: unknown): value is AiJobCommittedMode {
 
 export function isTriggerTerminalRunStatus(status: unknown): boolean {
   return typeof status === 'string' && TRIGGER_TERMINAL_RUN_STATUSES.has(status.toUpperCase());
+}
+
+export function buildRealtimeSyncMarker(params: {
+  jobId: string;
+  realtimeRunStatus: string;
+  progressStatus: string;
+  progressRevisionRound: number;
+  progressDraftId: string;
+}): string {
+  return `${params.jobId}:${params.realtimeRunStatus}:${params.progressStatus}:${params.progressRevisionRound}:${params.progressDraftId}`;
+}
+
+export function shouldSyncTriggerJobFromRealtime(params: {
+  jobStatus: AiJobStatus;
+  jobRevisionCount: number;
+  jobDraftId: string | null;
+  realtimeRunStatus: string;
+  progressStatus: AiJobStatus | null;
+  progressRevisionRound: number;
+  progressDraftId: string | null;
+}): {
+  shouldSync: boolean;
+  hitTriggerTerminal: boolean;
+  hitProgressBoundary: boolean;
+} {
+  const hitTriggerTerminal = isTriggerTerminalRunStatus(params.realtimeRunStatus);
+  const hitProgressBoundary =
+    Boolean(params.progressStatus) &&
+    (params.progressStatus === 'waiting_review' ||
+      isTerminalAiJobStatus(params.progressStatus!)) &&
+    (params.progressStatus !== params.jobStatus ||
+      params.progressRevisionRound !== params.jobRevisionCount ||
+      Boolean(params.progressDraftId && params.progressDraftId !== params.jobDraftId));
+  return {
+    shouldSync: hitTriggerTerminal || hitProgressBoundary,
+    hitTriggerTerminal,
+    hitProgressBoundary,
+  };
 }
 
 export function extractProgressFromRunMetadata(
@@ -242,6 +285,7 @@ export function useAiJobStream(
     actorName,
     localPollIntervalMs = LOCAL_ASYNC_POLL_INTERVAL_MS,
     fallbackPollIntervalMs = REALTIME_ERROR_FALLBACK_POLL_MS,
+    tokenRefreshIntervalMs = TRIGGER_TOKEN_REFRESH_INTERVAL_MS,
     onJobUpdated,
   } = options;
 
@@ -298,49 +342,162 @@ export function useAiJobStream(
   const realtimeError = isTriggerMode ? (realtime.error ?? null) : null;
   const runStatus = realtime.run?.status;
 
+  // Stable primitive fields so Realtime object churn never cancels an in-flight authoritative sync.
+  const jobId = job?.jobId ?? '';
+  const jobMode = job?.mode ?? null;
+  const jobStatus = job?.status ?? null;
+  const jobRevisionCount = job?.revisionCount ?? 0;
+  const jobDraftId = job?.draftId ?? '';
+  const realtimeRunStatus = typeof runStatus === 'string' ? runStatus : '';
+  const progressStep = progress?.step ?? -1;
+  const progressStatus = progress?.status ?? null;
+  const progressRevisionRound = progress?.revisionRound ?? 0;
+  const progressDraftId = progress?.draftId ?? '';
+
   // One-shot authoritative sync when Trigger run transitions to terminal or progress hits waiting_review / terminal
   const lastSyncMarkerRef = useRef<string>('');
   useEffect(() => {
-    if (!enabled || !job || !apiEndpoint) return;
+    lastSyncMarkerRef.current = '';
+  }, [jobId]);
+
+  useEffect(() => {
+    if (!enabled || !jobId || !jobStatus || !apiEndpoint) return;
     if (!isTriggerMode) return;
 
-    const hitTriggerTerminal = isTriggerTerminalRunStatus(runStatus);
-    const hitProgressBoundary =
-      Boolean(progress) &&
-      (progress!.status === 'waiting_review' || isTerminalAiJobStatus(progress!.status)) &&
-      (progress!.status !== job.status ||
-        progress!.revisionRound !== job.revisionCount ||
-        (progress!.draftId && progress!.draftId !== job.draftId));
+    const { shouldSync, hitTriggerTerminal } = shouldSyncTriggerJobFromRealtime({
+      jobStatus,
+      jobRevisionCount,
+      jobDraftId: jobDraftId || null,
+      realtimeRunStatus,
+      progressStatus,
+      progressRevisionRound,
+      progressDraftId: progressDraftId || null,
+    });
+    if (!shouldSync) return;
 
-    if (!hitTriggerTerminal && !hitProgressBoundary) return;
-
-    const marker = `${job.jobId}:${String(runStatus ?? '')}:${progress?.status ?? ''}:${progress?.revisionRound ?? 0}:${progress?.draftId ?? ''}`;
+    const marker = buildRealtimeSyncMarker({
+      jobId,
+      realtimeRunStatus,
+      progressStatus: progressStatus ?? '',
+      progressRevisionRound,
+      progressDraftId,
+    });
     if (lastSyncMarkerRef.current === marker) return;
-    lastSyncMarkerRef.current = marker;
 
     let cancelled = false;
-    void getAiJob(job.jobId, scopeRef.current)
-      .then((res) => {
-        if (!cancelled && res.job) {
+    let retryTimer: number | null = null;
+    let attempt = 0;
+
+    const scheduleRetry = () => {
+      if (cancelled || attempt >= REALTIME_SYNC_MAX_RETRIES) return;
+      const delayMs = Math.min(15_000, REALTIME_SYNC_RETRY_BASE_MS * Math.pow(2, attempt));
+      attempt += 1;
+      retryTimer = window.setTimeout(() => {
+        retryTimer = null;
+        void runSync();
+      }, delayMs);
+    };
+
+    const runSync = async () => {
+      if (cancelled) return;
+      try {
+        const res = await getAiJob(jobId, scopeRef.current);
+        if (cancelled) return;
+        if (res.job) {
           onJobUpdatedRef.current?.(res.job);
+          // If Trigger.dev reported terminal before the backend commit callback persisted status,
+          // retry with backoff instead of locking the marker while still `queued`/`running`.
+          const stillUnsettledAfterTerminal =
+            hitTriggerTerminal &&
+            (res.job.status === 'queued' || res.job.status === 'running');
+          if (stillUnsettledAfterTerminal && attempt < REALTIME_SYNC_MAX_RETRIES) {
+            scheduleRetry();
+            return;
+          }
+          // Only mark synced AFTER `getAiJob` succeeded and committed state.
+          lastSyncMarkerRef.current = marker;
+        } else {
+          scheduleRetry();
         }
-      })
-      .catch(() => {
-        // Fallback polling below will retry if Realtime is errored.
-      });
+      } catch {
+        if (lastSyncMarkerRef.current === marker) {
+          lastSyncMarkerRef.current = '';
+        }
+        scheduleRetry();
+      }
+    };
+
+    void runSync();
 
     return () => {
       cancelled = true;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
     };
-  }, [apiEndpoint, enabled, isTriggerMode, job, progress, runStatus]);
+  }, [
+    apiEndpoint,
+    enabled,
+    isTriggerMode,
+    jobDraftId,
+    jobId,
+    jobRevisionCount,
+    jobStatus,
+    progressDraftId,
+    progressRevisionRound,
+    progressStatus,
+    progressStep,
+    realtimeRunStatus,
+  ]);
+
+  // Periodic publicAccessToken renewal (every 10m) for active & waiting_review Trigger jobs
+  // so long-running tasks and drafts sitting in review never lose Realtime after the 15m TTL.
+  const needsTokenRefresh = Boolean(
+    enabled &&
+      jobId &&
+      apiEndpoint &&
+      jobMode === 'trigger' &&
+      jobStatus &&
+      !isTerminalAiJobStatus(jobStatus),
+  );
+  useEffect(() => {
+    if (!needsTokenRefresh || !jobId || tokenRefreshIntervalMs <= 0) return;
+    let cancelled = false;
+    let inFlight = false;
+
+    const refreshTokenOnce = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      try {
+        const res = await getAiJob(jobId, scopeRef.current);
+        if (!cancelled && res.job) {
+          onJobUpdatedRef.current?.(res.job);
+        }
+      } catch {
+        // Non-fatal: next tick or error fallback poll will retry.
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      void refreshTokenOnce();
+    }, tokenRefreshIntervalMs);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [jobId, needsTokenRefresh, tokenRefreshIntervalMs]);
 
   // Polling:
   // 1) local_async mode (or Trigger job missing runId/publicAccessToken): every 1000ms while queued/running
-  // 2) Trigger mode with Realtime error: lightweight fallback poll every 2500ms while queued/running
+  // 2) Trigger mode with Realtime error: lightweight fallback poll every 2500ms while non-terminal (including waiting_review token expiry recovery)
   const isActivelyRunning = Boolean(job && (job.status === 'queued' || job.status === 'running'));
+  const isNonTerminal = Boolean(job && !isTerminalAiJobStatus(job.status));
   const needsLocalPoll = Boolean(enabled && job && apiEndpoint && isActivelyRunning && !isTriggerMode);
   const needsErrorFallbackPoll = Boolean(
-    enabled && job && apiEndpoint && isActivelyRunning && isTriggerMode && realtimeError,
+    enabled && job && apiEndpoint && isNonTerminal && isTriggerMode && realtimeError,
   );
   const pollIntervalMs = needsLocalPoll
     ? localPollIntervalMs

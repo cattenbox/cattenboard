@@ -14,6 +14,8 @@ export type Scope = {
 
 export type GeneratedBoardResponse = {
   board?: {
+    boardId?: string;
+    revision?: number;
     name?: string;
     agent?: string;
     agentId?: string;
@@ -43,6 +45,7 @@ export type GenerationResult =
       excerpt: string;
       boardId: string;
       snapshot: BoardSnapshot;
+      revision?: number;
       createdAt: string;
     };
 

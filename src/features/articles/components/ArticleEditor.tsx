@@ -152,7 +152,7 @@ export function ArticleEditor({
   collabUser,
 }: Pick<ArticleLibraryProps, 'articleId' | 'authEnabled' | 'apiEndpoint' | 'language' | 'onNotify' | 't' | 'onOpenBoard' | 'onUsageLimitExceeded'> & ArticleEditorExtraProps) {
   const { getToken, isSignedIn, orgId } = useAppAuth();
-  const { workspaceId: globalWorkspaceId } = useAppContext();
+  const { workspaceId: globalWorkspaceId, registerArticleImageInserter } = useAppContext();
   const isCollabMode = Boolean(collabHandle);
   const titleInputRef = useRef<HTMLTextAreaElement>(null);
   const seededDraftKeyRef = useRef<string | null>(null);
@@ -506,6 +506,18 @@ export function ArticleEditor({
 
     editor.chain().focus().setImage({ src, alt: name, title: name }).run();
   };
+
+  const insertArticleImageRef = useRef(insertArticleImage);
+  insertArticleImageRef.current = insertArticleImage;
+
+  // Register this mounted editable ArticleEditor so async `asset-generate-image` jobs
+  // initiated from this article auto-insert ONLY while this exact article remains open.
+  useEffect(() => {
+    if (collabReadOnly || !currentArticleId) return;
+    return registerArticleImageInserter(currentArticleId, (src, name) => {
+      insertArticleImageRef.current(src, name);
+    });
+  }, [collabReadOnly, currentArticleId, registerArticleImageInserter]);
 
   const setSelectedLink = () => {
     if (!editor) return;
@@ -1606,6 +1618,7 @@ export function ArticleEditor({
             authEnabled={authEnabled}
             apiEndpoint={apiEndpoint}
             t={t}
+            insertTarget={{ surface: 'article', articleId: currentArticleId }}
             onClose={() => setImageInsertOpen(false)}
             onInsert={insertArticleImage}
             onUsageLimitExceeded={onUsageLimitExceeded}
