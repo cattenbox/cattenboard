@@ -1,6 +1,10 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import {
+  createAiJobService,
+  createInMemoryAiJobRepository,
+} from '../../server/aiJobs';
+import {
   createBoardAccessService,
   createBoardMemberId,
   createBoardShareLinkId,
@@ -30,6 +34,12 @@ import {
   type LegacyArticleRow,
   type LegacyBoardRow,
 } from '../../server/collaboration/yjsPersistence';
+import { LocalAsyncJobDispatcher } from '../../server/jobs/dispatcher';
+import {
+  createEphemeralLocalInternalSecret,
+  createLocalInternalApiFromRoutes,
+  registerAllLocalJobRunners,
+} from '../../server/jobs/localRunners';
 import {
   createApiTokenService,
   createInMemoryApiTokenRepository,
@@ -38,6 +48,7 @@ import {
 import type { AuthResult, AuthScope } from '../../server/lib/auth';
 import type { CanvasAiDeps } from '../../server/lib/canvasAi';
 import { normalizeProjectId, normalizeWorkspaceId } from '../../server/lib/validation';
+import { createAiJobsRoutes } from '../../server/routes/aiJobs';
 import { createApiTokensRoutes } from '../../server/routes/apiTokens';
 import { createArticlesRoutes, type StoredArticleRow } from '../../server/routes/articles';
 import { createBoardCommentsRoutes } from '../../server/routes/boardComments';
@@ -45,8 +56,10 @@ import { createBoardDraftsRoutes } from '../../server/routes/boardDrafts';
 import { createBoardsRoutes } from '../../server/routes/boards';
 import { createBoardVersionsRoutes } from '../../server/routes/boardVersions';
 import { createCollaborationRoutes } from '../../server/routes/collaboration';
+import { createInternalAiJobsRoutes } from '../../server/routes/internalAiJobs';
 import { createMcpRoutes, type McpWorkspaceBackend } from '../../server/routes/mcp';
 import { createWsTicketStore } from '../../server/wsTicket';
+import type { OpenRouterChatInput, OpenRouterChatResult } from '../../trigger/lib/openRouterClient';
 import type { BoardRole, ShareLinkRole } from '../../shared/collaboration';
 import type { BoardShape, BoardSnapshot } from '../../src/types';
 
@@ -509,6 +522,15 @@ roomManagerRef = roomManager;
 const commentService = createBoardCommentService(commentRepo);
 const versionService = createBoardVersionService(versionRepo);
 const draftService = createBoardDraftService(draftRepo);
+const aiJobRepo = createInMemoryAiJobRepository({
+  initialBilling: [
+    { userId: OWNER_ORG_FREE, isPremium: false, aiCount: 0, aiLimit: 100, extraCredits: 0 },
+    { userId: OWNER_ORG_PREMIUM, isPremium: true, aiCount: 0, aiLimit: 100, extraCredits: 0 },
+    { userId: OWNER_ORG_BETA, isPremium: false, aiCount: 0, aiLimit: 100, extraCredits: 0 },
+  ],
+});
+const aiJobService = createAiJobService(aiJobRepo);
+const jobDispatcher = new LocalAsyncJobDispatcher({ useGlobalRegistry: false });
 
 // In-memory board save enforcing real baseRevision / 409 board_conflict semantics!
 const createInMemoryBoardSaver = (recordAutoCheckpoint: boolean) => {
@@ -658,7 +680,15 @@ app.use(
   cors({
     origin: (origin) => origin || '*',
     allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowHeaders: ['Authorization', 'Content-Type', 'X-Share-Token', 'X-Board-Owner-Id', 'X-Workspace-Id'],
+    allowHeaders: [
+      'Authorization',
+      'Content-Type',
+      'Idempotency-Key',
+      'X-AI-Execution-Mode',
+      'X-Share-Token',
+      'X-Board-Owner-Id',
+      'X-Workspace-Id',
+    ],
     credentials: true,
   }),
 );
@@ -783,13 +813,89 @@ app.get('/api/billing/status', async (c) => {
   const authHeader = c.req.header('authorization');
   const auth = authHeader ? await authenticate(authHeader, c.req.query('workspaceId')) : null;
   if (auth && !auth.ok) return c.json({ error: auth.error }, auth.status);
-  const isPremium = auth?.ok && auth.scope.dataOwnerId === OWNER_ORG_PREMIUM;
+  const ownerId = auth?.ok ? auth.scope.dataOwnerId : OWNER_ORG_FREE;
+  const isPremium = ownerId === OWNER_ORG_PREMIUM;
+  const billingRow = aiJobRepo.getBilling(ownerId);
   return c.json({
     isPremium: Boolean(isPremium),
     tier: isPremium ? 'premium' : 'free',
-    generationsUsed: 0,
-    freeLimit: 10,
-    creditsRemaining: 10,
+    generationsUsed: billingRow.aiCount,
+    freeLimit: billingRow.aiLimit,
+    creditsRemaining: Math.max(0, billingRow.aiLimit + billingRow.extraCredits - billingRow.aiCount),
+  });
+});
+
+// Controllable deterministic OpenRouter latch for Playwright Durable AI E2E tests (zero waitForTimeout!)
+let aiGateHeld = false;
+let aiGateCallCount = 0;
+let aiGateLastUserPrompt = '';
+const aiGateWaiters: Array<() => void> = [];
+
+function waitForAiGate(): Promise<void> {
+  if (!aiGateHeld) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    aiGateWaiters.push(resolve);
+  });
+}
+
+function releaseAiGate(keepHeld = false): number {
+  aiGateHeld = keepHeld;
+  const count = aiGateWaiters.length;
+  while (aiGateWaiters.length > 0) {
+    const fn = aiGateWaiters.shift();
+    fn?.();
+  }
+  return count;
+}
+
+app.post('/api/__test__/reset-ai-jobs', (c) => {
+  aiJobRepo.clear();
+  aiJobRepo.setBilling(OWNER_ORG_FREE, { isPremium: false, aiCount: 0, aiLimit: 100, extraCredits: 0 });
+  aiJobRepo.setBilling(OWNER_ORG_PREMIUM, { isPremium: true, aiCount: 0, aiLimit: 100, extraCredits: 0 });
+  aiJobRepo.setBilling(OWNER_ORG_BETA, { isPremium: false, aiCount: 0, aiLimit: 100, extraCredits: 0 });
+  return c.json({ ok: true });
+});
+
+app.get('/api/__test__/room-peers', (c) => {
+  const boardOwnerId = c.req.query('ownerId') ?? OWNER_ORG_PREMIUM;
+  const boardId = c.req.query('boardId') ?? '';
+  return c.json({
+    boardOwnerId,
+    boardId,
+    activeHumanPeers: boardId ? roomManager.getActiveHumanPeerCount(boardOwnerId, boardId) : 0,
+    hasActiveRoom: boardId ? roomManager.hasActiveRoom(boardOwnerId, boardId) : false,
+  });
+});
+
+app.get('/api/__test__/ai-gate', (c) => {
+  return c.json({
+    held: aiGateHeld,
+    pendingCount: aiGateWaiters.length,
+    callCount: aiGateCallCount,
+    lastUserPrompt: aiGateLastUserPrompt,
+  });
+});
+
+app.post('/api/__test__/ai-gate', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    action?: 'hold' | 'release' | 'reset';
+    keepHeld?: boolean;
+  };
+  if (body.action === 'hold') {
+    aiGateHeld = true;
+  } else if (body.action === 'release') {
+    releaseAiGate(Boolean(body.keepHeld));
+  } else if (body.action === 'reset') {
+    releaseAiGate(false);
+    aiGateCallCount = 0;
+    aiGateLastUserPrompt = '';
+  }
+  return c.json({
+    ok: true,
+    held: aiGateHeld,
+    pendingCount: aiGateWaiters.length,
+    callCount: aiGateCallCount,
+    lastUserPrompt: aiGateLastUserPrompt,
   });
 });
 
@@ -1037,6 +1143,142 @@ const mcpBackend: McpWorkspaceBackend = {
   },
 };
 
+// Deterministic offline OpenRouter handler used by both local durable runners & legacy sync routes.
+const e2eCallOpenRouterChat = async (input: OpenRouterChatInput): Promise<OpenRouterChatResult> => {
+  const sys = input.messages.find((m) => m.role === 'system')?.content ?? '';
+  const userContent = input.messages.find((m) => m.role === 'user')?.content ?? '';
+  aiGateCallCount += 1;
+  aiGateLastUserPrompt = userContent;
+  await waitForAiGate();
+
+  let payload: unknown;
+  if (sys.includes('thematic clusters')) {
+    const matches = Array.from(userContent.matchAll(/"id"\s*:\s*"([^"]+)"/g)).map((m) => m[1]);
+    payload = {
+      clusters: [
+        {
+          title: 'AI Cluster Group',
+          color: '#fef08a',
+          itemIds: matches,
+        },
+      ],
+      summary: 'Grouped selected items automatically.',
+      actionItems: ['Review grouped cards'],
+    };
+  } else if (sys.includes('long-form Markdown article')) {
+    payload = {
+      title: 'AI Synthesized Architecture Spec',
+      excerpt: 'Overview of edge gateway and async workers.',
+      markdown: '# Architecture Overview\n\n- Edge gateway routes traffic\n- Workers execute async jobs',
+    };
+  } else if (sys.includes('Schema: {"title":"short title"')) {
+    payload = {
+      title: 'AI Generated Document',
+      excerpt: 'Deterministic E2E generated document.',
+      content: '# AI Generated Document\n\nGenerated via durable worker.',
+    };
+  } else if (userContent.includes('reviewerFeedback')) {
+    let feedback = 'Revised';
+    try {
+      const parsed = JSON.parse(userContent) as { reviewerFeedback?: string };
+      if (typeof parsed.reviewerFeedback === 'string' && parsed.reviewerFeedback.trim()) {
+        feedback = parsed.reviewerFeedback.trim();
+      }
+    } catch {
+      // ignore parse fallback
+    }
+    const includesRedis = /redis/i.test(feedback);
+    payload = {
+      name: includesRedis ? 'AI Generated Flow (with Redis)' : 'AI Generated Flow (Revised)',
+      type: 'flowchart',
+      nodes: [
+        { id: 'ai-gateway', title: 'API Gateway', description: 'Auth & Rate Limit', kind: 'gateway' },
+        ...(includesRedis
+          ? [{ id: 'ai-redis', title: 'Redis Cache', description: 'Low-latency Cache', kind: 'cache' }]
+          : [{ id: 'ai-revised', title: feedback.slice(0, 36), description: 'Reviewer Revision', kind: 'service' }]),
+        { id: 'ai-worker', title: 'Async Worker', description: 'Job Runner', kind: 'service' },
+      ],
+      edges: includesRedis
+        ? [
+            { from: 'ai-gateway', to: 'ai-redis', label: 'cache lookup' },
+            { from: 'ai-redis', to: 'ai-worker', label: 'enqueue' },
+          ]
+        : [
+            { from: 'ai-gateway', to: 'ai-revised', label: 'route' },
+            { from: 'ai-revised', to: 'ai-worker', label: 'enqueue' },
+          ],
+    };
+  } else {
+    payload = {
+      name: 'AI Generated Flow',
+      type: 'flowchart',
+      nodes: [
+        { id: 'ai-gateway', title: 'API Gateway', description: 'Auth & Rate Limit', kind: 'gateway' },
+        { id: 'ai-worker', title: 'Async Worker', description: 'Job Runner', kind: 'service' },
+      ],
+      edges: [{ from: 'ai-gateway', to: 'ai-worker', label: 'enqueue' }],
+    };
+  }
+
+  return {
+    content: JSON.stringify(payload),
+    model: 'google/gemini-2.5-flash',
+  };
+};
+
+// Wire in-process internal AI job routes + all 6 Durable AI local runners onto `jobDispatcher` (`AC-DW-09`)
+const localInternalSecret = createEphemeralLocalInternalSecret();
+const internalAiJobsRoutes = createInternalAiJobsRoutes({
+  aiJobService,
+  draftService,
+  versionService,
+  roomManager,
+  saveBoard: saveBoardForDraftMerge,
+  loadBoard: async (boardOwnerId, boardId) => {
+    const row = boardsByKey.get(`${boardOwnerId}:${boardId}`);
+    if (!row) return null;
+    return {
+      snapshot: row.snapshot as Record<string, unknown>,
+      revision: row.revision,
+      name: row.name,
+      workspaceId: row.workspaceId,
+      projectId: row.projectId,
+    };
+  },
+  upsertArticle: async (params) => {
+    await upsertArticle({
+      userId: params.userId,
+      workspaceId: params.workspaceId,
+      projectId: params.projectId,
+      articleId: params.articleId,
+      title: params.title,
+      excerpt: params.excerpt,
+      content: params.content,
+      html: params.html,
+      boardId: params.boardId,
+      createdAt: params.now,
+      updatedAt: params.now,
+    });
+  },
+  resolveAgent: async (_userId, agentId) => ({
+    agentId: agentId || 'default',
+    name: 'E2E AI Assistant',
+    description: 'Deterministic E2E AI agent',
+    prompt: 'Generate structured diagrams.',
+    layout: 'generic',
+  }),
+  getSecret: () => localInternalSecret,
+});
+
+registerAllLocalJobRunners({
+  dispatcher: jobDispatcher,
+  api: createLocalInternalApiFromRoutes(internalAiJobsRoutes, {
+    secret: localInternalSecret,
+  }),
+  callOpenRouterChat: e2eCallOpenRouterChat,
+  retryBaseDelayMs: 1,
+});
+
 // Mount REAL production routes!
 const collabRoutes = createCollaborationRoutes({
   accessService,
@@ -1053,6 +1295,8 @@ const boardsRoutes = createBoardsRoutes({
   saveShareState,
   roomManager,
   draftService,
+  aiJobService,
+  jobDispatcher,
   aiDeps: e2eAiDeps,
 });
 const articlesRoutes = createArticlesRoutes({
@@ -1062,6 +1306,9 @@ const articlesRoutes = createArticlesRoutes({
   loadArticle,
   upsertArticle,
   deleteArticle,
+  aiJobService,
+  jobDispatcher,
+  aiDeps: e2eAiDeps,
 });
 const commentRoutes = createBoardCommentsRoutes({
   service: commentService,
@@ -1101,6 +1348,17 @@ const draftRoutes = createBoardDraftsRoutes({
     });
   },
   roomManager,
+  aiJobService,
+  jobDispatcher,
+  moderate: async () => 'allow',
+});
+const aiJobsRoutes = createAiJobsRoutes({
+  aiJobService,
+  jobDispatcher,
+  draftService,
+  roomManager,
+  authenticate,
+  resolveAccess: accessService.resolveBoardAccess,
 });
 const apiTokensRoutes = createApiTokensRoutes({
   service: apiTokenService,
@@ -1121,6 +1379,8 @@ app.route('/api', articlesRoutes);
 app.route('/api', commentRoutes);
 app.route('/api', versionRoutes);
 app.route('/api', draftRoutes);
+app.route('/api', aiJobsRoutes);
+app.route('/api', internalAiJobsRoutes);
 app.route('/api', apiTokensRoutes);
 app.route('/api', mcpRoutes);
 app.route('/', mcpRoutes);

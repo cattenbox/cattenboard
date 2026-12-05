@@ -37,7 +37,8 @@ import { useBoardImages } from '@/features/board/useBoardImages';
 import type { PngExportResult } from '@/features/board/pngExport';
 import { boardFileClient } from '@/features/board/boardFileClient';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ChangeEvent } from 'react';
+import type { ChangeEvent, CSSProperties } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Outlet, useNavigate, useRouteContext } from '@tanstack/react-router';
 import { Dialog } from 'radix-ui';
 import { X } from 'lucide-react';
@@ -73,7 +74,6 @@ import { Input } from '@/components/ui/input';
 import { Toaster } from '@/components/ui/sonner';
 import { toast } from 'sonner';
 import { BoardConflictError, boardSaveClient } from '@/features/board/boardSaveClient';
-import { isBoardSnapshot } from '@/features/home/homeUtils';
 import { Textarea } from '@/components/ui/textarea';
 import { ImageInsertModal } from '@/features/assets/components/ImageInsertModal';
 import { readAiErrorMessage } from '@/lib/apiErrors';
@@ -98,7 +98,44 @@ import { AppContext } from './AppContext';
 import { useAgentsQuery } from '@/hooks/useAgentsQuery';
 import { useBillingStatus } from '@/hooks/useBillingStatus';
 import { useSaveBoardMutation } from '@/hooks/useSaveBoardMutation';
-import { useGenerateBoardMutation } from '@/hooks/useGenerateBoardMutation';
+import {
+  useGenerateBoardMutation,
+  type GenerateBoardParams,
+} from '@/hooks/useGenerateBoardMutation';
+import {
+  buildAsyncAiHeaders,
+  buildSelectionToDiagramPayload,
+  parseAiActionResponse,
+} from '@/features/ai-jobs/aiJobApi';
+import {
+  AiJobStreamSubscriber,
+  extractCommittedModeFromJob,
+} from '@/features/ai-jobs/useAiJobStream';
+import {
+  applyDirectAiUndo,
+  computeClusterUndoTarget,
+  deleteAiJobRetryDescriptor,
+  ensureSnapshotViewport,
+  extractDirectAiUndoTarget,
+  isActivelyViewingBoardCanvas,
+  loadAiJobRetryDescriptor,
+  normalizeBoardSnapshot,
+  normalizeSnapshotViewport,
+  resolveAsyncImageInsertAction,
+  resolveNewBoardOpenPayload,
+  shouldNavigateToBoardForAiJob,
+  shouldRefreshActiveAiJobsOnDraftEvent,
+  shouldSyncDirectAiResultToOpenBoard,
+  type AiJobRetryDescriptor,
+  type DirectAiUndoTarget,
+  type PendingImageInsertTarget,
+} from '@/features/ai-jobs/aiJobClientHelpers';
+import {
+  useActiveBoardAiJobs,
+  type AiJobSettledListener,
+} from '@/features/ai-jobs/useActiveBoardAiJobs';
+import type { CapsuleJobItem } from '@/components/ai-jobs/AiJobProgressCapsule';
+import type { AiJobPublicSummary } from '../shared/aiJobs';
 import type {
   AgentLayout,
   ArticleSummary,
@@ -196,7 +233,11 @@ export function App() {
 
   // Real-time collaboration room & presence state (Phase 1 Wave 4)
   const [boardRouteActive, setBoardRouteActive] = useState(false);
+  const boardRouteActiveRef = useRef(boardRouteActive);
+  boardRouteActiveRef.current = boardRouteActive;
   const [activeBoardOwnerId, setActiveBoardOwnerId] = useState<string | undefined>(undefined);
+  const activeBoardOwnerIdRef = useRef(activeBoardOwnerId);
+  activeBoardOwnerIdRef.current = activeBoardOwnerId;
   const [activeShareToken, setActiveShareToken] = useState<string | undefined>(undefined);
   const [collabSessionTarget, setCollabSessionTarget] = useState<{
     boardId: string;
@@ -269,6 +310,11 @@ export function App() {
   });
 
   const callerWorkspaceId = resolveCallerWorkspaceId(isSignedIn, orgId, workspaceId);
+  const effectiveCurrentBoardOwnerId =
+    activeBoardOwnerId ??
+    (callerWorkspaceId !== 'default' ? callerWorkspaceId : userId ?? undefined);
+  const effectiveCurrentBoardOwnerIdRef = useRef<string | undefined>(effectiveCurrentBoardOwnerId);
+  effectiveCurrentBoardOwnerIdRef.current = effectiveCurrentBoardOwnerId;
 
   const getActiveWorkspaceToken = useCallback(() => {
     return orgId && orgId !== 'default'
@@ -306,6 +352,7 @@ export function App() {
   }, []);
 
   const billing = useBillingStatus(apiEndpoint);
+  const queryClient = useQueryClient();
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -366,6 +413,7 @@ export function App() {
   const generateBoardMutation = useGenerateBoardMutation({
     apiEndpoint,
     getToken: getActiveWorkspaceToken,
+    callerOrgId: orgId,
     t,
     onUsageLimitExceeded: handleUsageLimitExceeded,
   });
@@ -449,6 +497,11 @@ export function App() {
       },
       onDraftEvent: (event: DraftEventControlEvent) => {
         setActiveDrafts((prev) => applyDraftEventToList(prev, event));
+        if (event.action === 'merged' || event.action === 'discarded') {
+          finalizeAiJobsForDraftRef.current(event.draft.draftId);
+        } else if (shouldRefreshActiveAiJobsOnDraftEvent(event.action)) {
+          void refreshActiveAiJobsRef.current();
+        }
         if (activeDraftIdRef.current && event.draft.draftId === activeDraftIdRef.current) {
           if (event.action === 'merged' || event.action === 'discarded') {
             setDraftReviewOpen(false);
@@ -848,6 +901,74 @@ export function App() {
   );
   openDraftReviewRef.current = handleOpenDraftReview;
 
+  // Durable AI Jobs manager (Trigger.dev Realtime Streams + Reload Recovery AC-DW-04)
+  const aiJobSettledHandlerRef = useRef<AiJobSettledListener>(() => {});
+  const pendingAutoOpenNewBoardJobIdsRef = useRef<Set<string>>(new Set());
+  const pendingImageInsertTargetsRef = useRef<Map<string, PendingImageInsertTarget>>(new Map());
+  const articleImageInsertersRef = useRef<Map<string, (src: string, name: string) => void>>(
+    new Map(),
+  );
+  const finalizeAiJobsForDraftRef = useRef<(draftId: string) => void>(() => {});
+  const refreshActiveAiJobsRef = useRef<() => Promise<void>>(async () => {});
+
+  const registerPendingImageInsertTarget = useCallback(
+    (jobId: string, target: PendingImageInsertTarget) => {
+      if (!jobId) return;
+      pendingImageInsertTargetsRef.current.set(jobId, target);
+    },
+    [],
+  );
+
+  const registerArticleImageInserter = useCallback(
+    (targetArticleId: string, inserter: (src: string, name: string) => void) => {
+      if (!targetArticleId) return () => {};
+      articleImageInsertersRef.current.set(targetArticleId, inserter);
+      return () => {
+        if (articleImageInsertersRef.current.get(targetArticleId) === inserter) {
+          articleImageInsertersRef.current.delete(targetArticleId);
+        }
+      };
+    },
+    [],
+  );
+
+  const {
+    allJobs: allTrackedAiJobs,
+    activeStreamingJobs,
+    capsuleJobs: aiJobCapsuleItems,
+    cancelingJobIds: aiJobCancelingIds,
+    enqueueTrackedJob,
+    updateTrackedJob,
+    updateLiveOverlay,
+    cancelTrackedJob,
+    dismissTrackedJob,
+    refreshActiveJobs: refreshActiveAiJobs,
+    getTrackedJob,
+    invokeRetryForJob,
+    subscribeJobSettled: subscribeAiJobSettled,
+  } = useActiveBoardAiJobs({
+    apiEndpoint,
+    getToken: authEnabled && isSignedIn ? getActiveWorkspaceToken : undefined,
+    boardId: boardRouteActive ? boardId : null,
+    boardOwnerId: activeBoardOwnerId,
+    shareToken: activeShareToken,
+    callerOrgId: orgId,
+    isSignedIn: Boolean(isSignedIn),
+    canCancel: !collabReadOnly,
+    onJobSettled: (job, meta) => aiJobSettledHandlerRef.current(job, meta),
+  });
+
+  refreshActiveAiJobsRef.current = refreshActiveAiJobs;
+
+  finalizeAiJobsForDraftRef.current = (targetDraftId: string) => {
+    for (const job of allTrackedAiJobs) {
+      if (job.draftId === targetDraftId && job.status === 'waiting_review') {
+        dismissTrackedJob(job.jobId);
+      }
+    }
+    void refreshActiveAiJobs();
+  };
+
   const handlePreviewVersionDiff = useCallback(
     (version: BoardVersionSummary, targetSnapshot: BoardSnapshot) => {
       const diff = computeTwoWayShapeDiff(targetSnapshot.shapes, getShapes(), version.revision);
@@ -967,18 +1088,44 @@ export function App() {
     [],
   );
 
+  const undoDirectAiWrite = useCallback(
+    (target: DirectAiUndoTarget): boolean => {
+      const result = applyDirectAiUndo(getShapes(), target, {
+        boardRouteActive: boardRouteActiveRef.current,
+        currentBoardId: currentBoardIdRef.current,
+        currentBoardOwnerId: effectiveCurrentBoardOwnerIdRef.current,
+      });
+      if (!result.applied) {
+        return false;
+      }
+      commitShapes(enforceFrameStackingOrder(result.shapes));
+      setSelectedId(undefined);
+      return true;
+    },
+    [commitShapes, getShapes, setSelectedId],
+  );
+
   const showAiDirectWriteUndoToast = useCallback(
-    (message: string) => {
+    (message: string, target?: DirectAiUndoTarget) => {
+      const hasUndoTarget = Boolean(
+        target &&
+          ((target.addedShapeIds && target.addedShapeIds.length > 0) ||
+            (target.previousShapesById && Object.keys(target.previousShapesById).length > 0)),
+      );
+      if (!hasUndoTarget || !target) {
+        toast.success(message);
+        return;
+      }
       toast.success(message, {
         action: {
           label: tRef.current.draftUndoAction,
           onClick: () => {
-            if (undoHistory()) setSelectedId(undefined);
+            undoDirectAiWrite(target);
           },
         },
       });
     },
-    [setSelectedId, undoHistory],
+    [undoDirectAiWrite],
   );
 
   const handleMergeActiveDraft = useCallback(async () => {
@@ -1033,6 +1180,7 @@ export function App() {
       setActiveDrafts((prev) =>
         prev.filter((item) => item.draftId !== activeDraftDetail.draftId),
       );
+      finalizeAiJobsForDraftRef.current(activeDraftDetail.draftId);
       handleExitDraftReview();
       notify(tRef.current.draftMergedSuccess, 'success');
       void refreshActiveDrafts(boardId);
@@ -1090,14 +1238,28 @@ export function App() {
             prev ? { ...prev, status: res.draft.status, reviewNote: res.draft.reviewNote } : prev,
           );
         }
-        notify(tRef.current.draftRequestChangesSuccess, 'info');
+        if (res.resumedJob) {
+          enqueueTrackedJob(res.resumedJob);
+        }
+        notify(
+          tRef.current.draftRequestChangesSuccess,
+          res.autoRevisionExhausted ? 'warning' : 'info',
+        );
       } catch {
         notify(tRef.current.saveFailed, 'error');
       } finally {
         setDraftActionBusy(false);
       }
     },
-    [activeDraftDetail, boardId, buildDraftApiScope, canReviewDraft, draftActionBusy, notify],
+    [
+      activeDraftDetail,
+      boardId,
+      buildDraftApiScope,
+      canReviewDraft,
+      draftActionBusy,
+      enqueueTrackedJob,
+      notify,
+    ],
   );
 
   const handleDiscardActiveDraft = useCallback(async () => {
@@ -1113,6 +1275,7 @@ export function App() {
       setActiveDrafts((prev) =>
         prev.filter((item) => item.draftId !== activeDraftDetail.draftId),
       );
+      finalizeAiJobsForDraftRef.current(activeDraftDetail.draftId);
       handleExitDraftReview();
       notify(tRef.current.draftDiscardedSuccess, 'success');
     } catch {
@@ -1257,6 +1420,9 @@ export function App() {
   );
 
   const handleLeaveBoardRoute = useCallback(() => {
+    boardRouteActiveRef.current = false;
+    currentBoardIdRef.current = '';
+    routeBoardLoadRef.current = undefined;
     setBoardRouteActive(false);
     setCollabSessionTarget(null);
     setActiveBoardOwnerId(undefined);
@@ -1546,8 +1712,9 @@ export function App() {
       name: nextBoardName,
       language: nextSnapshot.language,
     });
-    setScale(nextSnapshot.viewport.scale);
-    setPosition(nextSnapshot.viewport.position);
+    const safeViewport = normalizeSnapshotViewport(nextSnapshot.viewport);
+    setScale(safeViewport.scale);
+    setPosition(safeViewport.position);
     setSelectedId(undefined);
     setPresenting(false);
     setSaveStatus('');
@@ -1585,9 +1752,10 @@ export function App() {
       revision?: unknown;
       boardOwnerId?: unknown;
     };
-    if (!isBoardSnapshot(data.snapshot)) throw new Error('Invalid board snapshot');
+    const normalizedSnapshot = normalizeBoardSnapshot(data.snapshot, { boardId: targetBoardId });
+    if (!normalizedSnapshot) throw new Error('Invalid board snapshot');
     return {
-      snapshot: data.snapshot,
+      snapshot: normalizedSnapshot,
       revision: typeof data.revision === 'number' ? data.revision : undefined,
       boardOwnerId: typeof data.boardOwnerId === 'string' ? data.boardOwnerId : scope?.boardOwnerId,
     };
@@ -1616,6 +1784,7 @@ export function App() {
     targetBoardId: string,
     scope?: { boardOwnerId?: string; shareToken?: string },
   ) => {
+    boardRouteActiveRef.current = true;
     setBoardRouteActive(true);
     const nextOwnerId = scope?.boardOwnerId;
     const nextShareToken = scope?.shareToken;
@@ -1658,7 +1827,7 @@ export function App() {
     setSaveStatus(t.loading);
     try {
       const saved = await fetchSavedBoard(targetBoardId, scope);
-      if (routeBoardLoadRef.current !== loadKey) return;
+      if (!boardRouteActiveRef.current || routeBoardLoadRef.current !== loadKey) return;
 
       if (saved) {
         pendingLocalBoardIdRef.current = null;
@@ -1670,12 +1839,13 @@ export function App() {
         // CRITICAL: Never overwrite caller's global workspaceId with a foreign board's workspaceId!
         const nextProjectId = saved.snapshot.projectId || 'default';
         const nextBoardName = saved.snapshot.name || t.appTitle;
+        const safeViewport = normalizeSnapshotViewport(saved.snapshot.viewport);
         applyBoardId(targetBoardId);
         setProjectId(nextProjectId);
         setBoardName(nextBoardName);
         collaborationStore.reinitializeForRemoteSync();
-        setScale(saved.snapshot.viewport.scale);
-        setPosition(saved.snapshot.viewport.position);
+        setScale(safeViewport.scale);
+        setPosition(safeViewport.position);
         setSelectedId(undefined);
         setPresenting(false);
         setSaveStatus('');
@@ -2128,23 +2298,19 @@ export function App() {
   );
 
   // --- Capability 2: Selection-Aware Context AI ---
-  const handleAiClusterSelection = async () => {
+  const submitClusterRequest = async (
+    items: Array<{ id: string; type: string; text: string }>,
+    overrides?: {
+      boardId?: string;
+      boardOwnerId?: string | null;
+      shareToken?: string | null;
+      workspaceId?: string;
+      projectId?: string;
+      language?: Language;
+      preferDraft?: boolean;
+    },
+  ) => {
     if (collabReadOnly) return;
-    const items = selectedShapes
-      .map((shape) => {
-        if (isTextBearingShape(shape) && shape.text?.trim()) {
-          return { id: shape.id, type: shape.type, text: shape.text.trim() };
-        }
-        if (shape.type === 'bookmark') {
-          return { id: shape.id, type: shape.type, text: `${shape.title} - ${shape.description}`.trim() };
-        }
-        if (shape.type === 'pdfPage' && shape.excerptText.trim()) {
-          return { id: shape.id, type: shape.type, text: shape.excerptText.trim().slice(0, 400) };
-        }
-        return null;
-      })
-      .filter((item): item is NonNullable<typeof item> => item !== null);
-
     if (items.length < 2) {
       notify(t.aiClusterNeedMore, 'warning');
       return;
@@ -2154,25 +2320,36 @@ export function App() {
       return;
     }
 
+    const targetBoardId = overrides?.boardId ?? boardId;
+    const targetOwnerId =
+      overrides && 'boardOwnerId' in overrides ? (overrides.boardOwnerId ?? undefined) : activeBoardOwnerId;
+    const targetShareToken =
+      overrides && 'shareToken' in overrides ? (overrides.shareToken ?? undefined) : activeShareToken;
+    const targetWorkspaceId = overrides?.workspaceId ?? workspaceId;
+    const targetProjectId = overrides?.projectId ?? projectId;
+    const targetLanguage = overrides?.language ?? language;
+    const targetPreferDraft = overrides?.preferDraft ?? preferAiDraft;
+
     notify(t.aiClustering, 'loading');
     try {
       const token = await getActiveWorkspaceToken();
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...(activeShareToken ? { 'X-Share-Token': activeShareToken } : {}),
-      };
+      const headers = buildAsyncAiHeaders({
+        bearerToken: token,
+        shareToken: targetShareToken,
+        boardOwnerId: targetOwnerId,
+        callerOrgId: orgId,
+      });
       const response = await fetch(`${apiEndpoint.replace(/\/$/, '')}/boards/ai-cluster`, {
         method: 'POST',
         headers,
         body: JSON.stringify({
           items,
-          language,
-          workspaceId,
-          projectId,
-          boardId,
-          ...(activeBoardOwnerId ? { boardOwnerId: activeBoardOwnerId } : {}),
-          preferDraft: preferAiDraft,
+          language: targetLanguage,
+          workspaceId: targetWorkspaceId,
+          projectId: targetProjectId,
+          boardId: targetBoardId,
+          ...(targetOwnerId ? { boardOwnerId: targetOwnerId } : {}),
+          preferDraft: targetPreferDraft,
         }),
       });
       if (!response.ok) {
@@ -2191,13 +2368,32 @@ export function App() {
         const msg = await readAiErrorMessage(response, t.boardGenerateFailed, t, handleUsageLimitExceeded);
         throw new Error(msg);
       }
-      const data = (await response.json()) as {
+      const parsed = await parseAiActionResponse<{
         routedToDraft?: boolean;
         draft?: BoardDraftSummary;
         clusters?: AiClusterGroupInput[];
         summary?: string;
         actionItems?: string[];
-      };
+      }>(response);
+      if (parsed.kind === 'async') {
+        const retryDescriptor: AiJobRetryDescriptor = {
+          taskType: 'board-ai-cluster',
+          items,
+          boardId: targetBoardId,
+          boardOwnerId: targetOwnerId ?? null,
+          shareToken: targetShareToken ?? null,
+          workspaceId: targetWorkspaceId,
+          projectId: targetProjectId,
+          language: targetLanguage,
+          preferDraft: targetPreferDraft,
+        };
+        enqueueTrackedJob(parsed.job, {
+          retryDescriptor,
+        });
+        notify(t.aiJobStepQueued, 'info');
+        return;
+      }
+      const data = parsed.data;
       if (data.routedToDraft && data.draft) {
         handleRoutedToDraft(data.draft);
         return;
@@ -2212,10 +2408,10 @@ export function App() {
         createShapeId,
       );
 
-      if (preferAiDraft && authEnabled && isSignedIn && apiEndpoint) {
+      if (targetPreferDraft && authEnabled && isSignedIn && apiEndpoint) {
         try {
           const created = await createBoardDraft(
-            boardId,
+            targetBoardId,
             {
               title: t.aiClustered,
               summary: data.summary || '',
@@ -2238,65 +2434,89 @@ export function App() {
         }
       }
 
+      const undoTarget = computeClusterUndoTarget(currentShapes, result.shapes, {
+        boardId: targetBoardId,
+        boardOwnerId: effectiveCurrentBoardOwnerIdRef.current ?? null,
+      });
       commitShapes(result.shapes);
       if (result.createdFrameIds.length > 0) setSelectedIds(result.createdFrameIds);
-      showAiDirectWriteUndoToast(t.aiClustered);
+      showAiDirectWriteUndoToast(t.aiClustered, undoTarget);
     } catch (err) {
       notify(err instanceof Error ? err.message : t.boardGenerateFailed, 'error');
     }
   };
 
-  const handleAiSynthesizeArticleFromSelection = async () => {
+  const handleAiClusterSelection = async () => {
     if (collabReadOnly) return;
-    if (selectedShapes.length === 0) return;
+    const items = selectedShapes
+      .map((shape) => {
+        if (isTextBearingShape(shape) && shape.text?.trim()) {
+          return { id: shape.id, type: shape.type, text: shape.text.trim() };
+        }
+        if (shape.type === 'bookmark') {
+          return { id: shape.id, type: shape.type, text: `${shape.title} - ${shape.description}`.trim() };
+        }
+        if (shape.type === 'pdfPage' && shape.excerptText.trim()) {
+          return { id: shape.id, type: shape.type, text: shape.excerptText.trim().slice(0, 400) };
+        }
+        return null;
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+
+    await submitClusterRequest(items);
+  };
+
+  const submitSynthesizeArticleRequest = async (input: {
+    boardName: string;
+    nodes: Array<{ id: string; type: string; title: string }>;
+    edges: Array<{ from: string; to: string; label?: string }>;
+    boardId?: string;
+    boardOwnerId?: string | null;
+    shareToken?: string | null;
+    workspaceId?: string;
+    projectId?: string;
+    language?: Language;
+    preferDraft?: boolean;
+  }) => {
+    if (collabReadOnly) return;
+    if (input.nodes.length === 0) return;
     if (!apiEndpoint) {
       notify(t.noDatabase, 'error');
       return;
     }
 
-    const selectedSet = new Set(selectedShapes.map((s) => s.id));
-    const nodes = selectedShapes
-      .filter((s) => s.type !== 'connector')
-      .map((s) => ({
-        id: s.id,
-        type: s.type,
-        title:
-          'text' in s && s.text
-            ? s.text
-            : 'title' in s && s.title
-              ? s.title
-              : 'excerptText' in s
-                ? s.excerptText.slice(0, 300)
-                : s.type,
-      }));
-    const edges = shapes
-      .filter(
-        (s): s is Extract<BoardShape, { type: 'connector' }> =>
-          s.type === 'connector' && Boolean(s.startBindingId && s.endBindingId && selectedSet.has(s.startBindingId) && selectedSet.has(s.endBindingId)),
-      )
-      .map((c) => ({ from: c.startBindingId!, to: c.endBindingId!, label: c.label }));
+    const targetBoardId = input.boardId ?? boardId;
+    const targetOwnerId =
+      'boardOwnerId' in input ? (input.boardOwnerId ?? undefined) : activeBoardOwnerId;
+    const targetShareToken =
+      'shareToken' in input ? (input.shareToken ?? undefined) : activeShareToken;
+    const targetWorkspaceId = input.workspaceId ?? workspaceId;
+    const targetProjectId = input.projectId ?? projectId;
+    const targetLanguage = input.language ?? language;
+    const targetPreferDraft = input.preferDraft ?? preferAiDraft;
 
     notify(t.aiSynthesizingArticle, 'loading');
     try {
       const token = await getActiveWorkspaceToken();
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...(activeShareToken ? { 'X-Share-Token': activeShareToken } : {}),
-      };
+      const headers = buildAsyncAiHeaders({
+        bearerToken: token,
+        shareToken: targetShareToken,
+        boardOwnerId: targetOwnerId,
+        callerOrgId: orgId,
+      });
       const response = await fetch(`${apiEndpoint.replace(/\/$/, '')}/boards/ai-synthesize-article`, {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          boardName,
-          nodes,
-          edges,
-          language,
-          workspaceId,
-          projectId,
-          boardId,
-          ...(activeBoardOwnerId ? { boardOwnerId: activeBoardOwnerId } : {}),
-          preferDraft: preferAiDraft,
+          boardName: input.boardName,
+          nodes: input.nodes,
+          edges: input.edges,
+          language: targetLanguage,
+          workspaceId: targetWorkspaceId,
+          projectId: targetProjectId,
+          boardId: targetBoardId,
+          ...(targetOwnerId ? { boardOwnerId: targetOwnerId } : {}),
+          preferDraft: targetPreferDraft,
         }),
       });
       if (!response.ok) {
@@ -2315,28 +2535,49 @@ export function App() {
         const msg = await readAiErrorMessage(response, t.contentGenerateFailed, t, handleUsageLimitExceeded);
         throw new Error(msg);
       }
-      const data = (await response.json()) as {
+      const parsed = await parseAiActionResponse<{
         routedToDraft?: boolean;
         draft?: BoardDraftSummary;
         title?: string;
         excerpt?: string;
         markdown?: string;
         content?: JSONContent;
-      };
+      }>(response);
+      if (parsed.kind === 'async') {
+        const retryDescriptor: AiJobRetryDescriptor = {
+          taskType: 'board-ai-synthesize-article',
+          boardName: input.boardName,
+          nodes: input.nodes,
+          edges: input.edges,
+          boardId: targetBoardId,
+          boardOwnerId: targetOwnerId ?? null,
+          shareToken: targetShareToken ?? null,
+          workspaceId: targetWorkspaceId,
+          projectId: targetProjectId,
+          language: targetLanguage,
+          preferDraft: targetPreferDraft,
+        };
+        enqueueTrackedJob(parsed.job, {
+          retryDescriptor,
+        });
+        notify(t.aiJobStepQueued, 'info');
+        return;
+      }
+      const data = parsed.data;
       if (data.routedToDraft && data.draft) {
         handleRoutedToDraft(data.draft);
         return;
       }
 
       const newArticleId = createArticleId();
-      const draftTitle = data.title?.trim() || `${boardName} - Notes`;
+      const draftTitle = data.title?.trim() || `${input.boardName} - Notes`;
       const draftContent: JSONContent =
         data.content ?? { type: 'doc', content: textToArticleBlocks(data.markdown || '') };
       const draftExcerpt = data.excerpt || makeExcerpt(data.markdown || '');
       const currentShapes = getShapes();
       const spot = findFreeCanvasSpot(currentShapes, getVisibleBoardCenter(), { width: 320, height: 180 });
 
-      if (preferAiDraft && authEnabled && isSignedIn && apiEndpoint) {
+      if (targetPreferDraft && authEnabled && isSignedIn && apiEndpoint) {
         const cardWidth = ARTICLE_REFERENCE_WIDTH;
         const cardHeight = getArticleReferenceLayout({ title: draftTitle, width: cardWidth }).height;
         const proposedArticleShape: BoardShape = {
@@ -2352,15 +2593,15 @@ export function App() {
         };
         try {
           const created = await createBoardDraft(
-            boardId,
+            targetBoardId,
             {
               title: draftTitle,
               summary: draftExcerpt,
               status: 'ready_for_review',
               actorType: 'ai_builtin',
               actorName: 'Cattenbox AI',
-              baseSnapshot: { shapes: currentShapes, title: boardName },
-              draftSnapshot: { shapes: [...currentShapes, proposedArticleShape], title: boardName },
+              baseSnapshot: { shapes: currentShapes, title: input.boardName },
+              draftSnapshot: { shapes: [...currentShapes, proposedArticleShape], title: input.boardName },
               articleDiffs: [
                 {
                   articleId: newArticleId,
@@ -2396,13 +2637,57 @@ export function App() {
         },
         spot,
       );
-      showAiDirectWriteUndoToast(t.aiSynthesizedArticle);
+      showAiDirectWriteUndoToast(t.aiSynthesizedArticle, {
+        boardId: targetBoardId,
+        boardOwnerId: effectiveCurrentBoardOwnerIdRef.current ?? null,
+        addedShapeIds: [`article-${newArticleId}`],
+      });
     } catch (err) {
       notify(err instanceof Error ? err.message : t.contentGenerateFailed, 'error');
     }
   };
 
-  const handleConvertArticleSelectionToDiagram = async (plainText: string) => {
+  const handleAiSynthesizeArticleFromSelection = async () => {
+    if (collabReadOnly) return;
+    if (selectedShapes.length === 0) return;
+
+    const selectedSet = new Set(selectedShapes.map((s) => s.id));
+    const nodes = selectedShapes
+      .filter((s) => s.type !== 'connector')
+      .map((s) => ({
+        id: s.id,
+        type: s.type,
+        title:
+          'text' in s && s.text
+            ? s.text
+            : 'title' in s && s.title
+              ? s.title
+              : 'excerptText' in s
+                ? s.excerptText.slice(0, 300)
+                : s.type,
+      }));
+    const edges = shapes
+      .filter(
+        (s): s is Extract<BoardShape, { type: 'connector' }> =>
+          s.type === 'connector' && Boolean(s.startBindingId && s.endBindingId && selectedSet.has(s.startBindingId) && selectedSet.has(s.endBindingId)),
+      )
+      .map((c) => ({ from: c.startBindingId!, to: c.endBindingId!, label: c.label }));
+
+    await submitSynthesizeArticleRequest({ boardName, nodes, edges });
+  };
+
+  const handleConvertArticleSelectionToDiagram = async (
+    plainText: string,
+    overrides?: {
+      boardId?: string | null;
+      boardOwnerId?: string | null;
+      shareToken?: string | null;
+      workspaceId?: string;
+      projectId?: string;
+      language?: Language;
+      preferDraft?: boolean;
+    },
+  ) => {
     if (collabReadOnly) return;
     if (!plainText.trim()) return;
     if (looksLikeMermaid(plainText)) {
@@ -2419,29 +2704,95 @@ export function App() {
       return;
     }
 
+    const targetBoardId =
+      overrides && 'boardId' in overrides ? (overrides.boardId ?? undefined) : boardId;
+    const targetOwnerId =
+      overrides && 'boardOwnerId' in overrides ? (overrides.boardOwnerId ?? undefined) : activeBoardOwnerId;
+    const targetShareToken =
+      overrides && 'shareToken' in overrides ? (overrides.shareToken ?? undefined) : activeShareToken;
+    const targetWorkspaceId = overrides?.workspaceId ?? workspaceId;
+    const targetProjectId = overrides?.projectId ?? projectId;
+    const targetLanguage = overrides?.language ?? language;
+    const targetPreferDraft = overrides?.preferDraft ?? preferAiDraft;
+
     notify(t.generatingBoard, 'loading');
     try {
       const token = await getActiveWorkspaceToken();
+      const headers = buildAsyncAiHeaders({
+        bearerToken: token,
+        shareToken: targetShareToken,
+        boardOwnerId: targetOwnerId,
+        callerOrgId: orgId,
+      });
+      const payload = buildSelectionToDiagramPayload({
+        text: plainText,
+        language: targetLanguage,
+        workspaceId: targetWorkspaceId,
+        projectId: targetProjectId,
+        boardId: targetBoardId,
+        boardOwnerId: targetOwnerId,
+        shareToken: targetShareToken,
+        preferDraft: targetPreferDraft,
+      });
       const response = await fetch(`${apiEndpoint.replace(/\/$/, '')}/articles/ai-selection-to-diagram`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({ text: plainText, language }),
+        headers,
+        body: JSON.stringify(payload),
       });
       if (!response.ok) {
+        if (response.status === 402) {
+          let errPayload: { code?: string; error?: string } | undefined;
+          try {
+            errPayload = (await response.clone().json()) as { code?: string; error?: string };
+          } catch {
+            errPayload = undefined;
+          }
+          if (errPayload?.code === 'draft_limit_reached' || errPayload?.error === 'draft_limit_reached') {
+            handleDraftLimitReached();
+            return;
+          }
+        }
         const msg = await readAiErrorMessage(response, t.boardGenerateFailed, t, handleUsageLimitExceeded);
         throw new Error(msg);
       }
-      const data = (await response.json()) as { board?: { name?: string; diagram?: GeneratedDiagram } };
+      const parsed = await parseAiActionResponse<{
+        routedToDraft?: boolean;
+        draft?: BoardDraftSummary;
+        board?: { name?: string; diagram?: GeneratedDiagram };
+      }>(response);
+      if (parsed.kind === 'async') {
+        enqueueTrackedJob(parsed.job, {
+          retryDescriptor: {
+            taskType: 'article-selection-to-diagram',
+            text: plainText,
+            boardId: targetBoardId ?? null,
+            boardOwnerId: targetOwnerId ?? null,
+            shareToken: targetShareToken ?? null,
+            workspaceId: targetWorkspaceId,
+            projectId: targetProjectId,
+            language: targetLanguage,
+            preferDraft: targetPreferDraft,
+          },
+        });
+        notify(t.aiJobStepQueued, 'info');
+        return;
+      }
+      const data = parsed.data;
+      if (data.routedToDraft && data.draft) {
+        handleRoutedToDraft(data.draft);
+        return;
+      }
       if (!hasGeneratedDiagramContent(data.board?.diagram)) throw new Error(t.boardGenerateFailed);
       const rawShapes = buildGeneratedDiagramShapes(data.board!.diagram, data.board?.name || boardName, 'generic');
       const spot = findFreeCanvasSpot(getShapes(), getVisibleBoardCenter(), { width: 840, height: 520 });
       const shifted = offsetGeneratedShapesToPoint(rawShapes, spot);
       commitShapes(enforceFrameStackingOrder([...getShapes(), ...shifted]));
       setSelectedIds(shifted.filter((s) => s.type !== 'connector').map((s) => s.id));
-      notify(t.boardGenerated, 'success');
+      showAiDirectWriteUndoToast(t.boardGenerated, {
+        boardId: targetBoardId ?? boardId,
+        boardOwnerId: effectiveCurrentBoardOwnerIdRef.current ?? null,
+        addedShapeIds: shifted.map((s) => s.id),
+      });
     } catch (err) {
       notify(err instanceof Error ? err.message : t.boardGenerateFailed, 'error');
     }
@@ -2832,6 +3183,162 @@ export function App() {
     ];
   };
 
+  const submitGenerateBoardRequest = (
+    params: GenerateBoardParams,
+    insertIntoCurrent: boolean,
+  ) => {
+    notify(t.generatingBoard, 'loading');
+    generateBoardMutation.mutate(params, {
+      onSuccess: async (data) => {
+        if (data.accepted && data.job) {
+          if (!insertIntoCurrent) {
+            pendingAutoOpenNewBoardJobIdsRef.current.add(data.job.jobId);
+          }
+          setAiBoardPrompt('');
+          setAiBoardOpen(false);
+          enqueueTrackedJob(data.job, {
+            retryDescriptor: {
+              taskType: 'board-ai-generate',
+              prompt: params.prompt,
+              agentId: params.agentId,
+              insertIntoCurrent,
+              boardId: params.boardId ?? null,
+              boardOwnerId: params.boardOwnerId ?? null,
+              shareToken: params.shareToken ?? null,
+              workspaceId: params.workspaceId,
+              projectId: params.projectId,
+              language: params.language,
+              preferDraft: params.preferDraft,
+            },
+          });
+          notify(t.aiJobStepQueued, 'info');
+          return;
+        }
+
+        if (data.routedToDraft && data.draft) {
+          setAiBoardPrompt('');
+          setAiBoardOpen(false);
+          handleRoutedToDraft(data.draft);
+          return;
+        }
+
+        const generatedDiagram = data.board?.diagram;
+        const generatedArticles = data.board?.articles ?? [];
+        if (
+          !hasGeneratedDiagramContent(generatedDiagram) &&
+          !generatedArticles.length
+        ) {
+          notify(t.boardGenerateFailed, 'error');
+          return;
+        }
+
+        const generatedName = data.board?.name?.trim() || t.appTitle;
+        const generatedLayout =
+          data.board?.agentLayout ||
+          getAgentLayout(
+            data.board?.agentId || data.board?.agent || params.agentId,
+          );
+        const rawShapes = hasGeneratedDiagramContent(generatedDiagram)
+          ? buildGeneratedDiagramShapes(
+              generatedDiagram,
+              generatedName,
+              generatedLayout,
+            )
+          : buildGeneratedBoardShapes(
+              generatedArticles,
+              generatedName,
+              generatedLayout,
+            );
+
+        if (insertIntoCurrent) {
+          const currentShapes = getShapes();
+          const spot = findFreeCanvasSpot(currentShapes, getVisibleBoardCenter(), { width: 900, height: 560 });
+          const shifted = offsetGeneratedShapesToPoint(rawShapes, spot);
+          const proposedShapes = enforceFrameStackingOrder([...currentShapes, ...shifted]);
+
+          if (preferAiDraft && authEnabled && isSignedIn && apiEndpoint) {
+            try {
+              const created = await createBoardDraft(
+                boardId,
+                {
+                  title: generatedName,
+                  summary: params.prompt.slice(0, 160),
+                  status: 'ready_for_review',
+                  actorType: 'ai_builtin',
+                  actorName: 'Cattenbox AI',
+                  baseSnapshot: { shapes: currentShapes, title: boardName },
+                  draftSnapshot: { shapes: proposedShapes, title: boardName },
+                },
+                buildDraftApiScope(),
+              );
+              setAiBoardPrompt('');
+              setAiBoardOpen(false);
+              handleRoutedToDraft(created.draft);
+              return;
+            } catch (draftErr) {
+              if (isDraftLimitReachedError(draftErr)) {
+                setAiBoardOpen(false);
+                handleDraftLimitReached();
+                return;
+              }
+              notify(
+                draftErr instanceof Error ? draftErr.message : t.boardGenerateFailed,
+                'error',
+              );
+              return;
+            }
+          }
+
+          commitShapes(proposedShapes);
+          setSelectedIds(shifted.filter((s) => s.type !== 'connector').map((s) => s.id));
+          setAiBoardPrompt('');
+          setAiBoardOpen(false);
+          showAiDirectWriteUndoToast(t.aiChangesAppliedToast, {
+            boardId: params.boardId ?? boardId,
+            boardOwnerId: effectiveCurrentBoardOwnerIdRef.current ?? null,
+            addedShapeIds: shifted.map((s) => s.id),
+          });
+          return;
+        }
+
+        const nextBoardId = createBoardId();
+        pendingLocalBoardIdRef.current = nextBoardId;
+        setCollabSessionTarget(null);
+        setActiveBoardOwnerId(undefined);
+        setActiveShareToken(undefined);
+        applyBoardId(nextBoardId);
+        setProjectId(projectId);
+        setBoardName(generatedName);
+        resetHistory(rawShapes, {
+          version: 1,
+          boardId: nextBoardId,
+          workspaceId: callerWorkspaceId,
+          projectId,
+          name: generatedName,
+          language,
+        });
+        setSelectedId(undefined);
+        setActiveTool('select');
+        setScale(1);
+        setPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 + 20 });
+        setSaveStatus('');
+        markBoardDirty();
+        setAiBoardPrompt('');
+        setAiBoardOpen(false);
+        notify(t.boardGenerated, 'success');
+        void navigate({ to: '/boards/$boardId', params: { boardId: nextBoardId } });
+      },
+      onError: (err) => {
+        if (isDraftLimitReachedError(err)) {
+          setAiBoardOpen(false);
+          handleDraftLimitReached();
+          return;
+        }
+        notify(err instanceof Error ? err.message : t.boardGenerateFailed, 'error');
+      },
+    });
+  };
+
   const generateBoardWithAI = () => {
     if (collabReadOnly && window.location.pathname.startsWith('/boards/') && aiBoardInsertCurrent) {
       return;
@@ -2849,145 +3356,759 @@ export function App() {
 
     const onBoardEditor = window.location.pathname.startsWith('/boards/');
     const insertIntoCurrent = onBoardEditor && aiBoardInsertCurrent;
-    notify(t.generatingBoard, 'loading');
-    generateBoardMutation.mutate(
-      {
-        prompt,
-        language,
-        agentId: aiBoardAgentId,
-        workspaceId,
-        projectId,
-        ...(insertIntoCurrent
-          ? {
-              boardId,
-              ...(activeBoardOwnerId ? { boardOwnerId: activeBoardOwnerId } : {}),
-              ...(activeShareToken ? { shareToken: activeShareToken } : {}),
-              preferDraft: preferAiDraft,
-            }
-          : {}),
-      },
-      {
-        onSuccess: async (data) => {
-          if (data.routedToDraft && data.draft) {
-            setAiBoardPrompt('');
-            setAiBoardOpen(false);
-            handleRoutedToDraft(data.draft);
-            return;
+    const params: GenerateBoardParams = {
+      prompt,
+      language,
+      agentId: aiBoardAgentId,
+      workspaceId,
+      projectId,
+      ...(insertIntoCurrent
+        ? {
+            boardId,
+            ...(activeBoardOwnerId ? { boardOwnerId: activeBoardOwnerId } : {}),
+            ...(activeShareToken ? { shareToken: activeShareToken } : {}),
+            preferDraft: preferAiDraft,
           }
-
-          const generatedDiagram = data.board?.diagram;
-          const generatedArticles = data.board?.articles ?? [];
-          if (
-            !hasGeneratedDiagramContent(generatedDiagram) &&
-            !generatedArticles.length
-          ) {
-            notify(t.boardGenerateFailed, 'error');
-            return;
-          }
-
-          const generatedName = data.board?.name?.trim() || t.appTitle;
-          const generatedLayout =
-            data.board?.agentLayout ||
-            getAgentLayout(
-              data.board?.agentId || data.board?.agent || aiBoardAgentId,
-            );
-          const rawShapes = hasGeneratedDiagramContent(generatedDiagram)
-            ? buildGeneratedDiagramShapes(
-                generatedDiagram,
-                generatedName,
-                generatedLayout,
-              )
-            : buildGeneratedBoardShapes(
-                generatedArticles,
-                generatedName,
-                generatedLayout,
-              );
-
-          if (insertIntoCurrent) {
-            const currentShapes = getShapes();
-            const spot = findFreeCanvasSpot(currentShapes, getVisibleBoardCenter(), { width: 900, height: 560 });
-            const shifted = offsetGeneratedShapesToPoint(rawShapes, spot);
-            const proposedShapes = enforceFrameStackingOrder([...currentShapes, ...shifted]);
-
-            if (preferAiDraft && authEnabled && isSignedIn && apiEndpoint) {
-              try {
-                const created = await createBoardDraft(
-                  boardId,
-                  {
-                    title: generatedName,
-                    summary: prompt.slice(0, 160),
-                    status: 'ready_for_review',
-                    actorType: 'ai_builtin',
-                    actorName: 'Cattenbox AI',
-                    baseSnapshot: { shapes: currentShapes, title: boardName },
-                    draftSnapshot: { shapes: proposedShapes, title: boardName },
-                  },
-                  buildDraftApiScope(),
-                );
-                setAiBoardPrompt('');
-                setAiBoardOpen(false);
-                handleRoutedToDraft(created.draft);
-                return;
-              } catch (draftErr) {
-                if (isDraftLimitReachedError(draftErr)) {
-                  setAiBoardOpen(false);
-                  handleDraftLimitReached();
-                  return;
-                }
-                notify(
-                  draftErr instanceof Error ? draftErr.message : t.boardGenerateFailed,
-                  'error',
-                );
-                return;
-              }
-            }
-
-            commitShapes(proposedShapes);
-            setSelectedIds(shifted.filter((s) => s.type !== 'connector').map((s) => s.id));
-            setAiBoardPrompt('');
-            setAiBoardOpen(false);
-            showAiDirectWriteUndoToast(t.aiChangesAppliedToast);
-            return;
-          }
-
-          const nextBoardId = createBoardId();
-          pendingLocalBoardIdRef.current = nextBoardId;
-          setCollabSessionTarget(null);
-          setActiveBoardOwnerId(undefined);
-          setActiveShareToken(undefined);
-          applyBoardId(nextBoardId);
-          setProjectId(projectId);
-          setBoardName(generatedName);
-          resetHistory(rawShapes, {
-            version: 1,
-            boardId: nextBoardId,
-            workspaceId: callerWorkspaceId,
-            projectId,
-            name: generatedName,
-            language,
-          });
-          setSelectedId(undefined);
-          setActiveTool('select');
-          setScale(1);
-          setPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 + 20 });
-          setSaveStatus('');
-          markBoardDirty();
-          setAiBoardPrompt('');
-          setAiBoardOpen(false);
-          notify(t.boardGenerated, 'success');
-          void navigate({ to: '/boards/$boardId', params: { boardId: nextBoardId } });
-        },
-        onError: (err) => {
-          if (isDraftLimitReachedError(err)) {
-            setAiBoardOpen(false);
-            handleDraftLimitReached();
-            return;
-          }
-          notify(err instanceof Error ? err.message : t.boardGenerateFailed, 'error');
-        },
-      },
-    );
+        : {}),
+    };
+    submitGenerateBoardRequest(params, insertIntoCurrent);
   };
+
+  const submitAssetImageRequest = async (
+    prompt: string,
+    size = '1024x1024',
+    insertTarget?: PendingImageInsertTarget,
+  ) => {
+    const trimmedPrompt = prompt.trim();
+    if (!trimmedPrompt || !apiEndpoint) return;
+    notify(t.generating, 'loading');
+    try {
+      const token = await getActiveWorkspaceToken();
+      const headers = buildAsyncAiHeaders({
+        bearerToken: token,
+        callerOrgId: orgId,
+      });
+      const response = await fetch(`${apiEndpoint.replace(/\/$/, '')}/assets/generate-image`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ prompt: trimmedPrompt, size }),
+      });
+      if (!response.ok) {
+        const msg = await readAiErrorMessage(response, t.generateFailed, t, handleUsageLimitExceeded);
+        throw new Error(msg);
+      }
+      const parsed = await parseAiActionResponse<{
+        asset?: { url?: string; dataUrl?: string; name?: string };
+      }>(response);
+      if (parsed.kind === 'async') {
+        if (insertTarget) {
+          registerPendingImageInsertTarget(parsed.job.jobId, insertTarget);
+        }
+        enqueueTrackedJob(parsed.job, {
+          retryDescriptor: {
+            taskType: 'asset-generate-image',
+            prompt: trimmedPrompt,
+            size,
+            ...(insertTarget ? { insertTarget } : {}),
+          },
+        });
+        notify(t.aiJobStepQueued, 'info');
+        return;
+      }
+      void queryClient.invalidateQueries({ queryKey: ['assets'] });
+      const src = parsed.data.asset?.url || parsed.data.asset?.dataUrl;
+      const name = parsed.data.asset?.name || 'AI Image';
+      if (src) {
+        const decision = resolveAsyncImageInsertAction({
+          target: insertTarget,
+          boardRouteActive: boardRouteActiveRef.current,
+          currentBoardId: currentBoardIdRef.current,
+          currentBoardOwnerId: effectiveCurrentBoardOwnerIdRef.current,
+          collabReadOnly,
+          mountedArticleIds: new Set(articleImageInsertersRef.current.keys()),
+        });
+        if (decision.action === 'insert_canvas') {
+          insertImageFromSource(src, name);
+          notify(t.generated, 'success');
+        } else if (decision.action === 'insert_article') {
+          articleImageInsertersRef.current.get(decision.articleId)?.(src, name);
+          notify(t.generated, 'success');
+        } else {
+          notify(t.aiJobAssetSavedToLibrary, 'info');
+        }
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t.generateFailed, 'error');
+    }
+  };
+
+  const submitArticleDocumentRequest = async (
+    prompt: string,
+    options?: {
+      agentId?: string;
+      workspaceId?: string;
+      projectId?: string;
+      language?: Language;
+    },
+  ) => {
+    const trimmedPrompt = prompt.trim();
+    if (!trimmedPrompt || !apiEndpoint) return;
+    const targetWorkspaceId = options?.workspaceId ?? workspaceId;
+    const targetProjectId = options?.projectId ?? projectId;
+    const targetLanguage = options?.language ?? language;
+    notify(t.generatingContent, 'loading');
+    try {
+      const token = await getActiveWorkspaceToken();
+      const headers = buildAsyncAiHeaders({
+        bearerToken: token,
+        callerOrgId: targetWorkspaceId !== 'default' ? targetWorkspaceId : orgId,
+      });
+      const response = await fetch(`${apiEndpoint.replace(/\/$/, '')}/articles/generate-document`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          prompt: trimmedPrompt,
+          language: targetLanguage,
+          agentId: options?.agentId ?? '',
+          workspaceId: targetWorkspaceId,
+          projectId: targetProjectId,
+        }),
+      });
+      if (!response.ok) {
+        const msg = await readAiErrorMessage(response, t.contentGenerateFailed, t, handleUsageLimitExceeded);
+        throw new Error(msg);
+      }
+      const parsed = await parseAiActionResponse<{ article?: { articleId?: string } }>(response);
+      if (parsed.kind === 'async') {
+        enqueueTrackedJob(parsed.job, {
+          retryDescriptor: {
+            taskType: 'article-generate-document',
+            prompt: trimmedPrompt,
+            agentId: options?.agentId,
+            workspaceId: targetWorkspaceId,
+            projectId: targetProjectId,
+            language: targetLanguage,
+          },
+        });
+        notify(t.aiJobStepQueued, 'info');
+        return;
+      }
+      void queryClient.invalidateQueries({ queryKey: ['articles'] });
+      notify(t.contentGenerated, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t.contentGenerateFailed, 'error');
+    }
+  };
+
+  const openGeneratedBoardFromResultRef = useCallback(
+    (job: AiJobPublicSummary): boolean => {
+      const ref = job.resultRef;
+      if (!ref || typeof ref !== 'object') return false;
+
+      const resolved = resolveNewBoardOpenPayload(ref, {
+        workspaceId: callerWorkspaceId,
+        projectId,
+        name: tRef.current.appTitle,
+        language,
+      });
+      const existingBoardId = resolved.boardId;
+
+      if (existingBoardId && resolved.isPersistedOnServer) {
+        boardSaveClient.setRevision(existingBoardId, resolved.revision);
+        serverPersistedBoardIdsRef.current.add(existingBoardId);
+        pendingLocalBoardIdRef.current = null;
+        void navigate({ to: '/boards/$boardId', params: { boardId: existingBoardId } });
+        return true;
+      }
+
+      if (resolved.snapshot) {
+        const snap = resolved.snapshot;
+        const targetId = snap.boardId || existingBoardId || createBoardId();
+        boardSaveClient.setRevision(targetId, resolved.revision);
+        if (resolved.revision !== undefined) {
+          pendingLocalBoardIdRef.current = null;
+          serverPersistedBoardIdsRef.current.add(targetId);
+        } else {
+          pendingLocalBoardIdRef.current = targetId;
+        }
+        setCollabSessionTarget(null);
+        setActiveBoardOwnerId(undefined);
+        setActiveShareToken(undefined);
+        restoreSnapshot({ ...snap, boardId: targetId }, targetId);
+        if (resolved.revision === undefined) {
+          markBoardDirty();
+        }
+        void navigate({ to: '/boards/$boardId', params: { boardId: targetId } });
+        return true;
+      }
+
+      const boardData = ref.board as
+        | {
+            name?: string;
+            agent?: string;
+            agentId?: string;
+            agentLayout?: AgentLayout;
+            diagram?: GeneratedDiagram;
+            articles?: Array<Pick<ArticleSummary, 'articleId' | 'title' | 'excerpt'>>;
+          }
+        | undefined;
+      if (!boardData) return false;
+
+      const generatedDiagram = boardData.diagram;
+      const generatedArticles = boardData.articles ?? [];
+      if (!hasGeneratedDiagramContent(generatedDiagram) && generatedArticles.length === 0) {
+        return false;
+      }
+
+      const generatedName = boardData.name?.trim() || tRef.current.appTitle;
+      const generatedLayout =
+        boardData.agentLayout ||
+        getAgentLayout(boardData.agentId || boardData.agent || '');
+      const rawShapes = hasGeneratedDiagramContent(generatedDiagram)
+        ? buildGeneratedDiagramShapes(generatedDiagram, generatedName, generatedLayout)
+        : buildGeneratedBoardShapes(generatedArticles, generatedName, generatedLayout);
+      const nextBoardId = existingBoardId || createBoardId();
+      boardSaveClient.setRevision(nextBoardId, resolved.revision);
+      pendingLocalBoardIdRef.current = resolved.revision === undefined ? nextBoardId : null;
+      if (resolved.revision !== undefined) {
+        serverPersistedBoardIdsRef.current.add(nextBoardId);
+      }
+      setCollabSessionTarget(null);
+      setActiveBoardOwnerId(undefined);
+      setActiveShareToken(undefined);
+      applyBoardId(nextBoardId);
+      setProjectId(projectId);
+      setBoardName(generatedName);
+      resetHistory(rawShapes, {
+        version: 1,
+        boardId: nextBoardId,
+        workspaceId: callerWorkspaceId,
+        projectId,
+        name: generatedName,
+        language,
+      });
+      setSelectedId(undefined);
+      setActiveTool('select');
+      setScale(1);
+      setPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 + 20 });
+      setSaveStatus('');
+      if (resolved.revision === undefined) {
+        markBoardDirty();
+      }
+      void navigate({ to: '/boards/$boardId', params: { boardId: nextBoardId } });
+      return true;
+    },
+    [
+      applyBoardId,
+      callerWorkspaceId,
+      language,
+      markBoardDirty,
+      navigate,
+      projectId,
+      resetHistory,
+      setSelectedId,
+    ],
+  );
+
+  aiJobSettledHandlerRef.current = (job, meta) => {
+    if (job.status === 'refunded' || job.status === 'canceled') {
+      void billing.refresh();
+      return;
+    }
+
+    if (job.status === 'failed') {
+      return;
+    }
+
+    if (job.status === 'waiting_review') {
+      const viewingTargetBoard = isActivelyViewingBoardCanvas({
+        boardRouteActive: boardRouteActiveRef.current,
+        currentBoardId: currentBoardIdRef.current,
+        currentBoardOwnerId: effectiveCurrentBoardOwnerIdRef.current,
+        targetBoardId: job.boardId,
+        targetBoardOwnerId: job.boardOwnerId,
+      });
+      if (viewingTargetBoard && job.boardId) {
+        void refreshActiveDrafts(job.boardId);
+        if (draftReviewOpen && activeDraftDetail?.draftId && job.draftId === activeDraftDetail.draftId) {
+          void handleOpenDraftReview(job.draftId);
+        }
+      }
+      if (!meta.isInitialDiscovery) {
+        toast.info(tRef.current.draftSavedToIsolatedToast, {
+          action: {
+            label: tRef.current.draftReviewDiffAction,
+            onClick: () => {
+              const needsNav = shouldNavigateToBoardForAiJob({
+                boardRouteActive: boardRouteActiveRef.current,
+                currentBoardId: currentBoardIdRef.current,
+                currentBoardOwnerId: effectiveCurrentBoardOwnerIdRef.current,
+                targetBoardId: job.boardId,
+                targetBoardOwnerId: job.boardOwnerId,
+              });
+              if (needsNav && job.boardId) {
+                void navigate({
+                  to: '/boards/$boardId',
+                  params: { boardId: job.boardId },
+                  search: {
+                    ...(job.boardOwnerId ? { owner: job.boardOwnerId } : {}),
+                    ...(job.draftId ? { draft: job.draftId } : {}),
+                  },
+                });
+              } else {
+                void openDraftReviewRef.current(job.draftId ?? undefined);
+              }
+            },
+          },
+        });
+      }
+      return;
+    }
+
+    if (job.status !== 'completed') return;
+
+    const committedMode = extractCommittedModeFromJob(job);
+    const ref = job.resultRef ?? {};
+
+    if (committedMode === 'draft') {
+      const viewingTargetBoard = isActivelyViewingBoardCanvas({
+        boardRouteActive: boardRouteActiveRef.current,
+        currentBoardId: currentBoardIdRef.current,
+        currentBoardOwnerId: effectiveCurrentBoardOwnerIdRef.current,
+        targetBoardId: job.boardId,
+        targetBoardOwnerId: job.boardOwnerId,
+      });
+      if (viewingTargetBoard && job.boardId) {
+        void refreshActiveDrafts(job.boardId);
+      }
+      return;
+    }
+
+    if (committedMode === 'new_board') {
+      void queryClient.invalidateQueries({ queryKey: ['boards'] });
+      void queryClient.invalidateQueries({ queryKey: ['articles'] });
+      if (!meta.isInitialDiscovery && pendingAutoOpenNewBoardJobIdsRef.current.has(job.jobId)) {
+        pendingAutoOpenNewBoardJobIdsRef.current.delete(job.jobId);
+        if (openGeneratedBoardFromResultRef(job)) {
+          notify(tRef.current.boardGenerated, 'success');
+        }
+      }
+      return;
+    }
+
+    if (committedMode === 'article') {
+      void queryClient.invalidateQueries({ queryKey: ['articles'] });
+      const articleObj = ref.article as { articleId?: string } | undefined;
+      const resolvedArticleId =
+        (typeof ref.articleId === 'string' && ref.articleId) || articleObj?.articleId || null;
+      const viewingTargetBoard = shouldSyncDirectAiResultToOpenBoard({
+        boardRouteActive: boardRouteActiveRef.current,
+        currentBoardId: currentBoardIdRef.current,
+        currentBoardOwnerId: effectiveCurrentBoardOwnerIdRef.current,
+        targetBoardId: job.boardId,
+        targetBoardOwnerId: job.boardOwnerId,
+      });
+      if (
+        !meta.isInitialDiscovery &&
+        job.taskType === 'board-ai-synthesize-article' &&
+        viewingTargetBoard
+      ) {
+        if (!remoteSyncActive && job.boardId) {
+          openBoardByIdRef.current(job.boardId, {
+            boardOwnerId: job.boardOwnerId ?? activeBoardOwnerIdRef.current,
+            shareToken: activeShareToken,
+          });
+        }
+        if (resolvedArticleId) {
+          setSplitInitialDraft(null);
+          setSplitArticleId(resolvedArticleId);
+        }
+        showAiDirectWriteUndoToast(
+          tRef.current.aiSynthesizedArticle,
+          extractDirectAiUndoTarget(job),
+        );
+      }
+      return;
+    }
+
+    if (committedMode === 'asset') {
+      void queryClient.invalidateQueries({ queryKey: ['assets'] });
+      const target = pendingImageInsertTargetsRef.current.get(job.jobId);
+      if (!meta.isInitialDiscovery && target) {
+        pendingImageInsertTargetsRef.current.delete(job.jobId);
+        const asset = ref.asset as { url?: string; dataUrl?: string; name?: string } | undefined;
+        const src = asset?.url || asset?.dataUrl;
+        if (src) {
+          const decision = resolveAsyncImageInsertAction({
+            target,
+            boardRouteActive: boardRouteActiveRef.current,
+            currentBoardId: currentBoardIdRef.current,
+            currentBoardOwnerId: effectiveCurrentBoardOwnerIdRef.current,
+            collabReadOnly,
+            mountedArticleIds: new Set(articleImageInsertersRef.current.keys()),
+          });
+          const imageName = asset?.name || 'AI Image';
+          if (decision.action === 'insert_canvas') {
+            insertImageFromSource(src, imageName);
+            notify(tRef.current.generated, 'success');
+          } else if (decision.action === 'insert_article') {
+            const inserter = articleImageInsertersRef.current.get(decision.articleId);
+            if (inserter) {
+              inserter(src, imageName);
+              notify(tRef.current.generated, 'success');
+            } else {
+              notify(tRef.current.aiJobAssetSavedToLibrary, 'info');
+            }
+          } else if (decision.action === 'toast_saved_to_library') {
+            notify(tRef.current.aiJobAssetSavedToLibrary, 'info');
+          }
+        }
+      }
+      return;
+    }
+
+    if (committedMode === 'direct') {
+      void queryClient.invalidateQueries({ queryKey: ['boards'] });
+      if (job.taskType === 'board-ai-synthesize-article') {
+        void queryClient.invalidateQueries({ queryKey: ['articles'] });
+      }
+      const viewingTargetBoard = shouldSyncDirectAiResultToOpenBoard({
+        boardRouteActive: boardRouteActiveRef.current,
+        currentBoardId: currentBoardIdRef.current,
+        currentBoardOwnerId: effectiveCurrentBoardOwnerIdRef.current,
+        targetBoardId: job.boardId,
+        targetBoardOwnerId: job.boardOwnerId,
+      });
+      if (viewingTargetBoard && job.boardId) {
+        if (typeof ref.revision === 'number') {
+          boardSaveClient.setRevision(job.boardId, ref.revision);
+        }
+        if (!remoteSyncActive) {
+          openBoardByIdRef.current(job.boardId, {
+            boardOwnerId: job.boardOwnerId ?? activeBoardOwnerIdRef.current,
+            shareToken: activeShareToken,
+          });
+        }
+        if (!meta.isInitialDiscovery) {
+          if (job.taskType === 'board-ai-synthesize-article') {
+            const articleObj = ref.article as { articleId?: string } | undefined;
+            const resolvedArticleId =
+              (typeof ref.articleId === 'string' && ref.articleId) || articleObj?.articleId || null;
+            if (resolvedArticleId) {
+              setSplitInitialDraft(null);
+              setSplitArticleId(resolvedArticleId);
+            }
+          }
+          const message =
+            job.taskType === 'board-ai-cluster'
+              ? tRef.current.aiClustered
+              : job.taskType === 'board-ai-synthesize-article'
+                ? tRef.current.aiSynthesizedArticle
+                : tRef.current.aiChangesAppliedToast;
+          showAiDirectWriteUndoToast(message, extractDirectAiUndoTarget(job));
+        }
+      }
+    }
+  };
+
+  const handleReviewAiJobDraft = useCallback(
+    (job: CapsuleJobItem) => {
+      const needsNav = shouldNavigateToBoardForAiJob({
+        boardRouteActive: boardRouteActiveRef.current,
+        currentBoardId: currentBoardIdRef.current,
+        currentBoardOwnerId: effectiveCurrentBoardOwnerIdRef.current,
+        targetBoardId: job.boardId,
+        targetBoardOwnerId: job.boardOwnerId,
+      });
+      if (needsNav && job.boardId) {
+        void navigate({
+          to: '/boards/$boardId',
+          params: { boardId: job.boardId },
+          search: {
+            ...(job.boardOwnerId ? { owner: job.boardOwnerId } : {}),
+            ...(job.draftId ? { draft: job.draftId } : {}),
+          },
+        });
+        return;
+      }
+      void handleOpenDraftReview(job.draftId ?? undefined);
+    },
+    [handleOpenDraftReview, navigate],
+  );
+
+  const handleOpenAiJobResult = useCallback(
+    (job: CapsuleJobItem) => {
+      const fullJob = getTrackedJob(job.jobId);
+      const committedMode =
+        job.committedMode ?? (fullJob ? extractCommittedModeFromJob(fullJob) : null);
+
+      if (committedMode === 'draft' && job.draftId) {
+        handleReviewAiJobDraft(job);
+        return;
+      }
+
+      if (committedMode === 'new_board' || (job.taskType === 'board-ai-generate' && !job.boardId)) {
+        if (fullJob && openGeneratedBoardFromResultRef(fullJob)) {
+          dismissTrackedJob(job.jobId);
+          return;
+        }
+        void navigate({ to: '/app', search: { section: 'boards' } });
+        return;
+      }
+
+      if (
+        committedMode === 'article' ||
+        job.taskType === 'article-generate-document' ||
+        job.taskType === 'board-ai-synthesize-article'
+      ) {
+        const ref = fullJob?.resultRef ?? {};
+        const articleObj = ref.article as { articleId?: string } | undefined;
+        const articleId =
+          (typeof ref.articleId === 'string' && ref.articleId) || articleObj?.articleId || null;
+        if (articleId) {
+          const viewingTargetBoard = isActivelyViewingBoardCanvas({
+            boardRouteActive: boardRouteActiveRef.current,
+            currentBoardId: currentBoardIdRef.current,
+            currentBoardOwnerId: effectiveCurrentBoardOwnerIdRef.current,
+            targetBoardId: job.boardId,
+            targetBoardOwnerId: job.boardOwnerId,
+          });
+          if (viewingTargetBoard) {
+            setSplitInitialDraft(null);
+            setSplitArticleId(articleId);
+          } else {
+            void navigate({ to: '/articles/$articleId', params: { articleId } });
+          }
+          dismissTrackedJob(job.jobId);
+          return;
+        }
+        void navigate({ to: '/app', search: { section: 'articles' } });
+        return;
+      }
+
+      if (committedMode === 'asset' || job.taskType === 'asset-generate-image') {
+        dismissTrackedJob(job.jobId);
+        void navigate({ to: '/assets' });
+        return;
+      }
+
+      const needsNav = shouldNavigateToBoardForAiJob({
+        boardRouteActive: boardRouteActiveRef.current,
+        currentBoardId: currentBoardIdRef.current,
+        currentBoardOwnerId: effectiveCurrentBoardOwnerIdRef.current,
+        targetBoardId: job.boardId,
+        targetBoardOwnerId: job.boardOwnerId,
+      });
+      if (needsNav && job.boardId) {
+        dismissTrackedJob(job.jobId);
+        void navigate({
+          to: '/boards/$boardId',
+          params: { boardId: job.boardId },
+          search: job.boardOwnerId ? { owner: job.boardOwnerId } : {},
+        });
+        return;
+      }
+
+      dismissTrackedJob(job.jobId);
+    },
+    [
+      dismissTrackedJob,
+      getTrackedJob,
+      handleReviewAiJobDraft,
+      navigate,
+      openGeneratedBoardFromResultRef,
+    ],
+  );
+
+  const handleCancelAiJob = useCallback(
+    async (jobId: string) => {
+      try {
+        const canceled = await cancelTrackedJob(jobId);
+        if (canceled) {
+          void billing.refresh();
+          notify(tRef.current.aiJobCanceledNotice, 'info');
+        }
+      } catch (err) {
+        notify(err instanceof Error ? err.message : tRef.current.aiJobStepFailed, 'error');
+      }
+    },
+    [billing, cancelTrackedJob, notify],
+  );
+
+  const handleUndoAiDirectResult = useCallback(
+    (job: CapsuleJobItem) => {
+      const fullJob = getTrackedJob(job.jobId);
+      const target: DirectAiUndoTarget = fullJob
+        ? extractDirectAiUndoTarget(fullJob)
+        : {
+            boardId: job.boardId,
+            boardOwnerId: job.boardOwnerId,
+          };
+      const undone = undoDirectAiWrite(target);
+      if (undone) {
+        dismissTrackedJob(job.jobId);
+      }
+    },
+    [dismissTrackedJob, getTrackedJob, undoDirectAiWrite],
+  );
+
+  const latestRetryDepsRef = useRef({
+    submitGenerateBoardRequest,
+    submitClusterRequest,
+    submitSynthesizeArticleRequest,
+    handleAiClusterSelection,
+    handleAiSynthesizeArticleFromSelection,
+    handleConvertArticleSelectionToDiagram,
+    submitAssetImageRequest,
+    submitArticleDocumentRequest,
+  });
+  latestRetryDepsRef.current = {
+    submitGenerateBoardRequest,
+    submitClusterRequest,
+    submitSynthesizeArticleRequest,
+    handleAiClusterSelection,
+    handleAiSynthesizeArticleFromSelection,
+    handleConvertArticleSelectionToDiagram,
+    submitAssetImageRequest,
+    submitArticleDocumentRequest,
+  };
+
+  const handleRetryAiJob = useCallback(
+    (job: CapsuleJobItem) => {
+      const descriptor = loadAiJobRetryDescriptor(job.jobId);
+      if (descriptor) {
+        dismissTrackedJob(job.jobId);
+        deleteAiJobRetryDescriptor(job.jobId);
+        const deps = latestRetryDepsRef.current;
+        switch (descriptor.taskType) {
+          case 'board-ai-generate':
+            deps.submitGenerateBoardRequest(
+              {
+                prompt: descriptor.prompt,
+                language: descriptor.language ?? language,
+                agentId: descriptor.agentId ?? '',
+                workspaceId: descriptor.workspaceId ?? workspaceId,
+                projectId: descriptor.projectId ?? projectId,
+                ...(descriptor.insertIntoCurrent && descriptor.boardId
+                  ? {
+                      boardId: descriptor.boardId,
+                      ...(descriptor.boardOwnerId ? { boardOwnerId: descriptor.boardOwnerId } : {}),
+                      ...(descriptor.shareToken ? { shareToken: descriptor.shareToken } : {}),
+                      ...(typeof descriptor.preferDraft === 'boolean'
+                        ? { preferDraft: descriptor.preferDraft }
+                        : {}),
+                    }
+                  : {}),
+              },
+              descriptor.insertIntoCurrent,
+            );
+            return;
+          case 'board-ai-cluster':
+            void deps.submitClusterRequest(descriptor.items, {
+              boardId: descriptor.boardId,
+              boardOwnerId: descriptor.boardOwnerId,
+              shareToken: descriptor.shareToken,
+              workspaceId: descriptor.workspaceId,
+              projectId: descriptor.projectId,
+              language: descriptor.language,
+              preferDraft: descriptor.preferDraft,
+            });
+            return;
+          case 'board-ai-synthesize-article':
+            void deps.submitSynthesizeArticleRequest({
+              boardName: descriptor.boardName,
+              nodes: descriptor.nodes,
+              edges: descriptor.edges,
+              boardId: descriptor.boardId,
+              boardOwnerId: descriptor.boardOwnerId,
+              shareToken: descriptor.shareToken,
+              workspaceId: descriptor.workspaceId,
+              projectId: descriptor.projectId,
+              language: descriptor.language,
+              preferDraft: descriptor.preferDraft,
+            });
+            return;
+          case 'article-selection-to-diagram':
+            void deps.handleConvertArticleSelectionToDiagram(descriptor.text, {
+              boardId: descriptor.boardId,
+              boardOwnerId: descriptor.boardOwnerId,
+              shareToken: descriptor.shareToken,
+              workspaceId: descriptor.workspaceId,
+              projectId: descriptor.projectId,
+              language: descriptor.language,
+              preferDraft: descriptor.preferDraft,
+            });
+            return;
+          case 'asset-generate-image':
+            void deps.submitAssetImageRequest(
+              descriptor.prompt,
+              descriptor.size,
+              descriptor.insertTarget,
+            );
+            return;
+          case 'article-generate-document':
+            void deps.submitArticleDocumentRequest(descriptor.prompt, {
+              agentId: descriptor.agentId,
+              workspaceId: descriptor.workspaceId,
+              projectId: descriptor.projectId,
+              language: descriptor.language,
+            });
+            return;
+        }
+      }
+
+      if (invokeRetryForJob(job.jobId)) {
+        return;
+      }
+
+      const fullJob = getTrackedJob(job.jobId);
+      const deps = latestRetryDepsRef.current;
+      dismissTrackedJob(job.jobId);
+      switch (job.taskType) {
+        case 'board-ai-generate':
+          if (fullJob?.inputSummary) setAiBoardPrompt(fullJob.inputSummary);
+          if (!collabReadOnly) setAiBoardOpen(true);
+          break;
+        case 'board-ai-cluster':
+          void deps.handleAiClusterSelection();
+          break;
+        case 'board-ai-synthesize-article':
+          void deps.handleAiSynthesizeArticleFromSelection();
+          break;
+        case 'article-selection-to-diagram':
+          if (fullJob?.inputSummary) {
+            void deps.handleConvertArticleSelectionToDiagram(fullJob.inputSummary);
+          }
+          break;
+        case 'asset-generate-image':
+          if (fullJob?.inputSummary) {
+            void deps.submitAssetImageRequest(fullJob.inputSummary, '1024x1024');
+          } else if (boardRouteActiveRef.current && !collabReadOnly) {
+            setImageInsertOpen(true);
+          } else {
+            void navigate({ to: '/assets' });
+          }
+          break;
+        case 'article-generate-document':
+          if (fullJob?.inputSummary) {
+            void deps.submitArticleDocumentRequest(fullJob.inputSummary);
+          } else {
+            void navigate({ to: '/app' });
+          }
+          break;
+      }
+    },
+    [
+      collabReadOnly,
+      dismissTrackedJob,
+      getTrackedJob,
+      invokeRetryForJob,
+      language,
+      navigate,
+      projectId,
+      workspaceId,
+    ],
+  );
 
   const handleStyleChange = (patch: Partial<BoardStyle>) => {
     setStyle((current) => ({ ...current, ...patch }));
@@ -3286,19 +4407,32 @@ export function App() {
       onViewportChange: updateViewport,
       resetView,
       clearBoard,
+      aiJobCapsuleItems,
+      aiJobCancelingIds,
+      onEnqueueAiJob: enqueueTrackedJob,
+      onCancelAiJob: handleCancelAiJob,
+      onDismissAiJob: dismissTrackedJob,
+      onReviewAiJobDraft: handleReviewAiJobDraft,
+      onOpenAiJobResult: handleOpenAiJobResult,
+      onUndoAiDirectResult: handleUndoAiDirectResult,
+      onRetryAiJob: handleRetryAiJob,
+      subscribeAiJobSettled,
+      onRegisterPendingImageInsertTarget: registerPendingImageInsertTarget,
+      registerArticleImageInserter,
       onOpenBoard: (nextBoardId: string, nextSnapshot: BoardSnapshot, revision?: number) => {
+        const normalizedSnapshot = ensureSnapshotViewport(nextSnapshot);
         boardSaveClient.setRevision(nextBoardId, revision);
         if (revision !== undefined && canUseRealtimeApi && authEnabled && isSignedIn) {
           pendingLocalBoardIdRef.current = null;
           serverPersistedBoardIdsRef.current.add(nextBoardId);
-          const nextProjectId = nextSnapshot.projectId || 'default';
-          const nextBoardName = nextSnapshot.name || t.appTitle;
+          const nextProjectId = normalizedSnapshot.projectId || 'default';
+          const nextBoardName = normalizedSnapshot.name || t.appTitle;
           applyBoardId(nextBoardId);
           setProjectId(nextProjectId);
           setBoardName(nextBoardName);
           collaborationStore.reinitializeForRemoteSync();
-          setScale(nextSnapshot.viewport.scale);
-          setPosition(nextSnapshot.viewport.position);
+          setScale(normalizedSnapshot.viewport.scale);
+          setPosition(normalizedSnapshot.viewport.position);
           setSelectedId(undefined);
           setPresenting(false);
           setSaveStatus('');
@@ -3308,11 +4442,14 @@ export function App() {
         } else {
           // Brand-new unsaved local board (e.g. HomeGenerationBox AI board) or offline mode:
           // preserve all local shapes across route navigation and let autosave persist it!
-          pendingLocalBoardIdRef.current = nextBoardId;
+          pendingLocalBoardIdRef.current = revision === undefined ? nextBoardId : null;
+          if (revision !== undefined) {
+            serverPersistedBoardIdsRef.current.add(nextBoardId);
+          }
           setCollabSessionTarget(null);
           setActiveBoardOwnerId(undefined);
           setActiveShareToken(undefined);
-          restoreSnapshot(nextSnapshot, nextBoardId);
+          restoreSnapshot(normalizedSnapshot, nextBoardId);
           if (revision === undefined) {
             markBoardDirty();
           }
@@ -3323,35 +4460,52 @@ export function App() {
     }),
     [
       activeArticleDiff, activeBoardOwnerId, activeDiffResult, activeDraftCount, activeDraftDetail, activeDrafts,
-      activeShareToken, activeTool, alwaysPreviewAiDraft, apiEndpoint, authEnabled, boardName, boardSaving,
+      activeShareToken, activeTool, aiJobCancelingIds, aiJobCapsuleItems, alwaysPreviewAiDraft, apiEndpoint, authEnabled, boardName, boardSaving,
       canRedo, canReviewDraft, canUndo, canUseRealtimeApi, clearBoard,
       collabCanClaimSeat, collabCanComment, collabClaimingSeat, collabColor, collabDisplayName,
       collabEffectiveMode, collabOnlineCollaborators, collabProvider, collaborationStore,
       collabReadOnly, collabRemotePresences, collabRole, collabSeatLimit, collabSeatMode,
       collabShowSyncedFlash, collabStatus, collabUserId,
-      commentsVisible, commitShapePatches, commitShapes, createNewBoard, diffConflictResolutions,
-      draftActionBusy, draftReviewMode, draftReviewOpen, exportBoard, focusedDiffShapeId,
+      commentsVisible, commitShapePatches, commitShapes, createNewBoard, diffConflictResolutions, dismissTrackedJob,
+      draftActionBusy, draftReviewMode, draftReviewOpen, enqueueTrackedJob, exportBoard, focusedDiffShapeId,
       followedCollaborator, followingUserId,
-      handleBoardNameChange, handleClaimEditSeat, handleCloseArticleDiff, handleCursorWorldMove,
+      handleBoardNameChange, handleCancelAiJob, handleClaimEditSeat, handleCloseArticleDiff, handleCursorWorldMove,
       handleDiscardActiveDraft, handleExitDraftReview, handleFocusDiffShape,
-      handleLanguageChange, handleLeaveBoardRoute, handleMergeActiveDraft, handleOpenArticleDiff,
+      handleLanguageChange, handleLeaveBoardRoute, handleMergeActiveDraft, handleOpenAiJobResult, handleOpenArticleDiff,
       handleOpenDraftReview, handleRedo, handleRequestChangesActiveDraft, handleResolveDiffConflict,
-      handleRestorePreviewedVersion, handleStopFollowingCollaborator,
+      handleRestorePreviewedVersion, handleRetryAiJob, handleReviewAiJobDraft, handleStopFollowingCollaborator,
       handleStyleChange, handleSyncArticleMetaToBoard, handleTextChange, handleToggleAllDiffShapes,
       handleToggleAlwaysPreviewAiDraft, handleToggleDiffArticleIncluded, handleToggleDiffShapeIncluded,
       handleToggleFollowCollaborator,
-      handleUndo, handleUsageLimitExceeded, insertImageFiles, isSignedIn,
+      handleUndo, handleUndoAiDirectResult, handleUsageLimitExceeded, insertImageFiles, isSignedIn,
       language, navigate, notify, openBoardByIdStable, parentBoardCrumb, placingComment, position,
-      presentationIndex, presenting, previewShapePatches, previewShapes, projectId, registerPngExporter, remoteSyncActive, renderedShapes, resetView,
+      presentationIndex, presenting, previewShapePatches, previewShapes, projectId, registerArticleImageInserter, registerPendingImageInsertTarget, registerPngExporter, remoteSyncActive, renderedShapes, resetView,
       saveBoard, saveStatus, scale, selectedDiffArticleIds, selectedDiffShapeIds, selectedIds, selectedShape, selectedShapes, setSelectedId,
       shapes, snapshot, splitArticleId, splitInitialDraft, splitPaneWidth, splitPendingAppend, style,
-      subscribeCommentEvent, t, updateViewport, versionDiffMeta, workspaceId,
+      subscribeAiJobSettled, subscribeCommentEvent, t, updateViewport, versionDiffMeta, workspaceId,
     ],
   );
 
   return (
     <AppContext.Provider value={appContextValue}>
-      <div className="relative h-screen w-screen overflow-hidden bg-transparent">
+      <div
+        className="relative h-screen w-screen overflow-hidden bg-transparent"
+        style={{ '--split-pane-w': `${splitPaneWidth}px` } as CSSProperties}
+      >
+        {activeStreamingJobs.map((job) => (
+          <AiJobStreamSubscriber
+            key={job.jobId}
+            job={job}
+            apiEndpoint={apiEndpoint}
+            getToken={authEnabled && isSignedIn ? getActiveWorkspaceToken : undefined}
+            boardOwnerId={job.boardOwnerId ?? activeBoardOwnerId}
+            shareToken={activeShareToken}
+            callerOrgId={orgId}
+            canCancel={!collabReadOnly}
+            onJobUpdated={updateTrackedJob}
+            onOverlayChange={updateLiveOverlay}
+          />
+        ))}
         <Input
           ref={importInputRef}
           className="hidden"
@@ -3441,6 +4595,11 @@ export function App() {
             authEnabled={authEnabled}
             apiEndpoint={apiEndpoint}
             t={t}
+            insertTarget={{
+              surface: 'canvas',
+              boardId,
+              boardOwnerId: effectiveCurrentBoardOwnerId ?? null,
+            }}
             onClose={() => setImageInsertOpen(false)}
             onInsert={insertImageFromSource}
             onInsertFiles={insertImageFiles}

@@ -22,6 +22,13 @@ import type {
 import type { Messages } from './i18n';
 import type { ToastKind } from '@/lib/notifications';
 import type { PngExportResult } from '@/features/board/pngExport';
+import type { AiJobPublicSummary } from '../shared/aiJobs';
+import type { CapsuleJobItem } from '@/components/ai-jobs/AiJobProgressCapsule';
+import type {
+  AiJobSettledListener,
+  EnqueueAiJobOptions,
+} from '@/features/ai-jobs/useActiveBoardAiJobs';
+import type { PendingImageInsertTarget } from '@/features/ai-jobs/aiJobClientHelpers';
 
 export type AppContextValue = {
   // Auth & config
@@ -210,6 +217,26 @@ export type AppContextValue = {
   resetView: () => void;
   clearBoard: () => void;
 
+  // Durable AI Jobs (Trigger.dev v4 Realtime & Reload Recovery)
+  aiJobCapsuleItems: CapsuleJobItem[];
+  aiJobCancelingIds: ReadonlySet<string>;
+  onEnqueueAiJob: (job: AiJobPublicSummary, options?: EnqueueAiJobOptions) => void;
+  onCancelAiJob: (jobId: string) => void | Promise<void>;
+  onDismissAiJob: (jobId: string) => void;
+  onReviewAiJobDraft: (job: CapsuleJobItem) => void;
+  onOpenAiJobResult: (job: CapsuleJobItem) => void;
+  onUndoAiDirectResult: (job: CapsuleJobItem) => void;
+  onRetryAiJob: (job: CapsuleJobItem) => void;
+  subscribeAiJobSettled: (listener: AiJobSettledListener) => () => void;
+  onRegisterPendingImageInsertTarget: (
+    jobId: string,
+    target: PendingImageInsertTarget,
+  ) => void;
+  registerArticleImageInserter: (
+    articleId: string,
+    inserter: (src: string, name: string) => void,
+  ) => () => void;
+
   // Navigation helpers
   /** `revision` is the server revision the snapshot was loaded at, when it came from the server. */
   onOpenBoard: (boardId: string, snapshot: BoardSnapshot, revision?: number) => void;
@@ -223,4 +250,8 @@ export function useAppContext(): AppContextValue {
   const ctx = useContext(AppContext);
   if (!ctx) throw new Error('useAppContext must be used within AppContext.Provider');
   return ctx;
+}
+
+export function useOptionalAppContext(): AppContextValue | null {
+  return useContext(AppContext);
 }

@@ -5,12 +5,20 @@ import {
   isActiveDraftStatus,
   isDraftStatus,
   type ArticleDraftDiffEntry,
-  type BoardDraftDetail,
-  type BoardDraftSummary,
+  type BoardDraftDetail as SharedBoardDraftDetail,
+  type BoardDraftSummary as SharedBoardDraftSummary,
   type DraftActorType,
   type DraftStatus,
   type DraftThreeWayDiffResult,
 } from '../shared/collaboration';
+
+export type BoardDraftSummary = SharedBoardDraftSummary & {
+  sourceJobId?: string | null;
+};
+
+export type BoardDraftDetail = SharedBoardDraftDetail & {
+  sourceJobId?: string | null;
+};
 import { db } from './db/client';
 import { withRlsContext, withSystemRlsContext, type DbRlsContext } from './db/rls';
 import { boardDrafts } from './db/schema';
@@ -34,6 +42,7 @@ export type BoardDraftRecord = {
   layoutReport: unknown | null;
   reviewNote: string | null;
   mergedVersionId: string | null;
+  sourceJobId?: string | null;
   createdAt: Date;
   updatedAt: Date;
 };
@@ -60,6 +69,10 @@ export interface BoardDraftRepository {
     draftId: string,
     rlsCtx?: DbRlsContext,
   ): Promise<BoardDraftRecord | null>;
+  findBySourceJobId(
+    sourceJobId: string,
+    rlsCtx?: DbRlsContext,
+  ): Promise<BoardDraftRecord | null>;
   findActiveEditingByActor(
     boardOwnerId: string,
     boardId: string,
@@ -83,6 +96,7 @@ export interface BoardDraftRepository {
         | 'layoutReport'
         | 'reviewNote'
         | 'mergedVersionId'
+        | 'sourceJobId'
         | 'updatedAt'
       >
     >,
@@ -173,6 +187,7 @@ function toBoardDraftRecord(row: typeof boardDrafts.$inferSelect): BoardDraftRec
     layoutReport: row.layoutReport ?? null,
     reviewNote: row.reviewNote ?? null,
     mergedVersionId: row.mergedVersionId ?? null,
+    sourceJobId: row.sourceJobId ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -193,6 +208,7 @@ export function serializeBoardDraftSummary(row: BoardDraftRecord): BoardDraftSum
     layoutReport: row.layoutReport ?? null,
     reviewNote: row.reviewNote ?? null,
     mergedVersionId: row.mergedVersionId ?? null,
+    sourceJobId: row.sourceJobId ?? null,
     changeSummary: computeDraftChangeSummary(row.baseSnapshot, row.draftSnapshot, row.articleDiffs),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -284,6 +300,18 @@ export function createDrizzleBoardDraftRepository(
       });
     },
 
+    async findBySourceJobId(sourceJobId, rlsCtx) {
+      return run(rlsCtx, async (tx) => {
+        const [row] = await tx
+          .select()
+          .from(boardDrafts)
+          .where(eq(boardDrafts.sourceJobId, sourceJobId))
+          .orderBy(desc(boardDrafts.updatedAt), desc(boardDrafts.createdAt))
+          .limit(1);
+        return row ? toBoardDraftRecord(row) : null;
+      });
+    },
+
     async findActiveEditingByActor(boardOwnerId, boardId, actorUserId, actorType, rlsCtx) {
       return run(rlsCtx, async (tx) => {
         const conditions = [
@@ -326,6 +354,7 @@ export function createDrizzleBoardDraftRepository(
             layoutReport: record.layoutReport,
             reviewNote: record.reviewNote,
             mergedVersionId: record.mergedVersionId,
+            sourceJobId: record.sourceJobId ?? null,
             createdAt: record.createdAt,
             updatedAt: record.updatedAt,
           })
@@ -347,6 +376,7 @@ export function createDrizzleBoardDraftRepository(
             ...(patch.layoutReport !== undefined ? { layoutReport: patch.layoutReport } : {}),
             ...(patch.reviewNote !== undefined ? { reviewNote: patch.reviewNote } : {}),
             ...(patch.mergedVersionId !== undefined ? { mergedVersionId: patch.mergedVersionId } : {}),
+            ...(patch.sourceJobId !== undefined ? { sourceJobId: patch.sourceJobId } : {}),
             updatedAt: patch.updatedAt ?? new Date(),
           })
           .where(
@@ -381,7 +411,10 @@ export function createDrizzleBoardDraftRepository(
 
 export function createInMemoryBoardDraftRepository(initialDrafts: BoardDraftRecord[] = []) {
   const store = new Map<string, BoardDraftRecord>(
-    initialDrafts.map((draft) => [`${draft.boardOwnerId}:${draft.boardId}:${draft.draftId}`, { ...draft }]),
+    initialDrafts.map((draft) => [
+      `${draft.boardOwnerId}:${draft.boardId}:${draft.draftId}`,
+      { ...draft, sourceJobId: draft.sourceJobId ?? null },
+    ]),
   );
 
   const keyFor = (ownerId: string, boardId: string, draftId: string) =>
@@ -435,6 +468,14 @@ export function createInMemoryBoardDraftRepository(initialDrafts: BoardDraftReco
       return found ? { ...found } : null;
     },
 
+    async findBySourceJobId(sourceJobId) {
+      const matching = Array.from(store.values()).filter(
+        (row) => (row.sourceJobId ?? null) === sourceJobId,
+      );
+      const sorted = sortDrafts(matching);
+      return sorted[0] ? { ...sorted[0] } : null;
+    },
+
     async findActiveEditingByActor(boardOwnerId, boardId, actorUserId, actorType) {
       const matching = Array.from(store.values()).filter(
         (row) =>
@@ -451,6 +492,7 @@ export function createInMemoryBoardDraftRepository(initialDrafts: BoardDraftReco
     async insert(record) {
       const copy: BoardDraftRecord = {
         ...record,
+        sourceJobId: record.sourceJobId ?? null,
         articleDiffs: record.articleDiffs ? record.articleDiffs.map((e) => ({ ...e })) : null,
       };
       store.set(keyFor(record.boardOwnerId, record.boardId, record.draftId), copy);
@@ -471,6 +513,7 @@ export function createInMemoryBoardDraftRepository(initialDrafts: BoardDraftReco
         ...(patch.layoutReport !== undefined ? { layoutReport: patch.layoutReport } : {}),
         ...(patch.reviewNote !== undefined ? { reviewNote: patch.reviewNote } : {}),
         ...(patch.mergedVersionId !== undefined ? { mergedVersionId: patch.mergedVersionId } : {}),
+        ...(patch.sourceJobId !== undefined ? { sourceJobId: patch.sourceJobId } : {}),
         updatedAt: patch.updatedAt ?? new Date(),
       };
       store.set(key, updated);
@@ -499,6 +542,7 @@ export type CreateBoardDraftInput = {
   actorUserId: string;
   actorName: string;
   layoutReport?: unknown | null;
+  sourceJobId?: string | null;
   maxActiveDrafts: number | null;
   rlsCtx?: DbRlsContext;
 };
@@ -567,6 +611,7 @@ export function createBoardDraftService(
         layoutReport: input.layoutReport ?? null,
         reviewNote: null,
         mergedVersionId: null,
+        sourceJobId: input.sourceJobId ?? null,
         createdAt: now,
         updatedAt: now,
       },
@@ -625,6 +670,7 @@ export function createBoardDraftService(
           ...(input.summary ? { summary: input.summary.trim().slice(0, 1000) } : {}),
           status: input.status ?? 'ready_for_review',
           ...(input.layoutReport !== undefined ? { layoutReport: input.layoutReport } : {}),
+          ...(input.sourceJobId !== undefined ? { sourceJobId: input.sourceJobId } : {}),
           updatedAt: now,
         },
         input.rlsCtx,
@@ -676,6 +722,13 @@ export function createBoardDraftService(
     rlsCtx?: DbRlsContext,
   ): Promise<BoardDraftRecord | null> => {
     return repo.findById(boardOwnerId, boardId, draftId, rlsCtx);
+  };
+
+  const findBySourceJobId = async (
+    sourceJobId: string,
+    rlsCtx?: DbRlsContext,
+  ): Promise<BoardDraftRecord | null> => {
+    return repo.findBySourceJobId(sourceJobId, rlsCtx);
   };
 
   const countActiveDrafts = async (
@@ -851,6 +904,7 @@ export function createBoardDraftService(
     upsertAgentDraft,
     listDrafts,
     getDraft,
+    findBySourceJobId,
     countActiveDrafts,
     updateDraft,
     markMerged,

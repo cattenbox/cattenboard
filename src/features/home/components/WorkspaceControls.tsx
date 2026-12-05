@@ -1,6 +1,7 @@
 import { OrganizationSwitcher, useAuth, useOrganizationList } from '@clerk/clerk-react';
 import type { ReactNode } from 'react';
 import { useEffect, useState } from 'react';
+import { readDevE2EAuthBridge, useAppAuth } from '@/lib/appAuth';
 import { showToast } from '@/lib/notifications';
 import type { BoardHomeProps, Scope } from '../types';
 import { HomeLoadingShell } from './HomeSkeletons';
@@ -9,7 +10,36 @@ import {
   statusTextClassName,
 } from './homeStyles';
 
-export function OrganizationWorkspaceGate({
+export function OrganizationWorkspaceGate(
+  props: Pick<BoardHomeProps, 't'> & {
+    scope: Scope;
+    onScopeChange: (scope: Scope) => void;
+    children: (scope: Scope) => ReactNode;
+  },
+) {
+  if (readDevE2EAuthBridge()) {
+    return <DevBridgeOrganizationWorkspaceGate {...props} />;
+  }
+  return <ClerkOrganizationWorkspaceGate {...props} />;
+}
+
+function DevBridgeOrganizationWorkspaceGate({
+  children,
+  scope,
+}: Pick<BoardHomeProps, 't'> & {
+  scope: Scope;
+  onScopeChange: (scope: Scope) => void;
+  children: (scope: Scope) => ReactNode;
+}) {
+  const appAuth = useAppAuth();
+  const activeScope: Scope = {
+    workspaceId: appAuth.orgId || scope.workspaceId || 'default',
+    projectId: scope.projectId || 'default',
+  };
+  return <>{children(activeScope)}</>;
+}
+
+function ClerkOrganizationWorkspaceGate({
   children,
   scope,
   t,
@@ -83,10 +113,17 @@ export function OrganizationWorkspaceGate({
   return <>{children(activeScope)}</>;
 }
 
-export function WorkspaceSwitcher(_props: Pick<BoardHomeProps, 't'> & {
+export function WorkspaceSwitcher(props: Pick<BoardHomeProps, 't'> & {
   scope: Scope;
   onScopeChange: (scope: Scope) => void;
 }) {
+  if (readDevE2EAuthBridge()) {
+    return (
+      <div className="workspace-switcher text-sm font-bold text-slate-900 dark:text-white">
+        {props.scope.workspaceId}
+      </div>
+    );
+  }
   return <ClerkWorkspaceSwitcher />;
 }
 

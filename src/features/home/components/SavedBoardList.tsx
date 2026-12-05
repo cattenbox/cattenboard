@@ -1,4 +1,4 @@
-import { useAuth } from '@clerk/clerk-react';
+import { useAppAuth } from '@/lib/appAuth';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FilePlus2, FileUp, FolderOpen, RefreshCw, Trash2, Users } from 'lucide-react';
 import type { ReactNode } from 'react';
@@ -16,7 +16,8 @@ import {
 import { showToast } from '@/lib/notifications';
 import type { Messages } from '@/i18n';
 import type { BoardSummary } from '@/types';
-import { getWorkspaceToken, isBoardSnapshot } from '../homeUtils';
+import { normalizeBoardSnapshot } from '@/features/ai-jobs/aiJobClientHelpers';
+import { getWorkspaceToken } from '../homeUtils';
 import type { BoardHomeProps, HomeViewMode, Scope } from '../types';
 import { BoardPreviewPlaceholder } from './CardPreviews';
 import {
@@ -134,7 +135,7 @@ export function SavedBoardList({
   viewToggle,
   scope,
 }: SavedBoardListProps) {
-  const { getToken } = useAuth();
+  const { getToken } = useAppAuth();
   const queryClient = useQueryClient();
   const [status, setStatus] = useState('');
   const [openingBoardId, setOpeningBoardId] = useState<string>();
@@ -223,13 +224,14 @@ export function SavedBoardList({
       if (!response.ok) throw new Error('Failed to load board');
 
       const data = (await response.json()) as { snapshot?: unknown; revision?: unknown };
-      if (!isBoardSnapshot(data.snapshot)) {
+      const normalized = normalizeBoardSnapshot(data.snapshot, { boardId });
+      if (!normalized) {
         setStatus(t.noSavedBoard);
         showToast(t.noSavedBoard, 'error');
         return;
       }
       showToast(t.loaded, 'success');
-      onOpenBoard(boardId, data.snapshot, typeof data.revision === 'number' ? data.revision : undefined);
+      onOpenBoard(boardId, normalized, typeof data.revision === 'number' ? data.revision : undefined);
     } catch {
       setStatus(t.loadFailed);
       showToast(t.loadFailed, 'error');

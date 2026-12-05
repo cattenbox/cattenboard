@@ -1,6 +1,7 @@
 import { AuthUpstreamError } from './clerkAuth';
 import { and, eq, isNotNull } from 'drizzle-orm';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { serveStatic } from 'hono/bun';
 import { cors } from 'hono/cors';
 import { db } from './db/client';
@@ -12,7 +13,14 @@ import { logger } from './logger';
 import { rateLimit, readTrustedProxyHops } from './rateLimit';
 import { requestBodyLimit } from './bodyLimits';
 import { securityHeaders } from './securityHeaders';
-import { aiUsageRefund } from './lib/services';
+import { aiUsageRefund, jobDispatcher } from './lib/services';
+import { LocalAsyncJobDispatcher } from './jobs/dispatcher';
+import { INTERNAL_SIGNATURE_HEADER, INTERNAL_TIMESTAMP_HEADER } from './jobs/internalAuth';
+import {
+  createEphemeralLocalInternalSecret,
+  createLocalInternalApiFromRoutes,
+  registerAllLocalJobRunners,
+} from './jobs/localRunners';
 import { billingRoutes } from './routes/billing';
 import { workspacesRoutes } from './routes/workspaces';
 import { agentsRoutes } from './routes/agents';
@@ -28,6 +36,8 @@ import { boardVersionsRoutes } from './routes/boardVersions';
 import { boardCommentsRoutes } from './routes/boardComments';
 import { boardDraftsRoutes } from './routes/boardDrafts';
 import { collaborationRoutes } from './routes/collaboration';
+import { aiJobsRoutes } from './routes/aiJobs';
+import { createInternalAiJobsRoutes, internalAiJobsRoutes } from './routes/internalAiJobs';
 
 // Block automated scanner probes before they hit CORS, rate-limit, or auth.
 // These paths never exist in our app; early-returning avoids Sentry noise.
@@ -38,6 +48,8 @@ const HASHED_ASSET_RE = /-[A-Za-z0-9_-]{8,}\.(js|css|woff2|png|svg|webp|jpg|jpeg
 
 const API_ONLY_PREFIXES = [
   '/api/',
+  '/internal/',
+  '/ai-jobs/',
   '/ws/',
   '/board-files/',
   '/public-boards/',
@@ -47,7 +59,20 @@ const API_ONLY_PREFIXES = [
   '/links/',
 ];
 
-const API_ONLY_EXACT = new Set(['/api', '/health', '/mcp', '/search', '/workspaces', '/projects', '/api-tokens']);
+const API_ONLY_EXACT = new Set([
+  '/api',
+  '/ai-jobs',
+  '/health',
+  '/mcp',
+  '/search',
+  '/workspaces',
+  '/projects',
+  '/api-tokens',
+]);
+
+function isInternalApiPath(path: string): boolean {
+  return path.startsWith('/internal/') || path.startsWith('/api/internal/');
+}
 
 /**
  * Distinguishes top-level browser HTML page navigations (e.g. refreshing `/boards/123`
@@ -161,7 +186,38 @@ export type CreateAppOptions = {
   findPublicBoard?: (shareId: string) => Promise<{ name: string; publicShareId: string } | null>;
 };
 
+let defaultLocalRunnersWired = false;
+
+/**
+ * Automatically wires all 6 in-process Durable AI job runners onto the default
+ * `LocalAsyncJobDispatcher` when `TRIGGER_SECRET_KEY` is not set (`AC-DW-09`).
+ * Uses a dedicated local-only HMAC secret so local dev works with zero Trigger env vars.
+ */
+export function ensureDefaultLocalJobRunnersRegistered(): void {
+  if (defaultLocalRunnersWired) return;
+  if (!(jobDispatcher instanceof LocalAsyncJobDispatcher)) return;
+  if (jobDispatcher.hasHandler('board-ai-generate')) {
+    defaultLocalRunnersWired = true;
+    return;
+  }
+
+  const localSecret = createEphemeralLocalInternalSecret();
+  const localInternalRouter = createInternalAiJobsRoutes({
+    getSecret: () => localSecret,
+  });
+  const localApi = createLocalInternalApiFromRoutes(localInternalRouter, {
+    secret: localSecret,
+  });
+
+  registerAllLocalJobRunners({
+    dispatcher: jobDispatcher,
+    api: localApi,
+  });
+  defaultLocalRunnersWired = true;
+}
+
 export function createApp(options: CreateAppOptions = {}) {
+  ensureDefaultLocalJobRunnersRegistered();
   const distDir = options.distDir ?? './dist';
   const indexHtmlPath = join(distDir, 'index.html');
 
@@ -228,6 +284,8 @@ export function createApp(options: CreateAppOptions = {}) {
       allowHeaders: [
         'Content-Type',
         'Authorization',
+        'Idempotency-Key',
+        'X-AI-Execution-Mode',
         'X-Share-Token',
         'X-Board-Owner-Id',
         'X-Workspace-Id',
@@ -238,11 +296,42 @@ export function createApp(options: CreateAppOptions = {}) {
     }),
   );
 
-  // General rate limit: 200 requests per minute
-  app.use('*', rateLimit({ windowMs: 60_000, max: 200 }));
+  // General rate limit: 200 requests per minute; HMAC-authenticated internal worker callbacks
+  // use a dedicated generous bucket so shared Trigger.dev NAT IPs are never throttled.
+  // Fast-reject unauthenticated /internal/* requests BEFORE rate limiting or buffering request bodies.
+  const INTERNAL_BODY_LIMIT = 12 * 1024 * 1024;
+  const publicGeneralRateLimit = rateLimit({ windowMs: 60_000, max: 200 });
+  const internalCallbackRateLimit = rateLimit({ windowMs: 60_000, max: 2000 });
+  app.use('*', (c, next) => {
+    if (isInternalApiPath(c.req.path)) {
+      const ts = c.req.header(INTERNAL_TIMESTAMP_HEADER)?.trim();
+      const sig = c.req.header(INTERNAL_SIGNATURE_HEADER)?.trim();
+      if (!ts || !sig) {
+        return c.json({ error: 'Missing internal authentication headers' }, 401);
+      }
+      return internalCallbackRateLimit(c, next);
+    }
+    return publicGeneralRateLimit(c, next);
+  });
 
   // Reject oversized bodies before any handler buffers them.
-  app.use('*', requestBodyLimit);
+  const internalBodyLimit = bodyLimit({
+    maxSize: INTERNAL_BODY_LIMIT,
+    onError: (c) => c.json({ error: 'payload_too_large', maxBytes: INTERNAL_BODY_LIMIT }, 413),
+  });
+  app.use('*', (c, next) => {
+    if (isInternalApiPath(c.req.path)) {
+      const contentLengthHeader = c.req.header('content-length');
+      if (contentLengthHeader) {
+        const declaredLength = Number(contentLengthHeader);
+        if (Number.isFinite(declaredLength) && declaredLength > INTERNAL_BODY_LIMIT) {
+          return c.json({ error: 'payload_too_large', maxBytes: INTERNAL_BODY_LIMIT }, 413);
+        }
+      }
+      return internalBodyLimit(c, next);
+    }
+    return requestBodyLimit(c, next);
+  });
 
   const AI_ENDPOINTS = [
     '/boards/generate-content',
@@ -306,6 +395,8 @@ export function createApp(options: CreateAppOptions = {}) {
   apiRoutes.route('/', boardVersionsRoutes);
   apiRoutes.route('/', boardCommentsRoutes);
   apiRoutes.route('/', boardDraftsRoutes);
+  apiRoutes.route('/', aiJobsRoutes);
+  apiRoutes.route('/', internalAiJobsRoutes);
 
   // Canonical same-origin prefix for single-service Railway deployments (zero path overlap with SPA routes).
   app.route('/api', apiRoutes);

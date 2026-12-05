@@ -1,3 +1,4 @@
+import type { AiJobPublicSummary } from '../../../shared/aiJobs';
 import type { BoardSnapshot, BoardVersionSummary } from '@/types';
 import type {
   ArticleDraftDiffEntry,
@@ -98,6 +99,8 @@ export type RejectBoardDraftResponse = {
   ok?: boolean;
   draft: BoardDraftSummary;
   activeDraftCount?: number;
+  resumedJob?: AiJobPublicSummary | null;
+  autoRevisionExhausted?: boolean;
 };
 
 export type DeleteBoardDraftResponse = {

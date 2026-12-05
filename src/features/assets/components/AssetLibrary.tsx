@@ -2,6 +2,11 @@ import { SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
 import { ArrowLeft, ImagePlus, Plus, RefreshCw, Sparkles, Trash2, Upload, WandSparkles, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Dialog } from 'radix-ui';
+import { useOptionalAppContext } from '@/AppContext';
+import {
+  buildAsyncAiHeaders,
+  parseAiActionResponse,
+} from '@/features/ai-jobs/aiJobApi';
 import { ASSET_ACCEPT, validateFile } from '@/lib/fileValidation';
 import { AuthPanel } from '@/components/AuthPanel';
 import { EmptyListState } from '@/components/EmptyListState';
@@ -122,6 +127,7 @@ function AssetCardSkeleton() {
 function AssetLibraryContent({ apiEndpoint, t, onUsageLimitExceeded }: Pick<AssetLibraryProps, 'apiEndpoint' | 't' | 'onUsageLimitExceeded'>) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { getToken } = useAuth();
+  const appCtx = useOptionalAppContext();
   const [assets, setAssets] = useState<AssetItem[]>([]);
   const [status, setStatus] = useState('');
   const [prompt, setPrompt] = useState('');
@@ -265,15 +271,9 @@ function AssetLibraryContent({ apiEndpoint, t, onUsageLimitExceeded }: Pick<Asse
     }
   };
 
-  const generateImage = async () => {
+  const submitGenerateImage = async (trimmedPrompt: string, targetSize: string) => {
     if (!endpoint) {
       setRequestStatus(t.noDatabase, 'error');
-      return;
-    }
-
-    const trimmedPrompt = prompt.trim();
-    if (!trimmedPrompt) {
-      setRequestStatus(t.promptRequired, 'warning');
       return;
     }
 
@@ -281,20 +281,34 @@ function AssetLibraryContent({ apiEndpoint, t, onUsageLimitExceeded }: Pick<Asse
     setStatus(t.generating);
     try {
       const token = await getToken();
+      const headers = buildAsyncAiHeaders({ bearerToken: token });
       const response = await fetch(`${endpoint}/assets/generate-image`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ prompt: trimmedPrompt, size }),
+        headers,
+        body: JSON.stringify({ prompt: trimmedPrompt, size: targetSize }),
       });
       if (!response.ok) {
         const errMsg = await readAiErrorMessage(response, 'Failed to generate image', t, onUsageLimitExceeded);
         throw new Error(errMsg);
       }
 
-      const data = (await response.json()) as { asset?: AssetItem };
+      const parsed = await parseAiActionResponse<{ asset?: AssetItem }>(response);
+      if (parsed.kind === 'async') {
+        appCtx?.onEnqueueAiJob(parsed.job, {
+          onRetry: () => void submitGenerateImage(trimmedPrompt, targetSize),
+          retryDescriptor: {
+            taskType: 'asset-generate-image',
+            prompt: trimmedPrompt,
+            size: targetSize,
+          },
+        });
+        setPrompt('');
+        setIsAddOpen(false);
+        setRequestStatus(t.aiJobStepQueued, 'info');
+        return;
+      }
+
+      const data = parsed.data;
       if (data.asset) {
         setAssets((current) => [data.asset!, ...current]);
       } else {
@@ -308,6 +322,21 @@ function AssetLibraryContent({ apiEndpoint, t, onUsageLimitExceeded }: Pick<Asse
     } finally {
       setLoading(false);
     }
+  };
+
+  const generateImage = async () => {
+    if (!endpoint) {
+      setRequestStatus(t.noDatabase, 'error');
+      return;
+    }
+
+    const trimmedPrompt = prompt.trim();
+    if (!trimmedPrompt) {
+      setRequestStatus(t.promptRequired, 'warning');
+      return;
+    }
+
+    await submitGenerateImage(trimmedPrompt, size);
   };
 
   const optimizePrompt = async () => {
@@ -354,6 +383,27 @@ function AssetLibraryContent({ apiEndpoint, t, onUsageLimitExceeded }: Pick<Asse
   useEffect(() => {
     void loadAssets();
   }, []);
+
+  // Automatically refresh assets when an async image-generation job completes
+  useEffect(() => {
+    if (!appCtx?.subscribeAiJobSettled) return;
+    return appCtx.subscribeAiJobSettled((job, meta) => {
+      if (job.status !== 'completed' || job.taskType !== 'asset-generate-image') return;
+      const generatedAsset = job.resultRef?.asset as AssetItem | undefined;
+      if (generatedAsset?.assetId) {
+        setAssets((current) =>
+          current.some((item) => item.assetId === generatedAsset.assetId)
+            ? current
+            : [generatedAsset, ...current],
+        );
+      } else {
+        void loadAssets();
+      }
+      if (!meta.isInitialDiscovery) {
+        setRequestStatus(t.generated, 'success');
+      }
+    });
+  }, [appCtx, t.generated]);
 
   const showAssetSkeletons = assetsLoading && assets.length === 0;
   const showEmptyState = assets.length === 0 && !loading && !showAssetSkeletons;

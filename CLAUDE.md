@@ -55,7 +55,9 @@ docker compose up -d
 - **Hono** framework + **Bun native WebSockets** on **Bun** runtime:
   - `server/index.ts` — process bootstrap (env, Sentry, `Bun.serve` with WebSocket upgrade handler)
   - `server/app.ts` — Hono app: global middleware, `/api/*` + backward-compatible root router mounting, static SPA serving & OG meta injection
-  - `server/routes/*.ts` — domain routers: `billing`, `workspaces`, `agents`, `collaboration`, `boards`, `articles`, `public`, `assets`, `boardFiles`, `apiTokens`, `mcp`, `unfurl`, `boardVersions`, `boardComments`, `boardDrafts`
+  - `server/routes/*.ts` — domain routers: `billing`, `workspaces`, `agents`, `collaboration`, `boards`, `articles`, `public`, `assets`, `boardFiles`, `apiTokens`, `mcp`, `unfurl`, `boardVersions`, `boardComments`, `boardDrafts`, `aiJobs`, `internalAiJobs`
+  - `server/aiJobs.ts` & `server/jobs/*.ts` — Durable AI Job state machine (`ai_jobs`), Trigger.dev v4 `TriggerJobDispatcher`, HMAC-SHA256 internal callback verification (`internalAuth.ts`), and zero-key in-process `LocalAsyncJobDispatcher` + `localRunners.ts` fallback
+  - `trigger/` — Trigger.dev v4 Durable Worker tasks (`trigger.config.ts`, `tsconfig.trigger.json`, `trigger/queues.ts`, `trigger/streams.ts`, `trigger/tasks/llmSubtasks.ts`, 6 parent workflow tasks, `trigger/lib/{workflowCore,layoutAutoFix,openRouterClient,internalApi}.ts`)
   - `server/collaboration/*.ts` — Phase 1 real-time Yjs engine: `wsServer.ts` (one-time WS tickets, Origin checks, 25s heartbeat), `roomManager.ts` (multiplexed `0x00`–`0x03` frames, server-side RBAC write enforcement, Free 3-seat deduplicated editor admission & read-only overflow, `draft_event` & `comment_event` broadcasts), `roomBus.ts`, `yjsPersistence.ts` (lazy migration, throttled compaction, legacy snapshot projection)
   - `server/boardAccess.ts` & `server/boardDrafts.ts` — 4-tier RBAC (`owner` / `editor` / `commenter` / `viewer`) and Draft lifecycle service
   - `server/lib/*.ts` — shared helpers (`auth`, `apiTokens`, `draftPolicy`, `draftMerge`, `boardLayoutCheck`, `boardSvgRenderer`, `canvasAi`, `mermaidBoard`, `articleContent`, `openRouter`, `aiUsage`, `linkSafety`, `emailNotifier`, `validation`)
@@ -78,6 +80,7 @@ Key tables:
 - Core: `workspaces`, `projects`, `boards` (JSONB snapshots + optimistic `revision`), `articles` (TipTap JSON + HTML), `assets`, `board_files` (bytea/S3), `agents`, `user_billing`, `billing_checkouts`
 - Multiplayer & RBAC (Phase 1): `board_yjs_docs`, `board_yjs_updates`, `board_members`, `board_share_links`, `board_comments`
 - AI Harness & Provenance (Phase 2/3): `board_drafts`, `board_versions` (`actorType`, `actorName`, `changeSummary`, `sourceDraftId`), `api_tokens` (`allowDirectWrite`)
+- Durable AI Workflows (Trigger.dev v4): `ai_jobs` (idempotency keys, step progress, Waitpoint token & revision loops, CAS credit refund ledger)
 
 ### Path Alias
 `@/*` maps to `./src/*` (configured in tsconfig and vite).
@@ -85,6 +88,7 @@ Key tables:
 ## Environment Variables
 
 Copy `.env.example` to `.env`. Required: `DATABASE_URL`, `CLERK_SECRET_KEY`, `VITE_CLERK_PUBLISHABLE_KEY`, `OPENROUTER_API_KEY`.
+Optional Trigger.dev v4 Durable Worker variables: `TRIGGER_PROJECT_REF` (`proj_soxkusdbwzervhwmumtb`), `TRIGGER_SECRET_KEY`, `TRIGGER_INTERNAL_WEBHOOK_SECRET`, `INTERNAL_CALLBACK_BASE_URL`, `TRIGGER_API_URL`. When `TRIGGER_SECRET_KEY` is unset, `createApp()` automatically wires `LocalAsyncJobDispatcher` + `registerAllLocalJobRunners` so async AI jobs, Waitpoint draft revisions, and refunds run identically in-process with zero Trigger keys.
 
 ## Key Patterns
 

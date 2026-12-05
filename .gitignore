@@ -18,3 +18,4 @@ backups/
 playwright-report/
 test-results/
 output/playwright/*.log
+.trigger/

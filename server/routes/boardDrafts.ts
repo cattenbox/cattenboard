@@ -1,6 +1,7 @@
 import * as Sentry from '@sentry/bun';
 import { sql } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
+import type { AiJobPublicSummary } from '../../shared/aiJobs';
 import {
   isDraftStatus,
   type ArticleDraftDiffEntry,
@@ -8,6 +9,12 @@ import {
   type DraftEventAction,
   type DraftStatus,
 } from '../../shared/collaboration';
+import {
+  serializeAiJobPublicSummary,
+  withAiJobLock,
+  type AiJobService,
+} from '../aiJobs';
+import { isSafeAiInput } from '../aiSafety';
 import {
   canPerformBoardAction,
   defaultBoardAccessService,
@@ -31,8 +38,14 @@ import {
 import { db } from '../db/client';
 import { buildRlsContextFromAuth, type DbRlsContext } from '../db/rls';
 import { articles } from '../db/schema';
+import { moderatePrompt } from '../creem';
+import type { JobDispatcher } from '../jobs/dispatcher';
 import { articleContentToHtml, textToArticleContent } from '../lib/articleContent';
 import { getAuthScope, type AuthScope } from '../lib/auth';
+import {
+  aiJobService as defaultAiJobService,
+  jobDispatcher as defaultJobDispatcher,
+} from '../lib/services';
 import {
   buildDraftMergePlan,
   computeDraftThreeWayDiff,
@@ -62,6 +75,9 @@ export type BoardDraftsRoutesDeps = {
   saveBoard?: (input: SaveBoardInput) => Promise<SaveBoardResult>;
   upsertArticle?: DraftArticleUpsertFn;
   roomManager?: CollaborationRoomManager;
+  aiJobService?: AiJobService;
+  jobDispatcher?: JobDispatcher;
+  moderate?: typeof moderatePrompt;
 };
 
 function readRequestedOwnerId(context: Context, body?: Record<string, unknown>): string | undefined {
@@ -221,7 +237,51 @@ export function createBoardDraftsRoutes(deps: BoardDraftsRoutesDeps = {}) {
   const saveBoard = deps.saveBoard ?? defaultDraftMergeBoardSaver;
   const upsertArticle = deps.upsertArticle ?? defaultUpsertMergedArticle;
   const roomManager = deps.roomManager ?? defaultCollaborationRoomManager;
+  const aiJobService = deps.aiJobService ?? defaultAiJobService;
+  const jobDispatcher = deps.jobDispatcher ?? defaultJobDispatcher;
+  const moderate = deps.moderate ?? moderatePrompt;
   const router = new Hono();
+
+  const closeDraftWaitpoint = async (
+    sourceJobId: string | null | undefined,
+    outcome: 'merged' | 'discarded',
+    actorUserId: string,
+  ) => {
+    if (!sourceJobId) return;
+    try {
+      await withAiJobLock(sourceJobId, async () => {
+        const sourceJob = await aiJobService.getJobById(sourceJobId);
+        if (!sourceJob) return;
+        const wasInFlight = sourceJob.status === 'running' || sourceJob.status === 'queued';
+        const triggerRunId = sourceJob.triggerRunId;
+        const pendingTokenId = sourceJob.waitpointTokenId;
+        await aiJobService.completeWaitpointTerminal(sourceJob.jobId, outcome);
+        if (wasInFlight && triggerRunId) {
+          await jobDispatcher.cancelRun(triggerRunId).catch((err) => {
+            logger.warn(
+              { err, sourceJobId: sourceJob.jobId, triggerRunId, outcome },
+              'Failed to cancel in-flight revision run while closing draft waitpoint',
+            );
+          });
+        }
+        if (pendingTokenId) {
+          await jobDispatcher
+            .resumeWaitpoint(pendingTokenId, {
+              action: outcome,
+              actorUserId,
+            })
+            .catch((err) => {
+              logger.warn(
+                { err, sourceJobId: sourceJob.jobId, outcome },
+                'Failed to complete waitpoint token cleanly',
+              );
+            });
+        }
+      });
+    } catch (err) {
+      logger.warn({ err, sourceJobId, outcome }, 'Failed to close AI job waitpoint');
+    }
+  };
 
   const loadAuthoritativeMain = async (
     access: Extract<ResolveBoardAccessResult, { ok: true }>,
@@ -819,6 +879,8 @@ export function createBoardDraftsRoutes(deps: BoardDraftsRoutesDeps = {}) {
         });
       }
 
+      await closeDraftWaitpoint(draft.sourceJobId, 'merged', auth.scope.actorUserId);
+
       return context.json({
         ok: true,
         draft: marked?.summary ?? null,
@@ -883,6 +945,8 @@ export function createBoardDraftsRoutes(deps: BoardDraftsRoutesDeps = {}) {
           activeDraftCount: discarded.activeDraftCount,
         });
 
+        await closeDraftWaitpoint(discarded.record.sourceJobId, 'discarded', auth.scope.actorUserId);
+
         return context.json({
           ok: true,
           draft: discarded.summary,
@@ -896,6 +960,22 @@ export function createBoardDraftsRoutes(deps: BoardDraftsRoutesDeps = {}) {
           : typeof body.note === 'string'
             ? body.note
             : null;
+      const trimmedNote = rawNote ? rawNote.trim() : '';
+
+      const existingDraft = await service.getDraft(access.boardOwnerId, boardId, draftId, rlsCtx);
+      if (!existingDraft) {
+        return context.json({ error: 'Draft not found', code: 'Draft not found' }, 404);
+      }
+
+      if (existingDraft.sourceJobId && trimmedNote) {
+        if (!isSafeAiInput(trimmedNote)) {
+          return context.json({ error: 'security_threat', code: 'security_threat' }, 400);
+        }
+        if ((await moderate(trimmedNote)) !== 'allow') {
+          return context.json({ error: 'prompt_rejected', code: 'prompt_rejected' }, 400);
+        }
+      }
+
       const rejected = await service.rejectDraft(
         access.boardOwnerId,
         boardId,
@@ -913,10 +993,105 @@ export function createBoardDraftsRoutes(deps: BoardDraftsRoutesDeps = {}) {
         activeDraftCount: rejected.activeDraftCount,
       });
 
+      let resumedJob: AiJobPublicSummary | null = null;
+      let autoRevisionExhausted = false;
+
+      if (rejected.record.sourceJobId && trimmedNote) {
+        const sourceJob = await aiJobService.getJobById(rejected.record.sourceJobId);
+        if (sourceJob) {
+          if (sourceJob.waitpointTokenId) {
+            const tokenId = sourceJob.waitpointTokenId;
+            const consumed = await aiJobService.consumeWaitpointForRevision(
+              sourceJob.jobId,
+              tokenId,
+            );
+            if (consumed.ok) {
+              await aiJobService
+                .updateJobProgress(sourceJob.jobId, {
+                  stepArtifactsPatch: {
+                    [`reviewNote_r${consumed.job.revisionCount}`]: trimmedNote,
+                    lastReviewNote: trimmedNote,
+                  },
+                })
+                .catch(() => {});
+              try {
+                await jobDispatcher.resumeWaitpoint(tokenId, {
+                  action: 'revise',
+                  reviewNote: trimmedNote,
+                  actorUserId: auth.scope.actorUserId,
+                });
+              } catch (resumeErr) {
+                logger.error(
+                  { err: resumeErr, sourceJobId: sourceJob.jobId, draftId, tokenId },
+                  'Failed to resume AI revision waitpoint; rolling back consumption',
+                );
+                await aiJobService
+                  .rollbackWaitpointConsumption(sourceJob.jobId, tokenId)
+                  .catch((rbErr) => {
+                    logger.warn(
+                      { err: rbErr, sourceJobId: sourceJob.jobId },
+                      'Failed to roll back waitpoint consumption',
+                    );
+                  });
+                const restoredDraft = await service
+                  .updateDraft(
+                    access.boardOwnerId,
+                    boardId,
+                    draftId,
+                    { status: 'ready_for_review' },
+                    rlsCtx,
+                  )
+                  .catch(() => null);
+                if (restoredDraft?.ok) {
+                  roomManager.broadcastDraftEvent(access.boardOwnerId, boardId, {
+                    action: 'ready_for_review',
+                    draft: restoredDraft.summary,
+                    activeDraftCount: restoredDraft.activeDraftCount,
+                  });
+                }
+                return context.json(
+                  {
+                    error: 'Failed to resume AI revision worker',
+                    code: 'waitpoint_resume_failed',
+                  },
+                  502,
+                );
+              }
+              let publicAccessToken: string | null = null;
+              if (consumed.job.executionMode === 'trigger' && consumed.job.triggerRunId) {
+                publicAccessToken = await jobDispatcher
+                  .createReadToken(consumed.job.triggerRunId, '15m')
+                  .catch(() => null);
+              }
+              resumedJob = serializeAiJobPublicSummary(consumed.job, { publicAccessToken });
+            } else if (consumed.reason === 'max_revisions_exceeded') {
+              autoRevisionExhausted = true;
+              await aiJobService.completeWaitpointTerminal(sourceJob.jobId, 'discarded');
+              await jobDispatcher
+                .resumeWaitpoint(tokenId, {
+                  action: 'discarded',
+                  actorUserId: auth.scope.actorUserId,
+                })
+                .catch((err) => {
+                  logger.warn(
+                    { err, sourceJobId: sourceJob.jobId },
+                    'Failed to close exhausted waitpoint token',
+                  );
+                });
+            }
+          } else if (sourceJob.revisionCount >= sourceJob.maxRevisions) {
+            autoRevisionExhausted = true;
+          }
+        }
+      }
+
       return context.json({
         ok: true,
         draft: rejected.summary,
         activeDraftCount: rejected.activeDraftCount,
+        ...(rejected.record.sourceJobId
+          ? { resumedJob, autoRevisionExhausted }
+          : {}),
       });
     } catch (error) {
       logger.error(error);
@@ -969,6 +1144,8 @@ export function createBoardDraftsRoutes(deps: BoardDraftsRoutesDeps = {}) {
         draft: discarded.summary,
         activeDraftCount: discarded.activeDraftCount,
       });
+
+      await closeDraftWaitpoint(discarded.record.sourceJobId, 'discarded', auth.scope.actorUserId);
 
       return context.json({
         ok: true,

@@ -6,6 +6,7 @@ import {
   UserButton,
   useUser,
 } from '@clerk/clerk-react';
+import { readDevE2EAuthBridge, useAppAuth } from '@/lib/appAuth';
 import { Bot, CreditCard, FileText, Images, PanelsTopLeft, Sparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearch } from '@tanstack/react-router';
@@ -63,6 +64,21 @@ import {
 
 export type { HomeViewMode } from '../types';
 
+function ClerkGreeting({
+  language,
+  t,
+}: {
+  language: BoardHomeProps['language'];
+  t: BoardHomeProps['t'];
+}) {
+  const { user } = useUser();
+  const username = user?.username?.trim();
+  const greeting = username
+    ? `${t.homeGreeting}${language === 'zh' ? '，' : ', '}${username}`
+    : t.homeGreeting;
+  return <div className={`${eyebrowClassName} mb-2`}>{greeting}</div>;
+}
+
 export function BoardHome({
   authEnabled,
   apiEndpoint,
@@ -79,7 +95,8 @@ export function BoardHome({
   onOpenBilling,
   onUsageLimitExceeded,
 }: BoardHomeProps) {
-  const { user } = useUser();
+  const devBridge = readDevE2EAuthBridge();
+  const appAuth = useAppAuth();
   const navigate = useNavigate();
   const search = useSearch({ strict: false }) as { section?: string };
   const sectionParam = search.section ?? null;
@@ -91,9 +108,8 @@ export function BoardHome({
     workspaceId: 'default',
     projectId: 'default',
   });
-  const username = user?.username?.trim();
-  const greeting = username
-    ? `${t.homeGreeting}${language === 'zh' ? '，' : ', '}${username}`
+  const devGreeting = appAuth.displayName?.trim()
+    ? `${t.homeGreeting}${language === 'zh' ? '，' : ', '}${appAuth.displayName.trim()}`
     : t.homeGreeting;
   const selectSection = (section: HomeSection) => {
     setActiveSection(section);
@@ -123,6 +139,247 @@ export function BoardHome({
     );
   }
 
+  const signedInContent = (
+    <OrganizationWorkspaceGate
+      scope={scope}
+      t={t}
+      onScopeChange={setScope}
+    >
+      {(activeScope) => (
+        <ResizableSidebarProvider
+          collapseLabel={t.collapseSidebar}
+          expandLabel={t.expandSidebar}
+        >
+          {({ labelsVisible, toggleButton }) => (
+            <>
+          <Sidebar
+            className={sidebarClassName}
+            collapsible="none"
+            aria-label={t.boardLibrary}
+          >
+            <SidebarContent className={sidebarContentClassName}>
+              <div className={railBrandClassName} aria-hidden="true">
+                <div className={brandMarkClassName} />
+              </div>
+              <SidebarMenu
+                className={`${getRailNavClassName(labelsVisible)} mt-4`}
+                aria-label={t.boardLibrary}
+              >
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    type="button"
+                    isActive={activeSection === 'generate'}
+                    className={getRailButtonClassName(labelsVisible, activeSection === 'generate')}
+                    title={t.homeComposerNav}
+                    aria-label={t.homeComposerNav}
+                    onClick={() => selectSection('generate')}
+                  >
+                    <Sparkles size={16} />
+                    <span>{t.homeComposerNav}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    type="button"
+                    isActive={activeSection === 'boards'}
+                    className={getRailButtonClassName(labelsVisible, activeSection === 'boards')}
+                    title={t.boards}
+                    aria-label={t.boards}
+                    onClick={() => selectSection('boards')}
+                  >
+                    <PanelsTopLeft size={16} />
+                    <span>{t.boards}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    type="button"
+                    isActive={activeSection === 'articles'}
+                    className={getRailButtonClassName(labelsVisible, activeSection === 'articles')}
+                    title={t.articles}
+                    aria-label={t.articles}
+                    onClick={() => selectSection('articles')}
+                  >
+                    <FileText size={16} />
+                    <span>{t.articles}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    type="button"
+                    isActive={activeSection === 'agents'}
+                    className={getRailButtonClassName(labelsVisible, activeSection === 'agents')}
+                    title={t.agents}
+                    aria-label={t.agents}
+                    onClick={() => selectSection('agents')}
+                  >
+                    <Bot size={16} />
+                    <span>{t.agents}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              </SidebarMenu>
+              <div className={railSpacerClassName} />
+            </SidebarContent>
+            <SidebarFooter className={sidebarContentClassName}>
+              <SidebarMenu>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    type="button"
+                    className={getRailButtonClassName(labelsVisible)}
+                    title={t.manageBilling}
+                    aria-label={t.manageBilling}
+                    onClick={onOpenBilling}
+                  >
+                    <CreditCard size={16} />
+                    <span>{t.billing}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    type="button"
+                    className={getRailButtonClassName(labelsVisible)}
+                    title={t.assetLibrary}
+                    aria-label={t.assetLibrary}
+                    onClick={onOpenAssets}
+                  >
+                    <Images size={16} />
+                    <span>{t.assetLibrary}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  {toggleButton}
+                </SidebarMenuItem>
+              </SidebarMenu>
+            </SidebarFooter>
+          </Sidebar>
+
+          <div className={mainClassName}>
+            <header className={homeHeaderClassName}>
+              <div className={brandClassName}>
+                <div>
+                  {devBridge ? (
+                    <div className={`${eyebrowClassName} mb-2`}>{devGreeting}</div>
+                  ) : (
+                    <ClerkGreeting language={language} t={t} />
+                  )}
+                  <WorkspaceSwitcher
+                    scope={activeScope}
+                    t={t}
+                    onScopeChange={setScope}
+                  />
+                </div>
+              </div>
+              <div className={homeSearchSlotClassName}>
+                <HomeSearch
+                  apiEndpoint={apiEndpoint}
+                  scope={activeScope}
+                  t={t}
+                  onOpenAssets={onOpenAssets}
+                  onOpenAgent={onOpenAgent}
+                  onOpenArticle={onOpenArticle}
+                  onOpenBoard={onOpenBoard}
+                />
+              </div>
+              <div className={headerActionsClassName}>
+                <LanguageToggle
+                  language={language}
+                  t={t}
+                  onLanguageChange={onLanguageChange}
+                />
+                <ThemeToggle t={t} />
+                {devBridge ? null : <UserButton />}
+              </div>
+            </header>
+            <div className={contentClassName}>
+              {activeSection === 'generate' ? (
+                <HomeGenerationBox
+                  apiEndpoint={apiEndpoint}
+                  language={language}
+                  scope={activeScope}
+                  t={t}
+                  onOpenArticle={onOpenArticle}
+                  onOpenBoard={onOpenBoard}
+                  onUsageLimitExceeded={onUsageLimitExceeded}
+                />
+              ) : activeSection === 'boards' ? (
+                <SavedBoardList
+                  apiEndpoint={apiEndpoint}
+                  t={t}
+                  onNewBoard={onNewBoard}
+                  onImport={onImport}
+                  onOpenBoard={onOpenBoard}
+                  onOpenSharedBoard={
+                    onOpenSharedBoard ??
+                    ((boardId, boardOwnerId) =>
+                      void navigate({
+                        to: '/boards/$boardId',
+                        params: { boardId },
+                        search: { owner: boardOwnerId },
+                      }))
+                  }
+                  scope={activeScope}
+                  viewMode={boardViewMode}
+                  viewToggle={
+                    <ViewModeToggle
+                      mode={boardViewMode}
+                      t={t}
+                      onChange={setBoardViewMode}
+                    />
+                  }
+                />
+              ) : activeSection === 'articles' ? (
+                <ArticleList
+                  apiEndpoint={apiEndpoint}
+                  t={t}
+                  onOpenArticle={onOpenArticle}
+                  workspaceId={activeScope.workspaceId}
+                  projectId={activeScope.projectId}
+                  viewMode={articleViewMode}
+                  viewToggle={
+                    <ViewModeToggle
+                      mode={articleViewMode}
+                      t={t}
+                      onChange={setArticleViewMode}
+                    />
+                  }
+                />
+              ) : (
+                <AgentList
+                  apiEndpoint={apiEndpoint}
+                  t={t}
+                  onOpenAgent={onOpenAgent}
+                  scope={activeScope}
+                  viewMode={agentViewMode}
+                  viewToggle={
+                    <ViewModeToggle
+                      mode={agentViewMode}
+                      t={t}
+                      onChange={setAgentViewMode}
+                    />
+                  }
+                />
+              )}
+            </div>
+          </div>
+            </>
+          )}
+        </ResizableSidebarProvider>
+      )}
+    </OrganizationWorkspaceGate>
+  );
+
+  if (devBridge) {
+    return (
+      <main className={gridPageClassName}>
+        {devBridge.isSignedIn ? signedInContent : (
+          <section className={authConfigPanelClassName}>
+            <p className={statusTextClassName}>{t.authSetupRequired}</p>
+          </section>
+        )}
+      </main>
+    );
+  }
+
   return (
     <main className={gridPageClassName}>
       <ClerkLoading>
@@ -142,228 +399,7 @@ export function BoardHome({
           </div>
         </SignedOut>
         <SignedIn>
-          <OrganizationWorkspaceGate
-            scope={scope}
-            t={t}
-            onScopeChange={setScope}
-          >
-            {(activeScope) => (
-              <ResizableSidebarProvider
-                collapseLabel={t.collapseSidebar}
-                expandLabel={t.expandSidebar}
-              >
-                {({ labelsVisible, toggleButton }) => (
-                  <>
-                <Sidebar
-                  className={sidebarClassName}
-                  collapsible="none"
-                  aria-label={t.boardLibrary}
-                >
-                  <SidebarContent className={sidebarContentClassName}>
-                    <div className={railBrandClassName} aria-hidden="true">
-                      <div className={brandMarkClassName} />
-                    </div>
-                    <SidebarMenu
-                      className={`${getRailNavClassName(labelsVisible)} mt-4`}
-                      aria-label={t.boardLibrary}
-                    >
-                      <SidebarMenuItem>
-                        <SidebarMenuButton
-                          type="button"
-                          isActive={activeSection === 'generate'}
-                          className={getRailButtonClassName(labelsVisible, activeSection === 'generate')}
-                          title={t.homeComposerNav}
-                          aria-label={t.homeComposerNav}
-                          onClick={() => selectSection('generate')}
-                        >
-                          <Sparkles size={16} />
-                          <span>{t.homeComposerNav}</span>
-                        </SidebarMenuButton>
-                      </SidebarMenuItem>
-                      <SidebarMenuItem>
-                        <SidebarMenuButton
-                          type="button"
-                          isActive={activeSection === 'boards'}
-                          className={getRailButtonClassName(labelsVisible, activeSection === 'boards')}
-                          title={t.boards}
-                          aria-label={t.boards}
-                          onClick={() => selectSection('boards')}
-                        >
-                          <PanelsTopLeft size={16} />
-                          <span>{t.boards}</span>
-                        </SidebarMenuButton>
-                      </SidebarMenuItem>
-                      <SidebarMenuItem>
-                        <SidebarMenuButton
-                          type="button"
-                          isActive={activeSection === 'articles'}
-                          className={getRailButtonClassName(labelsVisible, activeSection === 'articles')}
-                          title={t.articles}
-                          aria-label={t.articles}
-                          onClick={() => selectSection('articles')}
-                        >
-                          <FileText size={16} />
-                          <span>{t.articles}</span>
-                        </SidebarMenuButton>
-                      </SidebarMenuItem>
-                      <SidebarMenuItem>
-                        <SidebarMenuButton
-                          type="button"
-                          isActive={activeSection === 'agents'}
-                          className={getRailButtonClassName(labelsVisible, activeSection === 'agents')}
-                          title={t.agents}
-                          aria-label={t.agents}
-                          onClick={() => selectSection('agents')}
-                        >
-                          <Bot size={16} />
-                          <span>{t.agents}</span>
-                        </SidebarMenuButton>
-                      </SidebarMenuItem>
-                    </SidebarMenu>
-                    <div className={railSpacerClassName} />
-                  </SidebarContent>
-                  <SidebarFooter className={sidebarContentClassName}>
-                    <SidebarMenu>
-                      <SidebarMenuItem>
-                        <SidebarMenuButton
-                          type="button"
-                          className={getRailButtonClassName(labelsVisible)}
-                          title={t.manageBilling}
-                          aria-label={t.manageBilling}
-                          onClick={onOpenBilling}
-                        >
-                          <CreditCard size={16} />
-                          <span>{t.billing}</span>
-                        </SidebarMenuButton>
-                      </SidebarMenuItem>
-                      <SidebarMenuItem>
-                        <SidebarMenuButton
-                          type="button"
-                          className={getRailButtonClassName(labelsVisible)}
-                          title={t.assetLibrary}
-                          aria-label={t.assetLibrary}
-                          onClick={onOpenAssets}
-                        >
-                          <Images size={16} />
-                          <span>{t.assetLibrary}</span>
-                        </SidebarMenuButton>
-                      </SidebarMenuItem>
-                      <SidebarMenuItem>
-                        {toggleButton}
-                      </SidebarMenuItem>
-                    </SidebarMenu>
-                  </SidebarFooter>
-                </Sidebar>
-
-                <div className={mainClassName}>
-                  <header className={homeHeaderClassName}>
-                    <div className={brandClassName}>
-                      <div>
-                        <div className={`${eyebrowClassName} mb-2`}>{greeting}</div>
-                        <WorkspaceSwitcher
-                          scope={activeScope}
-                          t={t}
-                          onScopeChange={setScope}
-                        />
-                      </div>
-                    </div>
-                    <div className={homeSearchSlotClassName}>
-                      <HomeSearch
-                        apiEndpoint={apiEndpoint}
-                        scope={activeScope}
-                        t={t}
-                        onOpenAssets={onOpenAssets}
-                        onOpenAgent={onOpenAgent}
-                        onOpenArticle={onOpenArticle}
-                        onOpenBoard={onOpenBoard}
-                      />
-                    </div>
-                    <div className={headerActionsClassName}>
-                      <LanguageToggle
-                        language={language}
-                        t={t}
-                        onLanguageChange={onLanguageChange}
-                      />
-                      <ThemeToggle t={t} />
-                      <UserButton />
-                    </div>
-                  </header>
-                  <div className={contentClassName}>
-                    {activeSection === 'generate' ? (
-                      <HomeGenerationBox
-                        apiEndpoint={apiEndpoint}
-                        language={language}
-                        scope={activeScope}
-                        t={t}
-                        onOpenArticle={onOpenArticle}
-                        onOpenBoard={onOpenBoard}
-                        onUsageLimitExceeded={onUsageLimitExceeded}
-                      />
-                    ) : activeSection === 'boards' ? (
-                      <SavedBoardList
-                        apiEndpoint={apiEndpoint}
-                        t={t}
-                        onNewBoard={onNewBoard}
-                        onImport={onImport}
-                        onOpenBoard={onOpenBoard}
-                        onOpenSharedBoard={
-                          onOpenSharedBoard ??
-                          ((boardId, boardOwnerId) =>
-                            void navigate({
-                              to: '/boards/$boardId',
-                              params: { boardId },
-                              search: { owner: boardOwnerId },
-                            }))
-                        }
-                        scope={activeScope}
-                        viewMode={boardViewMode}
-                        viewToggle={
-                          <ViewModeToggle
-                            mode={boardViewMode}
-                            t={t}
-                            onChange={setBoardViewMode}
-                          />
-                        }
-                      />
-                    ) : activeSection === 'articles' ? (
-                      <ArticleList
-                        apiEndpoint={apiEndpoint}
-                        t={t}
-                        onOpenArticle={onOpenArticle}
-                        workspaceId={activeScope.workspaceId}
-                        projectId={activeScope.projectId}
-                        viewMode={articleViewMode}
-                        viewToggle={
-                          <ViewModeToggle
-                            mode={articleViewMode}
-                            t={t}
-                            onChange={setArticleViewMode}
-                          />
-                        }
-                      />
-                    ) : (
-                      <AgentList
-                        apiEndpoint={apiEndpoint}
-                        t={t}
-                        onOpenAgent={onOpenAgent}
-                        scope={activeScope}
-                        viewMode={agentViewMode}
-                        viewToggle={
-                          <ViewModeToggle
-                            mode={agentViewMode}
-                            t={t}
-                            onChange={setAgentViewMode}
-                          />
-                        }
-                      />
-                    )}
-                  </div>
-                </div>
-                  </>
-                )}
-              </ResizableSidebarProvider>
-            )}
-          </OrganizationWorkspaceGate>
+          {signedInContent}
         </SignedIn>
       </ClerkLoaded>
     </main>

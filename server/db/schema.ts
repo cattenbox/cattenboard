@@ -355,6 +355,7 @@ export const boardDrafts = pgTable(
     layoutReport: jsonb('layout_report'),
     reviewNote: text('review_note'),
     mergedVersionId: text('merged_version_id'),
+    sourceJobId: text('source_job_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -365,5 +366,70 @@ export const boardDrafts = pgTable(
       table.status,
       table.createdAt,
     ),
+    sourceJobIdx: index('board_drafts_source_job_idx')
+      .on(table.sourceJobId)
+      .where(sql`${table.sourceJobId} IS NOT NULL`),
+  }),
+);
+
+// ── Durable AI Jobs (Trigger.dev v4 / local_async) ──
+
+export const aiJobs = pgTable(
+  'ai_jobs',
+  {
+    jobId: text('job_id').primaryKey(), // job_<uuid>
+    idempotencyKey: text('idempotency_key').notNull(),
+    ownerId: text('owner_id').notNull(), // Billing tenant (auth.scope.dataOwnerId)
+    userId: text('user_id').notNull(), // Initiating Clerk actorUserId
+    boardOwnerId: text('board_owner_id'), // Target board owner (nullable for home/asset jobs)
+    boardId: text('board_id'),
+    workspaceId: text('workspace_id').notNull().default('default'),
+    projectId: text('project_id').notNull().default('default'),
+    taskType: text('task_type').notNull(),
+    executionMode: text('execution_mode').notNull().default('trigger'), // 'trigger' | 'local_async'
+    triggerRunId: text('trigger_run_id'),
+    queueName: text('queue_name').notNull().default('ai-free'), // 'ai-premium' | 'ai-free' | 'ai-image' | 'local'
+    status: text('status').notNull().default('queued'), // 'queued' | 'running' | 'waiting_review' | 'completed' | 'failed' | 'refunded' | 'canceled'
+    currentStep: integer('current_step').notNull().default(0),
+    totalSteps: integer('total_steps').notNull().default(3),
+    stepLabel: text('step_label').notNull().default(''),
+    creditCost: integer('credit_cost').notNull().default(1),
+    charged: boolean('charged').notNull().default(false),
+    refundedAt: timestamp('refunded_at', { withTimezone: true }),
+    draftId: text('draft_id'),
+    waitpointTokenId: text('waitpoint_token_id'),
+    revisionCount: integer('revision_count').notNull().default(0),
+    maxRevisions: integer('max_revisions').notNull().default(2),
+    lastCommitKey: text('last_commit_key'),
+    inputSummary: text('input_summary').notNull().default(''),
+    stepArtifacts: jsonb('step_artifacts'),
+    resultRef: jsonb('result_ref'),
+    errorCode: text('error_code'),
+    errorMessage: text('error_message'),
+    startedAt: timestamp('started_at', { withTimezone: true }),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    ownerIdempotencyUnique: uniqueIndex('ai_jobs_owner_idempotency_unique').on(
+      table.ownerId,
+      table.idempotencyKey,
+    ),
+    boardActiveIdx: index('ai_jobs_board_active_idx').on(
+      table.boardOwnerId,
+      table.boardId,
+      table.status,
+      table.createdAt,
+    ),
+    ownerActiveIdx: index('ai_jobs_owner_active_idx').on(
+      table.ownerId,
+      table.status,
+      table.createdAt,
+    ),
+    draftIdx: index('ai_jobs_draft_idx').on(table.draftId),
+    triggerRunIdx: uniqueIndex('ai_jobs_trigger_run_unique')
+      .on(table.triggerRunId)
+      .where(sql`${table.triggerRunId} IS NOT NULL`),
   }),
 );
