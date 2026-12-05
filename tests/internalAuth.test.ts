@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { Hono } from 'hono';
+import { createApp } from '../server/app';
 import {
   buildInternalSignaturePayload,
   DEFAULT_CLOCK_SKEW_MS,
@@ -375,5 +376,77 @@ describe('server/jobs/internalAuth', () => {
       body: JSON.stringify({ round: 1, committedMode: 'direct' }),
     });
     expect(tamperedRes.status).toBe(401);
+  });
+
+  test('trims leading/trailing whitespace on internal secrets consistently across sign and verify', () => {
+    const pathWithQuery = '/api/internal/ai-jobs/job_trim/commit';
+    const rawBody = '{"ok":true}';
+    const signed = signInternalRequest({
+      secret: `  ${TEST_SECRET}\n`,
+      timestampMs: FIXED_NOW_MS,
+      method: 'POST',
+      pathWithQuery,
+      rawBody,
+    });
+
+    expect(
+      verifyInternalRequest({
+        secret: TEST_SECRET,
+        timestampHeader: signed.timestamp,
+        signatureHeader: signed.signature,
+        method: 'POST',
+        pathWithQuery,
+        rawBody,
+        nowMs: FIXED_NOW_MS,
+      }),
+    ).toEqual({ ok: true });
+
+    expect(
+      verifyInternalRequest({
+        secret: `\t${TEST_SECRET}  `,
+        timestampHeader: signed.timestamp,
+        signatureHeader: signed.signature,
+        method: 'POST',
+        pathWithQuery,
+        rawBody,
+        nowMs: FIXED_NOW_MS,
+      }),
+    ).toEqual({ ok: true });
+  });
+
+  test('app.ts fast-rejects /internal/* missing auth headers (401) and Content-Length > 12MB (413) before buffering', async () => {
+    const app = createApp();
+
+    // Missing both headers -> 401
+    const noHeaders = await app.request('/api/internal/ai-jobs/job_1/commit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(noHeaders.status).toBe(401);
+
+    // Missing signature header -> 401
+    const missingSig = await app.request('/internal/ai-jobs/job_1/context', {
+      method: 'GET',
+      headers: { [INTERNAL_TIMESTAMP_HEADER]: String(FIXED_NOW_MS) },
+    });
+    expect(missingSig.status).toBe(401);
+
+    // Declared Content-Length > 12MB with headers present -> 413 before buffering
+    const oversized = await app.request('/api/internal/ai-jobs/job_1/commit', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'content-length': String(13 * 1024 * 1024),
+        [INTERNAL_TIMESTAMP_HEADER]: String(FIXED_NOW_MS),
+        [INTERNAL_SIGNATURE_HEADER]: `v1=${'a'.repeat(64)}`,
+      },
+      body: '{}',
+    });
+    expect(oversized.status).toBe(413);
+    expect((await oversized.json()) as { error: string; maxBytes: number }).toEqual({
+      error: 'payload_too_large',
+      maxBytes: 12 * 1024 * 1024,
+    });
   });
 });

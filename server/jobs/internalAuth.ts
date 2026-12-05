@@ -64,6 +64,7 @@ export function extractPathWithQuery(rawUrl: string): string {
 }
 
 export function signInternalRequest(input: SignInternalRequestInput): SignedInternalRequest {
+  const secret = input.secret.trim();
   const timestampMs = input.timestampMs ?? Date.now();
   const timestamp = String(Math.trunc(timestampMs));
   const rawBody = input.rawBody ?? '';
@@ -73,7 +74,7 @@ export function signInternalRequest(input: SignInternalRequestInput): SignedInte
     pathWithQuery: input.pathWithQuery,
     rawBody,
   });
-  const digestHex = createHmac('sha256', input.secret).update(payload, 'utf8').digest('hex');
+  const digestHex = createHmac('sha256', secret).update(payload, 'utf8').digest('hex');
   const signature = `v1=${digestHex}`;
 
   return {
@@ -89,7 +90,8 @@ export function signInternalRequest(input: SignInternalRequestInput): SignedInte
 export function verifyInternalRequest(
   input: VerifyInternalRequestInput,
 ): VerifyInternalRequestResult {
-  if (!input.secret || input.secret.trim().length < MIN_INTERNAL_SECRET_LENGTH) {
+  const secret = input.secret?.trim() ?? '';
+  if (secret.length < MIN_INTERNAL_SECRET_LENGTH) {
     return {
       ok: false,
       status: 503,
@@ -142,7 +144,7 @@ export function verifyInternalRequest(
     rawBody: input.rawBody,
   });
 
-  const expectedHex = createHmac('sha256', input.secret).update(payload, 'utf8').digest('hex');
+  const expectedHex = createHmac('sha256', secret).update(payload, 'utf8').digest('hex');
   const actualBuffer = Buffer.from(signatureMatch[1], 'hex');
   const expectedBuffer = Buffer.from(expectedHex, 'hex');
 

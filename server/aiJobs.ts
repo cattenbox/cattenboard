@@ -72,6 +72,44 @@ export function createAiJobId(): string {
   return `job_${randomUUID().replace(/-/g, '')}`;
 }
 
+export function scopeAiJobIdempotencyKey(
+  userId: string,
+  taskType: AiJobTaskType,
+  rawKey: string,
+): string {
+  const trimmed = rawKey.trim();
+  const prefix = `${userId}:${taskType}:`;
+  return trimmed.startsWith(prefix) ? trimmed : `${prefix}${trimmed}`;
+}
+
+const aiJobMutexMap = new Map<string, Promise<unknown>>();
+
+/**
+ * Per-`jobId` async mutex serializing `/commit`, `/fail`, `/cancel`, and waitpoint
+ * terminal close operations for the same job inside a single server process.
+ */
+export async function withAiJobLock<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = aiJobMutexMap.get(jobId) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(
+    () => gate,
+    () => gate,
+  );
+  aiJobMutexMap.set(jobId, tail);
+  await prev.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (aiJobMutexMap.get(jobId) === tail) {
+      aiJobMutexMap.delete(jobId);
+    }
+  }
+}
+
 export type AiJobRecord = {
   jobId: string;
   idempotencyKey: string;
@@ -149,6 +187,7 @@ export type ReserveAndChargeAiJobResult =
   | {
       ok: true;
       deduplicated: boolean;
+      effectiveIsPremium: boolean;
       job: AiJobRecord;
     }
   | ReserveAndChargeAiJobFailure;
@@ -174,6 +213,7 @@ export type RecordJobCommitInput = {
   draftId?: string | null;
   waitpointTokenId?: string | null;
   resultRef: Record<string, unknown> | null;
+  stepArtifactsPatch?: Record<string, unknown> | null;
   stepLabel?: string;
   currentStep?: number;
   completedAt?: Date | null;
@@ -201,6 +241,7 @@ export type RefundJobReason = {
   errorCode: string;
   errorMessage?: string;
   targetStatus?: 'refunded' | 'canceled';
+  noRefund?: boolean;
 };
 
 export type RefundJobResult = {
@@ -237,6 +278,11 @@ export interface AiJobRepository {
     expectedTokenId: string,
     now: Date,
   ): Promise<ConsumeWaitpointResult>;
+  rollbackWaitpointConsumption(
+    jobId: string,
+    tokenId: string,
+    now: Date,
+  ): Promise<AiJobRecord | null>;
   completeWaitpointTerminal(
     jobId: string,
     outcome: WaitpointTerminalOutcome,
@@ -375,24 +421,28 @@ export function createPostgresAiJobRepository(
       const totalSteps = Math.max(1, Math.floor(input.totalSteps ?? 3));
       const maxRevisions = Math.max(0, Math.floor(input.maxRevisions ?? DEFAULT_AI_JOB_MAX_REVISIONS));
       const executionMode: AiJobExecutionMode = input.executionMode ?? 'trigger';
-      const queueName =
+      const initialQueueName =
         input.queueName ?? defaultQueueNameFor(input.taskType, executionMode, input.isPremium);
       const maxConcurrent = Math.max(
         1,
         Math.floor(input.maxFreeConcurrentJobs ?? FREE_MAX_CONCURRENT_AI_JOBS),
       );
       const jobId = input.jobId?.trim() || createAiJobId();
+      const scopedIdempotencyKey = scopeAiJobIdempotencyKey(
+        input.userId,
+        input.taskType,
+        input.idempotencyKey,
+      );
 
       try {
         return await run(undefined, async (tx) => {
           // 1. Atomic idempotent reservation via unique (owner_id, idempotency_key).
-          // Under PostgreSQL READ COMMITTED, concurrent inserts with the same key block
-          // on the first writer until it commits or rolls back.
+          // Key is namespaced by (userId, taskType) so same-org members never collide.
           const [inserted] = await tx
             .insert(aiJobs)
             .values({
               jobId,
-              idempotencyKey: input.idempotencyKey,
+              idempotencyKey: scopedIdempotencyKey,
               ownerId: input.ownerId,
               userId: input.userId,
               boardOwnerId: input.boardOwnerId ?? null,
@@ -402,7 +452,7 @@ export function createPostgresAiJobRepository(
               taskType: input.taskType,
               executionMode,
               triggerRunId: null,
-              queueName,
+              queueName: initialQueueName,
               status: 'queued',
               currentStep: 0,
               totalSteps,
@@ -437,7 +487,7 @@ export function createPostgresAiJobRepository(
               .where(
                 and(
                   eq(aiJobs.ownerId, input.ownerId),
-                  eq(aiJobs.idempotencyKey, input.idempotencyKey),
+                  eq(aiJobs.idempotencyKey, scopedIdempotencyKey),
                 ),
               )
               .limit(1);
@@ -445,9 +495,16 @@ export function createPostgresAiJobRepository(
             if (!existing) {
               throw new Error('Concurrent ai_jobs reservation conflict without existing row');
             }
+            const [existingBilling] = await tx
+              .select({ isPremium: userBilling.isPremium })
+              .from(userBilling)
+              .where(eq(userBilling.userId, input.ownerId))
+              .limit(1);
+            const effectiveIsPremium = Boolean(input.isPremium || existingBilling?.isPremium || !existing.charged);
             return {
               ok: true as const,
               deduplicated: true,
+              effectiveIsPremium,
               job: toAiJobRecord(existing),
             };
           }
@@ -466,7 +523,9 @@ export function createPostgresAiJobRepository(
             .for('update')
             .limit(1);
 
-          const effectiveIsPremium = input.isPremium || Boolean(billingRow?.isPremium);
+          const effectiveIsPremium = Boolean(input.isPremium || billingRow?.isPremium);
+          const resolvedQueueName =
+            input.queueName ?? defaultQueueNameFor(input.taskType, executionMode, effectiveIsPremium);
 
           // 3. Free tier concurrency guard (only counts queued/running; waiting_review = 0 slots).
           if (!effectiveIsPremium) {
@@ -517,6 +576,7 @@ export function createPostgresAiJobRepository(
               .update(aiJobs)
               .set({
                 charged: true,
+                queueName: resolvedQueueName,
                 updatedAt: now,
               })
               .where(eq(aiJobs.jobId, inserted.jobId))
@@ -525,14 +585,29 @@ export function createPostgresAiJobRepository(
             return {
               ok: true as const,
               deduplicated: false,
-              job: toAiJobRecord(chargedJob ?? { ...inserted, charged: true }),
+              effectiveIsPremium: false,
+              job: toAiJobRecord(chargedJob ?? { ...inserted, charged: true, queueName: resolvedQueueName }),
             };
+          }
+
+          let finalRow = inserted;
+          if (resolvedQueueName !== inserted.queueName) {
+            const [upgradedRow] = await tx
+              .update(aiJobs)
+              .set({
+                queueName: resolvedQueueName,
+                updatedAt: now,
+              })
+              .where(eq(aiJobs.jobId, inserted.jobId))
+              .returning();
+            if (upgradedRow) finalRow = upgradedRow;
           }
 
           return {
             ok: true as const,
             deduplicated: false,
-            job: toAiJobRecord(inserted),
+            effectiveIsPremium: true,
+            job: toAiJobRecord(finalRow),
           };
         });
       } catch (error) {
@@ -628,7 +703,7 @@ export function createPostgresAiJobRepository(
           return { job: toAiJobRecord(existing), deduplicated: true };
         }
 
-        if (existing.status === 'refunded' || existing.status === 'canceled') {
+        if (isTerminalAiJobStatus(existing.status)) {
           return { job: toAiJobRecord(existing), deduplicated: false };
         }
 
@@ -646,6 +721,16 @@ export function createPostgresAiJobRepository(
               ? now
               : existing.completedAt;
 
+        const nextStepArtifacts =
+          input.stepArtifactsPatch === undefined
+            ? undefined
+            : input.stepArtifactsPatch === null
+              ? null
+              : {
+                  ...(asJsonRecord(existing.stepArtifacts) ?? {}),
+                  ...input.stepArtifactsPatch,
+                };
+
         const [updated] = await tx
           .update(aiJobs)
           .set({
@@ -654,6 +739,7 @@ export function createPostgresAiJobRepository(
             ...(input.draftId !== undefined ? { draftId: input.draftId } : {}),
             waitpointTokenId: nextWaitpointTokenId,
             resultRef: input.resultRef,
+            ...(nextStepArtifacts !== undefined ? { stepArtifacts: nextStepArtifacts } : {}),
             ...(input.stepLabel !== undefined
               ? { stepLabel: input.stepLabel.trim().slice(0, 200) }
               : {}),
@@ -729,6 +815,30 @@ export function createPostgresAiJobRepository(
       });
     },
 
+    async rollbackWaitpointConsumption(jobId, tokenId, now) {
+      return run(undefined, async (tx) => {
+        const [restored] = await tx
+          .update(aiJobs)
+          .set({
+            status: 'waiting_review',
+            waitpointTokenId: tokenId,
+            revisionCount: sql`GREATEST(${aiJobs.revisionCount} - 1, 0)`,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(aiJobs.jobId, jobId),
+              eq(aiJobs.status, 'running'),
+              isNull(aiJobs.waitpointTokenId),
+              gte(aiJobs.revisionCount, 1),
+            ),
+          )
+          .returning();
+
+        return restored ? toAiJobRecord(restored) : null;
+      });
+    },
+
     async completeWaitpointTerminal(jobId, outcome, now) {
       return run(undefined, async (tx) => {
         const [existing] = await tx
@@ -772,43 +882,55 @@ export function createPostgresAiJobRepository(
       return run(undefined, async (tx) => {
         const targetChargedStatus = reason.targetStatus === 'canceled' ? 'canceled' : 'refunded';
         const errorMessage = reason.errorMessage?.slice(0, 500) ?? null;
+        const releaseIdemKey = reason.errorCode === 'dispatch_failed';
+        const idempotencyReleasePatch = releaseIdemKey
+          ? { idempotencyKey: sql`${aiJobs.idempotencyKey} || ${`:dispatch_failed:${jobId}`}` }
+          : {};
 
-        // 1. Atomic CAS for charged, unrefunded, non-completed jobs.
-        const [casRow] = await tx
-          .update(aiJobs)
-          .set({
-            status: targetChargedStatus,
-            refundedAt: now,
-            waitpointTokenId: null,
-            errorCode: reason.errorCode,
-            errorMessage,
-            completedAt: now,
-            updatedAt: now,
-          })
-          .where(
-            and(
-              eq(aiJobs.jobId, jobId),
-              eq(aiJobs.charged, true),
-              isNull(aiJobs.refundedAt),
-              notInArray(aiJobs.status, ['completed', 'refunded', 'canceled']),
-            ),
-          )
-          .returning();
-
-        if (casRow) {
-          await tx
-            .update(userBilling)
+        // 1. Atomic CAS for charged, unrefunded jobs strictly BEFORE any output has been committed.
+        // Once draft_id, last_commit_key, revision_count > 0, or waiting_review exists, credits are NEVER refunded.
+        if (!reason.noRefund) {
+          const [casRow] = await tx
+            .update(aiJobs)
             .set({
-              aiCount: sql`GREATEST(${userBilling.aiCount} - ${casRow.creditCost}, 0)`,
+              status: targetChargedStatus,
+              refundedAt: now,
+              waitpointTokenId: null,
+              errorCode: reason.errorCode,
+              errorMessage,
+              completedAt: now,
               updatedAt: now,
+              ...idempotencyReleasePatch,
             })
-            .where(eq(userBilling.userId, casRow.ownerId));
+            .where(
+              and(
+                eq(aiJobs.jobId, jobId),
+                eq(aiJobs.charged, true),
+                isNull(aiJobs.refundedAt),
+                inArray(aiJobs.status, ['queued', 'running']),
+                isNull(aiJobs.draftId),
+                isNull(aiJobs.lastCommitKey),
+                eq(aiJobs.revisionCount, 0),
+              ),
+            )
+            .returning();
 
-          return { refunded: true, job: toAiJobRecord(casRow) };
+          if (casRow) {
+            await tx
+              .update(userBilling)
+              .set({
+                aiCount: sql`GREATEST(${userBilling.aiCount} - ${casRow.creditCost}, 0)`,
+                updatedAt: now,
+              })
+              .where(eq(userBilling.userId, casRow.ownerId));
+
+            return { refunded: true, job: toAiJobRecord(casRow) };
+          }
         }
 
-        // 2. Unbilled (Premium, charged = false) jobs transition to failed/canceled without touching ai_count.
-        const [unbilledRow] = await tx
+        // 2. Non-refundable non-terminal jobs (unbilled Premium, post-commit/waiting_review/revision, or noRefund)
+        // transition cleanly to failed/canceled without modifying user_billing.ai_count.
+        const [nonRefundedRow] = await tx
           .update(aiJobs)
           .set({
             status: reason.targetStatus === 'canceled' ? 'canceled' : 'failed',
@@ -817,18 +939,18 @@ export function createPostgresAiJobRepository(
             errorMessage,
             completedAt: now,
             updatedAt: now,
+            ...idempotencyReleasePatch,
           })
           .where(
             and(
               eq(aiJobs.jobId, jobId),
-              eq(aiJobs.charged, false),
               notInArray(aiJobs.status, ['completed', 'failed', 'refunded', 'canceled']),
             ),
           )
           .returning();
 
-        if (unbilledRow) {
-          return { refunded: false, job: toAiJobRecord(unbilledRow) };
+        if (nonRefundedRow) {
+          return { refunded: false, job: toAiJobRecord(nonRefundedRow) };
         }
 
         // 3. Replay on an already-refunded / already-completed / already-terminal job.
@@ -1066,14 +1188,24 @@ export function createInMemoryAiJobRepository(
     async reserveAndCharge(input, now) {
       // Synchronous check-and-write gives linearizable atomic transaction semantics
       // even under concurrent Promise.all invocations.
-      const idemKey = idempotencyKeyFor(input.ownerId, input.idempotencyKey);
+      const scopedIdempotencyKey = scopeAiJobIdempotencyKey(
+        input.userId,
+        input.taskType,
+        input.idempotencyKey,
+      );
+      const idemKey = idempotencyKeyFor(input.ownerId, scopedIdempotencyKey);
       const existingJobId = idempotencyIndex.get(idemKey);
       if (existingJobId) {
         const existing = jobs.get(existingJobId);
         if (existing) {
+          const existingBilling = getOrCreateBilling(input.ownerId);
+          const effectiveIsPremium = Boolean(
+            input.isPremium || existingBilling.isPremium || !existing.charged,
+          );
           return {
             ok: true,
             deduplicated: true,
+            effectiveIsPremium,
             job: cloneJobRecord(existing),
           };
         }
@@ -1086,15 +1218,15 @@ export function createInMemoryAiJobRepository(
         Math.floor(input.maxRevisions ?? DEFAULT_AI_JOB_MAX_REVISIONS),
       );
       const executionMode: AiJobExecutionMode = input.executionMode ?? 'trigger';
-      const queueName =
-        input.queueName ?? defaultQueueNameFor(input.taskType, executionMode, input.isPremium);
       const maxConcurrent = Math.max(
         1,
         Math.floor(input.maxFreeConcurrentJobs ?? FREE_MAX_CONCURRENT_AI_JOBS),
       );
 
       const billingRow = getOrCreateBilling(input.ownerId);
-      const effectiveIsPremium = input.isPremium || billingRow.isPremium;
+      const effectiveIsPremium = Boolean(input.isPremium || billingRow.isPremium);
+      const queueName =
+        input.queueName ?? defaultQueueNameFor(input.taskType, executionMode, effectiveIsPremium);
 
       let charged = false;
       if (!effectiveIsPremium) {
@@ -1132,7 +1264,7 @@ export function createInMemoryAiJobRepository(
       const jobId = input.jobId?.trim() || createAiJobId();
       const record: AiJobRecord = {
         jobId,
-        idempotencyKey: input.idempotencyKey,
+        idempotencyKey: scopedIdempotencyKey,
         ownerId: input.ownerId,
         userId: input.userId,
         boardOwnerId: input.boardOwnerId ?? null,
@@ -1172,6 +1304,7 @@ export function createInMemoryAiJobRepository(
       return {
         ok: true,
         deduplicated: false,
+        effectiveIsPremium,
         job: cloneJobRecord(record),
       };
     },
@@ -1223,7 +1356,7 @@ export function createInMemoryAiJobRepository(
         return { job: cloneJobRecord(existing), deduplicated: true };
       }
 
-      if (existing.status === 'refunded' || existing.status === 'canceled') {
+      if (isTerminalAiJobStatus(existing.status)) {
         return { job: cloneJobRecord(existing), deduplicated: false };
       }
 
@@ -1236,6 +1369,15 @@ export function createInMemoryAiJobRepository(
         existing.waitpointTokenId = null;
       }
       existing.resultRef = input.resultRef ? { ...input.resultRef } : null;
+      if (input.stepArtifactsPatch !== undefined) {
+        existing.stepArtifacts =
+          input.stepArtifactsPatch === null
+            ? null
+            : {
+                ...(existing.stepArtifacts ?? {}),
+                ...input.stepArtifactsPatch,
+              };
+      }
       if (input.stepLabel !== undefined) {
         existing.stepLabel = input.stepLabel.trim().slice(0, 200);
       }
@@ -1291,6 +1433,23 @@ export function createInMemoryAiJobRepository(
       };
     },
 
+    async rollbackWaitpointConsumption(jobId, tokenId, now) {
+      const existing = jobs.get(jobId);
+      if (
+        !existing ||
+        existing.status !== 'running' ||
+        existing.waitpointTokenId !== null ||
+        existing.revisionCount < 1
+      ) {
+        return null;
+      }
+      existing.status = 'waiting_review';
+      existing.waitpointTokenId = tokenId;
+      existing.revisionCount = Math.max(0, existing.revisionCount - 1);
+      existing.updatedAt = new Date(now.getTime());
+      return cloneJobRecord(existing);
+    },
+
     async completeWaitpointTerminal(jobId, outcome, now) {
       const existing = jobs.get(jobId);
       if (!existing) return null;
@@ -1320,14 +1479,29 @@ export function createInMemoryAiJobRepository(
       }
 
       const errorMessage = reason.errorMessage?.slice(0, 500) ?? null;
+      const releaseIdemKeyIfNeeded = () => {
+        if (reason.errorCode !== 'dispatch_failed') return;
+        const oldIdxKey = idempotencyKeyFor(existing.ownerId, existing.idempotencyKey);
+        if (idempotencyIndex.get(oldIdxKey) === existing.jobId) {
+          idempotencyIndex.delete(oldIdxKey);
+        }
+        existing.idempotencyKey = `${existing.idempotencyKey}:dispatch_failed:${jobId}`;
+        idempotencyIndex.set(
+          idempotencyKeyFor(existing.ownerId, existing.idempotencyKey),
+          existing.jobId,
+        );
+      };
 
-      if (
+      const canRefundBeforeOutput =
+        !reason.noRefund &&
         existing.charged &&
         existing.refundedAt === null &&
-        existing.status !== 'completed' &&
-        existing.status !== 'refunded' &&
-        existing.status !== 'canceled'
-      ) {
+        (existing.status === 'queued' || existing.status === 'running') &&
+        existing.draftId === null &&
+        existing.lastCommitKey === null &&
+        existing.revisionCount === 0;
+
+      if (canRefundBeforeOutput) {
         existing.status = reason.targetStatus === 'canceled' ? 'canceled' : 'refunded';
         existing.refundedAt = new Date(now.getTime());
         existing.waitpointTokenId = null;
@@ -1335,6 +1509,7 @@ export function createInMemoryAiJobRepository(
         existing.errorMessage = errorMessage;
         existing.completedAt = new Date(now.getTime());
         existing.updatedAt = new Date(now.getTime());
+        releaseIdemKeyIfNeeded();
 
         const billingRow = getOrCreateBilling(existing.ownerId);
         billingRow.aiCount = Math.max(billingRow.aiCount - existing.creditCost, 0);
@@ -1342,19 +1517,14 @@ export function createInMemoryAiJobRepository(
         return { refunded: true, job: cloneJobRecord(existing) };
       }
 
-      if (
-        !existing.charged &&
-        existing.status !== 'completed' &&
-        existing.status !== 'failed' &&
-        existing.status !== 'refunded' &&
-        existing.status !== 'canceled'
-      ) {
+      if (!isTerminalAiJobStatus(existing.status)) {
         existing.status = reason.targetStatus === 'canceled' ? 'canceled' : 'failed';
         existing.waitpointTokenId = null;
         existing.errorCode = reason.errorCode;
         existing.errorMessage = errorMessage;
         existing.completedAt = new Date(now.getTime());
         existing.updatedAt = new Date(now.getTime());
+        releaseIdemKeyIfNeeded();
 
         return { refunded: false, job: cloneJobRecord(existing) };
       }
@@ -1454,6 +1624,13 @@ export function createAiJobService(
       return repo.consumeWaitpointForRevision(jobId, expectedTokenId, getNow());
     },
 
+    rollbackWaitpointConsumption(
+      jobId: string,
+      tokenId: string,
+    ): Promise<AiJobRecord | null> {
+      return repo.rollbackWaitpointConsumption(jobId, tokenId, getNow());
+    },
+
     completeWaitpointTerminal(
       jobId: string,
       outcome: WaitpointTerminalOutcome,
@@ -1518,6 +1695,9 @@ export const recordJobCommit = (jobId: string, input: RecordJobCommitInput) =>
 
 export const consumeWaitpointForRevision = (jobId: string, expectedTokenId: string) =>
   defaultAiJobService.consumeWaitpointForRevision(jobId, expectedTokenId);
+
+export const rollbackWaitpointConsumption = (jobId: string, tokenId: string) =>
+  defaultAiJobService.rollbackWaitpointConsumption(jobId, tokenId);
 
 export const completeWaitpointTerminal = (
   jobId: string,

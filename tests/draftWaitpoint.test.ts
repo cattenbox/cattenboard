@@ -96,7 +96,10 @@ function makeBoard(): BoardAccessBoardRecord {
   };
 }
 
-function createWaitpointHarness(options: { blockModerateText?: string } = {}) {
+function createWaitpointHarness(options: {
+  blockModerateText?: string;
+  failResumeWaitpoint?: boolean;
+} = {}) {
   const now = () => new Date('2026-12-05T07:00:00.000Z');
   const initialBoard = makeBoard();
   const boardStore = new Map<string, BoardAccessBoardRecord>([['org_a:board_1', { ...initialBoard }]]);
@@ -156,8 +159,10 @@ function createWaitpointHarness(options: { blockModerateText?: string } = {}) {
   const versionService = createBoardVersionService(versionRepo, { now });
 
   const resumedWaitpoints: Array<{ tokenId: string; payload: DraftWaitpointDecision }> = [];
+  const canceledRuns: string[] = [];
   const readTokenCalls: Array<{ runId: string; ttl?: string }> = [];
   let runCounter = 0;
+  let shouldFailResume = Boolean(options.failResumeWaitpoint);
 
   const dispatcher: JobDispatcher = {
     mode: 'trigger',
@@ -176,9 +181,14 @@ function createWaitpointHarness(options: { blockModerateText?: string } = {}) {
       return `resumed_tok_${runId}_${readTokenCalls.length}`;
     },
     async resumeWaitpoint(tokenId: string, payload: DraftWaitpointDecision) {
+      if (shouldFailResume) {
+        throw new Error('Trigger waitpoint API unavailable');
+      }
       resumedWaitpoints.push({ tokenId, payload });
     },
-    async cancelRun() {},
+    async cancelRun(runId: string) {
+      canceledRuns.push(runId);
+    },
     async getRunStatus() {
       return null;
     },
@@ -347,7 +357,11 @@ function createWaitpointHarness(options: { blockModerateText?: string } = {}) {
     draftService,
     roomManager,
     resumedWaitpoints,
+    canceledRuns,
     readTokenCalls,
+    setFailResumeWaitpoint: (value: boolean) => {
+      shouldFailResume = value;
+    },
     enqueueDraftJob,
     commitDraftRound,
   };
@@ -673,5 +687,126 @@ describe('AC-DW-05: Draft Waitpoint Revision Loop & Terminal Cleanup', () => {
     const jobAfter = await h.aiJobService.getJobById(job.jobId);
     expect(jobAfter?.revisionCount).toBe(1);
     expect(jobAfter?.waitpointTokenId).toBeNull();
+  });
+
+  test('P1: rejects stale Round 0 commit after Round 1 (409 stale_commit_round) and prevents zombie draft resurrection on mid-revision merge/discard', async () => {
+    const h = createWaitpointHarness();
+    const { job } = await h.enqueueDraftJob('wp-monotonic-1');
+
+    // Round 0 commits
+    const r0 = await h.commitDraftRound({
+      jobId: job.jobId,
+      round: 0,
+      waitpointTokenId: 'wpt_mono_0',
+      shapes: [{ id: 's1', type: 'rectangle', x: 80, y: 80, width: 180, height: 90, text: 'R0' }],
+    });
+    expect(r0.status).toBe(200);
+    const { draftId } = (await r0.json()) as { draftId: string };
+
+    // Request Round 1 revision
+    const rej1 = await h.app.request(`/api/boards/board_1/drafts/${draftId}/reject`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ discard: false, reviewNote: 'Improve layout' }),
+    });
+    expect(rej1.status).toBe(200);
+
+    // Round 1 commits
+    const r1 = await h.commitDraftRound({
+      jobId: job.jobId,
+      round: 1,
+      draftId,
+      waitpointTokenId: 'wpt_mono_1',
+      shapes: [{ id: 's1', type: 'rectangle', x: 80, y: 80, width: 180, height: 90, text: 'R1' }],
+    });
+    expect(r1.status).toBe(200);
+
+    // Replayed Round 0 MUST be rejected with 409 stale_commit_round and MUST NOT overwrite R1!
+    const staleR0 = await h.commitDraftRound({
+      jobId: job.jobId,
+      round: 0,
+      draftId,
+      waitpointTokenId: 'wpt_mono_0_stale',
+      shapes: [{ id: 's1', type: 'rectangle', x: 80, y: 80, width: 180, height: 90, text: 'STALE R0' }],
+    });
+    expect(staleR0.status).toBe(409);
+    expect((await staleR0.json()) as { error: string }).toMatchObject({ error: 'stale_commit_round' });
+
+    const draftAfterStale = await h.draftService.getDraft('org_a', 'board_1', draftId);
+    expect(JSON.stringify(draftAfterStale?.draftSnapshot)).toContain('R1');
+    expect(JSON.stringify(draftAfterStale?.draftSnapshot)).not.toContain('STALE R0');
+
+    // Request Round 2 revision (job is now 'running'), then human merges draft mid-revision!
+    const rej2 = await h.app.request(`/api/boards/board_1/drafts/${draftId}/reject`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ discard: false, reviewNote: 'Second revision' }),
+    });
+    expect(rej2.status).toBe(200);
+
+    // Merge while Round 2 is in flight -> cancels Trigger run AND marks job completed!
+    const mergeMidRev = await h.app.request(`/api/boards/board_1/drafts/${draftId}/merge`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    expect(mergeMidRev.status).toBe(200);
+    expect(h.canceledRuns).toContain(job.runId);
+
+    // Late Round 2 commit MUST return 409 terminal: true and MUST NOT resurrect a zombie draft!
+    const lateR2 = await h.commitDraftRound({
+      jobId: job.jobId,
+      round: 2,
+      draftId,
+      waitpointTokenId: 'wpt_mono_2',
+      shapes: [{ id: 's_zombie', type: 'rectangle', x: 0, y: 0, width: 100, height: 60, text: 'Zombie' }],
+    });
+    expect(lateR2.status).toBe(409);
+    expect((await lateR2.json()) as { ok: boolean; terminal: boolean }).toMatchObject({
+      ok: false,
+      terminal: true,
+    });
+    const activeDrafts = await h.draftService.listDrafts('org_a', 'board_1', { status: 'active' });
+    expect(activeDrafts.drafts).toHaveLength(0);
+  });
+
+  test('P1: rolls back waitpoint consumption and draft status when resumeWaitpoint fails (returns 502, retryable)', async () => {
+    const h = createWaitpointHarness({ failResumeWaitpoint: true });
+    const { job } = await h.enqueueDraftJob('wp-rollback-1');
+
+    const r0 = await h.commitDraftRound({
+      jobId: job.jobId,
+      round: 0,
+      waitpointTokenId: 'wpt_rb_0',
+      shapes: [{ id: 's1', type: 'rectangle', x: 80, y: 80, width: 180, height: 90, text: 'Client' }],
+    });
+    const { draftId } = (await r0.json()) as { draftId: string };
+
+    // Trigger waitpoint API fails transiently -> 502 and state is cleanly rolled back!
+    const failedReject = await h.app.request(`/api/boards/board_1/drafts/${draftId}/reject`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ discard: false, reviewNote: 'Add load balancer' }),
+    });
+    expect(failedReject.status).toBe(502);
+
+    const jobAfterFail = await h.aiJobService.getJobById(job.jobId);
+    expect(jobAfterFail?.status).toBe('waiting_review');
+    expect(jobAfterFail?.waitpointTokenId).toBe('wpt_rb_0');
+    expect(jobAfterFail?.revisionCount).toBe(0);
+
+    const draftAfterFail = await h.draftService.getDraft('org_a', 'board_1', draftId);
+    expect(draftAfterFail?.status).toBe('ready_for_review');
+
+    // Now Trigger recovers -> user retrying Request Changes succeeds cleanly!
+    h.setFailResumeWaitpoint(false);
+    const retryReject = await h.app.request(`/api/boards/board_1/drafts/${draftId}/reject`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ discard: false, reviewNote: 'Add load balancer' }),
+    });
+    expect(retryReject.status).toBe(200);
+    expect(h.resumedWaitpoints).toHaveLength(1);
+    expect(h.resumedWaitpoints[0].tokenId).toBe('wpt_rb_0');
   });
 });

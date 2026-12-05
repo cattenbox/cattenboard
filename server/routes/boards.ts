@@ -705,11 +705,18 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
       }
 
       if (asyncMode) {
-        const shareToken = draftCtx.routeToDraft
-          ? (draftCtx.shareToken ?? null)
-          : typeof body.shareToken === 'string' && body.shareToken.trim()
-            ? body.shareToken.trim()
-            : null;
+        const forceDraftForApiToken =
+          auth.scope.authType === 'api_token' && !auth.scope.apiTokenAllowDirectWrite;
+        if (forceDraftForApiToken && !draftCtx.boardId) {
+          return context.json(
+            {
+              error: 'API token requires allowDirectWrite for direct workspace creation',
+              code: 'direct_write_disabled',
+            },
+            403,
+          );
+        }
+        const effectivePreferDraft = body.preferDraft === true || forceDraftForApiToken;
         return enqueueAsyncAiJob({
           context,
           scope: auth.scope,
@@ -722,8 +729,7 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
             projectId,
             boardId: draftCtx.boardId,
             boardOwnerId: draftCtx.access?.boardOwnerId ?? null,
-            shareToken,
-            preferDraft: body.preferDraft === true,
+            preferDraft: effectivePreferDraft,
             ...(typeof body.language === 'string' ? { language: body.language } : {}),
             prompt,
             agentId: agentId ?? null,
@@ -736,7 +742,13 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
           inputSummary: prompt.slice(0, 200),
           stepArtifacts: {
             agentId: agentId ?? null,
-            preferDraft: body.preferDraft === true,
+            preferDraft: effectivePreferDraft,
+            ...(forceDraftForApiToken
+              ? {
+                  actorType: 'mcp_agent',
+                  actorName: auth.scope.apiTokenName || 'MCP Agent',
+                }
+              : {}),
             language: typeof body.language === 'string' ? body.language : null,
           },
           aiJobService: deps.aiJobService ?? deps.aiDeps?.aiJobService,

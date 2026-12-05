@@ -295,6 +295,15 @@ export function createAssetsRoutes(deps: AssetsRoutesDeps = {}) {
       if (!auth.ok) {
         return context.json({ error: auth.error, ...(auth.code ? { code: auth.code } : {}) }, auth.status);
       }
+      if (auth.scope.authType === 'api_token' && !auth.scope.apiTokenAllowDirectWrite) {
+        return context.json(
+          {
+            error: 'API token requires allowDirectWrite for direct workspace creation',
+            code: 'direct_write_disabled',
+          },
+          403,
+        );
+      }
       const userId = auth.scope.dataOwnerId;
 
       const body = (await context.req.json().catch(() => ({}))) as {

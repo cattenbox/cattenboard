@@ -8,9 +8,10 @@ import {
   type AiJobPublicSummary,
   type AiJobTaskType,
 } from '../../shared/aiJobs';
-import { canEditBoard } from '../../shared/collaboration';
+import { canEditBoard, type BoardRole } from '../../shared/collaboration';
 import {
   serializeAiJobPublicSummary,
+  withAiJobLock,
   type AiJobRecord,
   type AiJobService,
 } from '../aiJobs';
@@ -20,6 +21,11 @@ import {
   type ResolveBoardAccessInput,
   type ResolveBoardAccessResult,
 } from '../boardAccess';
+import { defaultBoardDraftService, type BoardDraftService } from '../boardDrafts';
+import {
+  defaultCollaborationRoomManager,
+  type CollaborationRoomManager,
+} from '../collaboration/roomManager';
 import { buildRlsContextFromAuth, type DbRlsContext } from '../db/rls';
 import type { JobDispatcher } from '../jobs/dispatcher';
 import { resolveCallerPremiumStatus } from '../lib/aiUsage';
@@ -44,8 +50,11 @@ const TERMINAL_FAILED_RUN_STATUSES = new Set([
 export type AiJobsRoutesDeps = {
   aiJobService?: AiJobService;
   jobDispatcher?: JobDispatcher;
+  draftService?: BoardDraftService;
+  roomManager?: CollaborationRoomManager;
   authenticate?: typeof getAuthScope;
   resolveAccess?: (input: ResolveBoardAccessInput) => Promise<ResolveBoardAccessResult>;
+  findWorkspaceDefaultMemberRole?: (ownerId: string, workspaceId: string) => Promise<BoardRole>;
   staleThresholdMs?: number;
   recentCompletedWindowMs?: number;
   now?: () => Date;
@@ -90,6 +99,12 @@ export type EnqueueAsyncAiJobInput<TTaskType extends AiJobTaskType> = {
   jobDispatcher?: JobDispatcher;
 };
 
+function stripShareToken<T extends Record<string, unknown>>(obj: T): T {
+  if (!('shareToken' in obj)) return obj;
+  const { shareToken: _omitted, ...rest } = obj;
+  return rest as T;
+}
+
 export async function enqueueAsyncAiJob<TTaskType extends AiJobTaskType>(
   input: EnqueueAsyncAiJobInput<TTaskType>,
 ): Promise<Response> {
@@ -97,10 +112,13 @@ export async function enqueueAsyncAiJob<TTaskType extends AiJobTaskType>(
   const dispatcher = input.jobDispatcher ?? defaultJobDispatcher;
   const ownerId = input.scope.dataOwnerId;
   const isPremium = resolveCallerPremiumStatus(input.scope, ownerId);
-  const idempotencyKey = extractIdempotencyKey(input.context, input.body);
+  const rawIdempotencyKey = extractIdempotencyKey(input.context, input.body);
+  const sanitizedStepArtifacts = input.stepArtifacts
+    ? stripShareToken({ ...input.stepArtifacts })
+    : null;
 
   const reserved = await service.reserveAndChargeAiJob({
-    idempotencyKey,
+    idempotencyKey: rawIdempotencyKey,
     ownerId,
     userId: input.scope.actorUserId,
     boardOwnerId: input.boardOwnerId ?? null,
@@ -112,7 +130,7 @@ export async function enqueueAsyncAiJob<TTaskType extends AiJobTaskType>(
     totalSteps: input.totalSteps ?? 3,
     stepLabel: 'queued',
     inputSummary: input.inputSummary ?? '',
-    stepArtifacts: input.stepArtifacts ?? null,
+    stepArtifacts: sanitizedStepArtifacts,
     isPremium,
   });
 
@@ -159,18 +177,18 @@ export async function enqueueAsyncAiJob<TTaskType extends AiJobTaskType>(
   }
 
   try {
-    const fullPayload = {
-      ...input.payload,
+    const sanitizedPayload = stripShareToken({
+      ...(input.payload as Record<string, unknown>),
       jobId: reserved.job.jobId,
-    } as AiJobPayloadByType[TTaskType];
+    }) as AiJobPayloadByType[TTaskType];
 
     const dispatched = await dispatcher.enqueueJob({
       jobId: reserved.job.jobId,
       taskType: input.taskType,
-      idempotencyKey,
+      idempotencyKey: reserved.job.idempotencyKey,
       ownerId,
-      isPremium,
-      payload: fullPayload,
+      isPremium: reserved.effectiveIsPremium,
+      payload: sanitizedPayload,
     });
 
     const updatedJob =
@@ -255,7 +273,7 @@ function buildAiJobBoardRlsCtx(
   });
 }
 
-function buildAiJobOwnerRlsCtx(scope: AuthScope): DbRlsContext {
+function buildAiJobOwnerRlsCtx(scope: AuthScope, effectiveRole?: BoardRole): DbRlsContext {
   if (scope.authType === 'api_token') {
     return {
       ownerId: scope.dataOwnerId,
@@ -265,18 +283,40 @@ function buildAiJobOwnerRlsCtx(scope: AuthScope): DbRlsContext {
   }
   return buildRlsContextFromAuth(scope, {
     ownerId: scope.dataOwnerId,
+    ...(scope.orgId ? { orgRole: effectiveRole ?? resolveScopeDefaultBoardRole(scope) } : {}),
   });
 }
 
 export function createAiJobsRoutes(deps: AiJobsRoutesDeps = {}) {
   const service = deps.aiJobService ?? defaultAiJobService;
   const dispatcher = deps.jobDispatcher ?? defaultJobDispatcher;
+  const draftService = deps.draftService ?? defaultBoardDraftService;
+  const roomManager = deps.roomManager ?? defaultCollaborationRoomManager;
   const authenticate = deps.authenticate ?? getAuthScope;
   const resolveAccess = deps.resolveAccess ?? defaultBoardAccessService.resolveBoardAccess;
+  const findDefaultRole =
+    deps.findWorkspaceDefaultMemberRole ??
+    (deps.resolveAccess
+      ? async () => 'editor' as BoardRole
+      : defaultBoardAccessService.repo.findWorkspaceDefaultMemberRole);
   const staleThresholdMs = deps.staleThresholdMs ?? DEFAULT_STALE_JOB_THRESHOLD_MS;
   const recentCompletedWindowMs =
     deps.recentCompletedWindowMs ?? DEFAULT_RECENT_COMPLETED_WINDOW_MS;
   const getNow = deps.now ?? (() => new Date());
+
+  const resolveWorkspaceEffectiveRole = async (scope: AuthScope): Promise<BoardRole> => {
+    if (!scope.orgId) {
+      return resolveScopeDefaultBoardRole(scope, 'owner');
+    }
+    if (
+      scope.authType !== 'api_token' &&
+      (scope.orgRole === 'org:admin' || scope.orgRole === 'admin')
+    ) {
+      return 'owner';
+    }
+    const defaultMemberRole = await findDefaultRole(scope.dataOwnerId, scope.workspaceId);
+    return resolveScopeDefaultBoardRole(scope, defaultMemberRole);
+  };
 
   const router = new Hono();
 
@@ -402,7 +442,10 @@ export function createAiJobsRoutes(deps: AiJobsRoutesDeps = {}) {
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
-      const rlsCtx = buildAiJobOwnerRlsCtx(auth.scope);
+      const effectiveRole = auth.scope.orgId
+        ? await resolveWorkspaceEffectiveRole(auth.scope)
+        : undefined;
+      const rlsCtx = buildAiJobOwnerRlsCtx(auth.scope, effectiveRole);
       let rows = await service.listActiveJobsForOwner(auth.scope.dataOwnerId, rlsCtx, {
         recentCompletedWindowMs,
       });
@@ -512,44 +555,95 @@ export function createAiJobsRoutes(deps: AiJobsRoutesDeps = {}) {
           }
         }
       } else if (job.ownerId === auth.scope.dataOwnerId) {
-        canCancel = canEditBoard(resolveScopeDefaultBoardRole(auth.scope));
+        const effectiveRole = await resolveWorkspaceEffectiveRole(auth.scope);
+        canCancel = canEditBoard(effectiveRole);
       }
 
       if (!canCancel) {
         return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
       }
 
-      if (job.triggerRunId) {
-        await dispatcher.cancelRun(job.triggerRunId).catch((err) => {
-          logger.warn(
-            { err, jobId, triggerRunId: job.triggerRunId },
-            'Failed to cancel Trigger run (may already be terminal)',
-          );
-        });
-      }
+      const cancelResult = await withAiJobLock(jobId, async () => {
+        const currentJob = (await service.getJobById(jobId)) ?? job;
+        const previousStatus = currentJob.status;
 
-      if (job.waitpointTokenId) {
-        await dispatcher
-          .resumeWaitpoint(job.waitpointTokenId, {
-            action: 'discarded',
-            actorUserId: auth.scope.actorUserId,
-          })
-          .catch((err) => {
-            logger.warn({ err, jobId }, 'Failed to close waitpoint during job cancel');
+        if (currentJob.triggerRunId) {
+          await dispatcher.cancelRun(currentJob.triggerRunId).catch((err) => {
+            logger.warn(
+              { err, jobId, triggerRunId: currentJob.triggerRunId },
+              'Failed to cancel Trigger run (may already be terminal)',
+            );
           });
-      }
+        }
 
-      const refunded = await service.refundJobOnce(jobId, {
-        errorCode: 'user_canceled',
-        errorMessage: 'Canceled by user',
-        targetStatus: 'canceled',
+        if (currentJob.waitpointTokenId) {
+          await dispatcher
+            .resumeWaitpoint(currentJob.waitpointTokenId, {
+              action: 'discarded',
+              actorUserId: auth.scope.actorUserId,
+            })
+            .catch((err) => {
+              logger.warn({ err, jobId }, 'Failed to close waitpoint during job cancel');
+            });
+        }
+
+        const refunded = await service.refundJobOnce(jobId, {
+          errorCode: 'user_canceled',
+          errorMessage: 'Canceled by user',
+          targetStatus: 'canceled',
+        });
+
+        const finalJob = refunded.job ?? currentJob;
+        const draftBoardOwnerId = finalJob.boardOwnerId ?? finalJob.ownerId;
+
+        if (finalJob.draftId && finalJob.boardId && draftBoardOwnerId) {
+          if (previousStatus === 'waiting_review') {
+            // User canceled a job parked in review -> discard the draft and notify peers (no credit refund).
+            const discarded = await draftService
+              .discardDraft(draftBoardOwnerId, finalJob.boardId, finalJob.draftId)
+              .catch(() => null);
+            if (discarded?.ok) {
+              roomManager.broadcastDraftEvent(draftBoardOwnerId, finalJob.boardId, {
+                action: 'discarded',
+                draft: discarded.summary,
+                activeDraftCount: discarded.activeDraftCount,
+              });
+            }
+          } else if (previousStatus === 'running') {
+            // User canceled an in-flight revision (Round 1/2) -> preserve Round 0's intact paid draft!
+            const linkedDraft = await draftService
+              .getDraft(draftBoardOwnerId, finalJob.boardId, finalJob.draftId)
+              .catch(() => null);
+            if (
+              linkedDraft &&
+              (linkedDraft.status === 'changes_requested' || linkedDraft.status === 'editing')
+            ) {
+              const restored = await draftService
+                .updateDraft(draftBoardOwnerId, finalJob.boardId, finalJob.draftId, {
+                  status: 'ready_for_review',
+                })
+                .catch(() => null);
+              if (restored?.ok) {
+                roomManager.broadcastDraftEvent(draftBoardOwnerId, finalJob.boardId, {
+                  action: 'ready_for_review',
+                  draft: restored.summary,
+                  activeDraftCount: restored.activeDraftCount,
+                });
+              }
+            }
+          }
+        }
+
+        return {
+          refunded: refunded.refunded,
+          finalJob,
+        };
       });
 
-      const finalJob = refunded.job ?? job;
       return context.json({
         ok: true,
-        refunded: refunded.refunded,
-        job: serializeAiJobPublicSummary(finalJob, { publicAccessToken: null }),
+        refunded: cancelResult.refunded,
+        job: serializeAiJobPublicSummary(cancelResult.finalJob, { publicAccessToken: null }),
       });
     } catch (error) {
       logger.error(error);

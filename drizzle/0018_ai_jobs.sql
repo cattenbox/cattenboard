@@ -74,21 +74,47 @@ CREATE POLICY "AI jobs read by owner or board viewer"
 --> statement-breakpoint
 DROP POLICY IF EXISTS "AI jobs write by owner or board editor" ON "ai_jobs";
 --> statement-breakpoint
-CREATE POLICY "AI jobs write by owner or board editor"
-  ON "ai_jobs" FOR ALL
-  USING (
-    public.can_access_workspace(owner_id, 'edit')
+DROP POLICY IF EXISTS "AI jobs insert by owner and authorized board editor" ON "ai_jobs";
+--> statement-breakpoint
+CREATE POLICY "AI jobs insert by owner and authorized board editor"
+  ON "ai_jobs" FOR INSERT
+  WITH CHECK (
+    current_setting('app.system_bypass', true) = 'true'
     OR (
-      board_owner_id IS NOT NULL
-      AND board_id IS NOT NULL
-      AND public.can_access_board(board_owner_id, board_id, 'edit')
+      public.can_access_workspace(owner_id, 'view')
+      AND (
+        (
+          board_id IS NULL
+          AND board_owner_id IS NULL
+          AND public.can_access_workspace(owner_id, 'edit')
+        )
+        OR (
+          board_id IS NOT NULL
+          AND board_owner_id IS NOT NULL
+          AND public.can_access_board(board_owner_id, board_id, 'edit')
+        )
+      )
     )
+  );
+--> statement-breakpoint
+DROP POLICY IF EXISTS "AI jobs update by workspace editor or system" ON "ai_jobs";
+--> statement-breakpoint
+CREATE POLICY "AI jobs update by workspace editor or system"
+  ON "ai_jobs" FOR UPDATE
+  USING (
+    current_setting('app.system_bypass', true) = 'true'
+    OR public.can_access_workspace(owner_id, 'edit')
   )
   WITH CHECK (
-    public.can_access_workspace(owner_id, 'edit')
-    OR (
-      board_owner_id IS NOT NULL
-      AND board_id IS NOT NULL
-      AND public.can_access_board(board_owner_id, board_id, 'edit')
-    )
+    current_setting('app.system_bypass', true) = 'true'
+    OR public.can_access_workspace(owner_id, 'edit')
+  );
+--> statement-breakpoint
+DROP POLICY IF EXISTS "AI jobs delete by workspace owner or system" ON "ai_jobs";
+--> statement-breakpoint
+CREATE POLICY "AI jobs delete by workspace owner or system"
+  ON "ai_jobs" FOR DELETE
+  USING (
+    current_setting('app.system_bypass', true) = 'true'
+    OR public.can_access_workspace(owner_id, 'owner')
   );

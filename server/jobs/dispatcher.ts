@@ -7,6 +7,7 @@ import type {
   DraftWaitpointDecision,
   TriggerAiQueueName,
 } from '../../shared/aiJobs';
+import { logger } from '../logger';
 
 export type { DraftWaitpointDecision };
 
@@ -125,16 +126,27 @@ export class TriggerJobDispatcher implements JobDispatcher {
 
   async enqueueJob<TPayload>(input: EnqueueAiJobInput<TPayload>): Promise<EnqueueAiJobResult> {
     const queueName = resolveQueueName(input.taskType, input.isPremium);
+    // Use globally unique `job:<jobId>` idempotency key so different tenants/actors can never collide
+    // in Trigger.dev Cloud, while still making retries for the same reserved job idempotent.
+    // Free-tier per-owner active concurrency (<= 2) is enforced atomically in Postgres `reserveAndChargeAiJob`,
+    // so `ai-free` uses a global 4-slot queue cap without per-owner `concurrencyKey` sub-queues.
     const triggerOptions: TriggerOptions = {
-      idempotencyKey: input.idempotencyKey,
+      idempotencyKey: `job:${input.jobId}`,
       queue: queueName,
       priority: input.isPremium ? 300 : 0,
-      ...(input.isPremium ? {} : { concurrencyKey: `free:${input.ownerId}` }),
       tags: [`owner:${input.ownerId}`, `job:${input.jobId}`, `task:${input.taskType}`],
     };
 
     const handle = await this.sdk.trigger(input.taskType, input.payload, triggerOptions);
-    const publicAccessToken = await this.createReadToken(handle.id, this.defaultTokenTtl);
+    let publicAccessToken: string | null = null;
+    try {
+      publicAccessToken = await this.createReadToken(handle.id, this.defaultTokenTtl);
+    } catch (err) {
+      logger.warn(
+        { err, jobId: input.jobId, runId: handle.id, taskType: input.taskType },
+        'Failed to mint single-run public access token after Trigger dispatch; proceeding with null token',
+      );
+    }
 
     return {
       mode: 'trigger',
@@ -257,15 +269,43 @@ export function clearLocalJobHandlers(): void {
   globalLocalJobHandlers.clear();
 }
 
+export const DEFAULT_LOCAL_MAX_TRACKED_RUNS = 500;
+
 export class LocalAsyncJobDispatcher implements JobDispatcher {
   readonly mode = 'local_async' as const;
   private readonly instanceHandlers = new Map<AiJobTaskType, LocalJobHandler>();
   private readonly runsById = new Map<string, LocalRunRecord>();
   private readonly pendingWaitpoints = new Map<string, PendingLocalWaitpoint>();
+  private readonly canceledRuns = new Set<string>();
   private readonly useGlobalRegistry: boolean;
+  private readonly maxTrackedRuns: number;
 
-  constructor(options: { useGlobalRegistry?: boolean } = {}) {
+  constructor(options: { useGlobalRegistry?: boolean; maxTrackedRuns?: number } = {}) {
     this.useGlobalRegistry = options.useGlobalRegistry ?? true;
+    this.maxTrackedRuns = Math.max(10, Math.floor(options.maxTrackedRuns ?? DEFAULT_LOCAL_MAX_TRACKED_RUNS));
+  }
+
+  private isRunCanceled(runId?: string): boolean {
+    if (!runId) return false;
+    if (this.canceledRuns.has(runId)) return true;
+    const run = this.runsById.get(runId);
+    return Boolean(run && (run.abortController.signal.aborted || run.status === 'CANCELED'));
+  }
+
+  private pruneSettledRuns(): void {
+    if (this.runsById.size <= this.maxTrackedRuns) return;
+    for (const [id, rec] of this.runsById) {
+      if (this.runsById.size <= this.maxTrackedRuns) break;
+      if (rec.status === 'COMPLETED' || rec.status === 'FAILED' || rec.status === 'CANCELED') {
+        this.runsById.delete(id);
+        this.canceledRuns.delete(id);
+      }
+    }
+  }
+
+  /** Test helper: inspect number of currently tracked runs in memory. */
+  getTrackedRunCount(): number {
+    return this.runsById.size;
   }
 
   registerHandler<TPayload = Record<string, unknown>>(
@@ -302,6 +342,18 @@ export class LocalAsyncJobDispatcher implements JobDispatcher {
   ): LocalWaitpointHandle {
     const tokenId = `wpt_local_${randomUUID().replace(/-/g, '')}`;
     const run = runId ? this.runsById.get(runId) : undefined;
+
+    if (this.isRunCanceled(runId)) {
+      const canceledResult: LocalWaitpointResult = {
+        ok: false,
+        canceled: true,
+        error: new Error(`Run "${runId ?? 'unknown'}" canceled`),
+      };
+      return {
+        tokenId,
+        waitForDecision: () => Promise.resolve(canceledResult),
+      };
+    }
 
     let settled = false;
     let resolvePromise!: (result: LocalWaitpointResult) => void;
@@ -350,6 +402,14 @@ export class LocalAsyncJobDispatcher implements JobDispatcher {
     return {
       tokenId,
       waitForDecision: () => {
+        if (this.isRunCanceled(runId)) {
+          settle({
+            ok: false,
+            canceled: true,
+            error: new Error(`Run "${runId ?? 'unknown'}" canceled`),
+          });
+          return waitPromise;
+        }
         if (run && !run.abortController.signal.aborted && run.status === 'EXECUTING') {
           run.status = 'WAITING';
         }
@@ -380,11 +440,12 @@ export class LocalAsyncJobDispatcher implements JobDispatcher {
       done,
     };
     this.runsById.set(runId, record);
+    this.pruneSettledRuns();
 
     const scheduleExecution = () => {
       void (async () => {
         try {
-          if (record.abortController.signal.aborted || record.status === 'CANCELED') {
+          if (this.isRunCanceled(runId)) {
             record.status = 'CANCELED';
             return;
           }
@@ -434,6 +495,7 @@ export class LocalAsyncJobDispatcher implements JobDispatcher {
             });
           }
           resolveDone();
+          this.pruneSettledRuns();
         }
       })();
     };
@@ -467,6 +529,14 @@ export class LocalAsyncJobDispatcher implements JobDispatcher {
   }
 
   async cancelRun(runId: string): Promise<void> {
+    this.canceledRuns.add(runId);
+    if (this.canceledRuns.size > this.maxTrackedRuns * 2) {
+      const oldest = this.canceledRuns.values().next().value;
+      if (oldest !== undefined) {
+        this.canceledRuns.delete(oldest);
+      }
+    }
+
     const record = this.runsById.get(runId);
     if (!record) return;
     if (record.status === 'COMPLETED' || record.status === 'FAILED' || record.status === 'CANCELED') {

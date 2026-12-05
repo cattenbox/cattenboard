@@ -11,6 +11,7 @@ import {
 } from '../../shared/collaboration';
 import {
   serializeAiJobPublicSummary,
+  withAiJobLock,
   type AiJobService,
 } from '../aiJobs';
 import { isSafeAiInput } from '../aiSafety';
@@ -248,23 +249,35 @@ export function createBoardDraftsRoutes(deps: BoardDraftsRoutesDeps = {}) {
   ) => {
     if (!sourceJobId) return;
     try {
-      const sourceJob = await aiJobService.getJobById(sourceJobId);
-      if (!sourceJob) return;
-      const pendingTokenId = sourceJob.waitpointTokenId;
-      await aiJobService.completeWaitpointTerminal(sourceJob.jobId, outcome);
-      if (pendingTokenId) {
-        await jobDispatcher
-          .resumeWaitpoint(pendingTokenId, {
-            action: outcome,
-            actorUserId,
-          })
-          .catch((err) => {
+      await withAiJobLock(sourceJobId, async () => {
+        const sourceJob = await aiJobService.getJobById(sourceJobId);
+        if (!sourceJob) return;
+        const wasInFlight = sourceJob.status === 'running' || sourceJob.status === 'queued';
+        const triggerRunId = sourceJob.triggerRunId;
+        const pendingTokenId = sourceJob.waitpointTokenId;
+        await aiJobService.completeWaitpointTerminal(sourceJob.jobId, outcome);
+        if (wasInFlight && triggerRunId) {
+          await jobDispatcher.cancelRun(triggerRunId).catch((err) => {
             logger.warn(
-              { err, sourceJobId: sourceJob.jobId, outcome },
-              'Failed to complete waitpoint token cleanly',
+              { err, sourceJobId: sourceJob.jobId, triggerRunId, outcome },
+              'Failed to cancel in-flight revision run while closing draft waitpoint',
             );
           });
-      }
+        }
+        if (pendingTokenId) {
+          await jobDispatcher
+            .resumeWaitpoint(pendingTokenId, {
+              action: outcome,
+              actorUserId,
+            })
+            .catch((err) => {
+              logger.warn(
+                { err, sourceJobId: sourceJob.jobId, outcome },
+                'Failed to complete waitpoint token cleanly',
+              );
+            });
+        }
+      });
     } catch (err) {
       logger.warn({ err, sourceJobId, outcome }, 'Failed to close AI job waitpoint');
     }
@@ -993,11 +1006,49 @@ export function createBoardDraftsRoutes(deps: BoardDraftsRoutesDeps = {}) {
               tokenId,
             );
             if (consumed.ok) {
-              await jobDispatcher.resumeWaitpoint(tokenId, {
-                action: 'revise',
-                reviewNote: trimmedNote,
-                actorUserId: auth.scope.actorUserId,
-              });
+              try {
+                await jobDispatcher.resumeWaitpoint(tokenId, {
+                  action: 'revise',
+                  reviewNote: trimmedNote,
+                  actorUserId: auth.scope.actorUserId,
+                });
+              } catch (resumeErr) {
+                logger.error(
+                  { err: resumeErr, sourceJobId: sourceJob.jobId, draftId, tokenId },
+                  'Failed to resume AI revision waitpoint; rolling back consumption',
+                );
+                await aiJobService
+                  .rollbackWaitpointConsumption(sourceJob.jobId, tokenId)
+                  .catch((rbErr) => {
+                    logger.warn(
+                      { err: rbErr, sourceJobId: sourceJob.jobId },
+                      'Failed to roll back waitpoint consumption',
+                    );
+                  });
+                const restoredDraft = await service
+                  .updateDraft(
+                    access.boardOwnerId,
+                    boardId,
+                    draftId,
+                    { status: 'ready_for_review' },
+                    rlsCtx,
+                  )
+                  .catch(() => null);
+                if (restoredDraft?.ok) {
+                  roomManager.broadcastDraftEvent(access.boardOwnerId, boardId, {
+                    action: 'ready_for_review',
+                    draft: restoredDraft.summary,
+                    activeDraftCount: restoredDraft.activeDraftCount,
+                  });
+                }
+                return context.json(
+                  {
+                    error: 'Failed to resume AI revision worker',
+                    code: 'waitpoint_resume_failed',
+                  },
+                  502,
+                );
+              }
               let publicAccessToken: string | null = null;
               if (consumed.job.executionMode === 'trigger' && consumed.job.triggerRunId) {
                 publicAccessToken = await jobDispatcher

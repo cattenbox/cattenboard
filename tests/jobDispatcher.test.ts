@@ -71,7 +71,7 @@ describe('shared/aiJobs & queue routing (AC-DW-07, AC-DW-10)', () => {
 });
 
 describe('TriggerJobDispatcher (AC-DW-06, AC-DW-07)', () => {
-  test('routes Premium and Free jobs with correct priority, concurrencyKey, tags, and single-run public token', async () => {
+  test('routes Premium and Free jobs with job-scoped idempotencyKey, no free concurrencyKey sub-queues, tags, and single-run public token', async () => {
     const triggerCalls: Array<{ taskId: string; payload: unknown; options: unknown }> = [];
     const tokenCalls: Array<{
       scopes: { read: { runs: string[] } };
@@ -131,7 +131,7 @@ describe('TriggerJobDispatcher (AC-DW-06, AC-DW-07)', () => {
       taskId: 'board-ai-generate',
       payload: { prompt: 'System architecture' },
       options: {
-        idempotencyKey: 'idem-prem-1',
+        idempotencyKey: 'job:job_prem_1',
         queue: 'ai-premium',
         priority: 300,
         tags: ['owner:org_pro_1', 'job:job_prem_1', 'task:board-ai-generate'],
@@ -149,7 +149,7 @@ describe('TriggerJobDispatcher (AC-DW-06, AC-DW-07)', () => {
     });
     expect(tokenCalls[0].scopes.read.runs).toHaveLength(1);
 
-    // Free diagram task -> ai-free, priority 0, concurrencyKey free:<ownerId>
+    // Free diagram task -> ai-free, priority 0, NO per-owner concurrencyKey (Postgres enforces <=2/owner; ai-free enforces global 4-slot cap)
     const freeResult = await dispatcher.enqueueJob({
       jobId: 'job_free_1',
       taskType: 'board-ai-cluster',
@@ -161,12 +161,12 @@ describe('TriggerJobDispatcher (AC-DW-06, AC-DW-07)', () => {
 
     expect(freeResult.queueName).toBe('ai-free');
     expect(triggerCalls[1].options).toEqual({
-      idempotencyKey: 'idem-free-1',
+      idempotencyKey: 'job:job_free_1',
       queue: 'ai-free',
       priority: 0,
-      concurrencyKey: 'free:user_free_42',
       tags: ['owner:user_free_42', 'job:job_free_1', 'task:board-ai-cluster'],
     });
+    expect((triggerCalls[1].options as Record<string, unknown>).concurrencyKey).toBeUndefined();
     expect(tokenCalls[1].scopes.read.runs).toEqual(['run_test_2']);
 
     // Image task -> ai-image with priority differentiating Premium vs Free
@@ -201,6 +201,35 @@ describe('TriggerJobDispatcher (AC-DW-06, AC-DW-07)', () => {
       status: 'FAILED',
       isTerminal: true,
       error: 'Upstream OpenRouter 503',
+    });
+  });
+
+  test('returns runId with publicAccessToken: null when createReadToken fails transiently instead of leaking run', async () => {
+    const mockSdk: TriggerSdkClient = {
+      trigger: async () => ({ id: 'run_saved_despite_token_err' }),
+      createPublicToken: async () => {
+        throw new Error('Trigger auth endpoint 503');
+      },
+      completeToken: async () => ({}),
+      cancelRun: async () => ({}),
+      retrieveRun: async () => ({ status: 'EXECUTING' }),
+    };
+
+    const dispatcher = new TriggerJobDispatcher({ sdk: mockSdk });
+    const res = await dispatcher.enqueueJob({
+      jobId: 'job_tok_err_1',
+      taskType: 'board-ai-generate',
+      idempotencyKey: 'client-key-1',
+      ownerId: 'org_a',
+      isPremium: true,
+      payload: { prompt: 'hello' },
+    });
+
+    expect(res).toEqual({
+      mode: 'trigger',
+      runId: 'run_saved_despite_token_err',
+      queueName: 'ai-premium',
+      publicAccessToken: null,
     });
   });
 });
@@ -329,6 +358,70 @@ describe('LocalAsyncJobDispatcher & fallback factory (AC-DW-09)', () => {
     await dispatcher.cancelRun(enqueued.runId!);
     const status = await dispatcher.waitForRun(enqueued.runId!);
     expect(status).toEqual({ status: 'CANCELED', isTerminal: true });
+  });
+
+  test('cancelRun before Waitpoint creation never hangs and runsById prunes settled runs beyond cap', async () => {
+    const dispatcher = new LocalAsyncJobDispatcher({
+      useGlobalRegistry: false,
+      maxTrackedRuns: 15,
+    });
+
+    // 1. Pre-canceled waitpoint resolves immediately with canceled: true
+    let releaseHandler!: () => void;
+    const handlerGate = new Promise<void>((r) => {
+      releaseHandler = r;
+    });
+    let waitpointOutcome: { ok: boolean; canceled?: boolean } | null = null;
+
+    dispatcher.registerHandler('board-ai-generate', async (_payload, ctx) => {
+      await handlerGate;
+      const wp = ctx.createWaitpointToken();
+      waitpointOutcome = await wp.waitForDecision();
+    });
+
+    const preCancel = await dispatcher.enqueueJob({
+      jobId: 'job_precancel',
+      taskType: 'board-ai-generate',
+      idempotencyKey: 'idem-precancel',
+      ownerId: 'user_1',
+      isPremium: false,
+      payload: {},
+    });
+    await dispatcher.cancelRun(preCancel.runId!);
+    releaseHandler();
+    const preStatus = await dispatcher.waitForRun(preCancel.runId!);
+    expect(preStatus?.status).toBe('CANCELED');
+    // Handler either exited before starting or got canceled immediately at waitpoint
+    if (waitpointOutcome) {
+      expect(waitpointOutcome).toMatchObject({ ok: false, canceled: true });
+    }
+
+    // Also direct createLocalWaitpointToken on an already-canceled runId resolves immediately
+    const directWp = dispatcher.createLocalWaitpointToken(preCancel.runId!);
+    const directOutcome = await directWp.waitForDecision();
+    expect(directOutcome.ok).toBe(false);
+    if (!directOutcome.ok) {
+      expect(directOutcome.canceled).toBe(true);
+    }
+
+    // 2. Settled runs beyond maxTrackedRuns are pruned automatically
+    dispatcher.registerHandler('asset-generate-image', async () => ({ ok: true }));
+    const runIds: string[] = [];
+    for (let i = 0; i < 25; i += 1) {
+      const r = await dispatcher.enqueueJob({
+        jobId: `job_prune_${i}`,
+        taskType: 'asset-generate-image',
+        idempotencyKey: `idem_prune_${i}`,
+        ownerId: 'user_1',
+        isPremium: true,
+        payload: {},
+      });
+      runIds.push(r.runId!);
+    }
+    for (const id of runIds) {
+      await dispatcher.waitForRun(id);
+    }
+    expect(dispatcher.getTrackedRunCount()).toBeLessThanOrEqual(15);
   });
 });
 

@@ -171,17 +171,31 @@ export async function resolveBuiltInAiDraftContext(
           ''
         ).trim() || undefined;
 
+  const isApiToken = scope.authType === 'api_token';
+  if (isApiToken && requestedOwnerId && requestedOwnerId !== scope.dataOwnerId) {
+    return {
+      ok: false,
+      response: context.json({ error: 'Forbidden', code: 'forbidden' }, 403),
+    };
+  }
+
   const boardId = normalizeBoardId(rawBoardId);
   const access = await resolveAccess({
     boardId,
     actor: scope,
-    requestedOwnerId,
-    shareToken,
+    requestedOwnerId: isApiToken ? scope.dataOwnerId : requestedOwnerId,
+    shareToken: isApiToken ? undefined : shareToken,
   });
   if (!access.ok) {
     return {
       ok: false,
       response: context.json({ error: access.error, code: access.code }, access.status),
+    };
+  }
+  if (isApiToken && access.boardOwnerId !== scope.dataOwnerId) {
+    return {
+      ok: false,
+      response: context.json({ error: 'Forbidden', code: 'forbidden' }, 403),
     };
   }
   if (!canPerformBoardAction(access.role, 'ai')) {
@@ -191,10 +205,11 @@ export async function resolveBuiltInAiDraftContext(
     };
   }
 
+  const forceDraftForApiToken = isApiToken && !scope.apiTokenAllowDirectWrite;
   const activeHumanPeers = roomManager.getActiveHumanPeerCount(access.boardOwnerId, boardId);
   const policy = evaluateBuiltInAiDraftPolicy({
     activeHumanPeers,
-    preferDraft: body.preferDraft === true,
+    preferDraft: body.preferDraft === true || forceDraftForApiToken,
   });
 
   if (!policy.routeToDraft) {
@@ -202,11 +217,17 @@ export async function resolveBuiltInAiDraftContext(
   }
 
   // Enforce Free-tier active draft quota BEFORE consuming OpenRouter AI credits.
-  const rlsCtx = buildRlsContextFromAuth(scope, {
-    ownerId: access.boardOwnerId,
-    orgRole: access.role,
-    shareToken,
-  });
+  const rlsCtx = isApiToken
+    ? {
+        ownerId: access.boardOwnerId,
+        actorUserId: scope.actorUserId,
+        systemBypass: true,
+      }
+    : buildRlsContextFromAuth(scope, {
+        ownerId: access.boardOwnerId,
+        orgRole: access.role,
+        shareToken,
+      });
   const activeDraftCount = await draftService.countActiveDrafts(
     access.boardOwnerId,
     boardId,
@@ -361,11 +382,18 @@ export async function saveBuiltInAiDraft(params: {
     savedAt: new Date().toISOString(),
   };
 
-  const rlsCtx = buildRlsContextFromAuth(params.scope, {
-    ownerId: params.access.boardOwnerId,
-    orgRole: params.access.role,
-    shareToken: params.shareToken,
-  });
+  const isApiToken = params.scope.authType === 'api_token';
+  const rlsCtx = isApiToken
+    ? {
+        ownerId: params.access.boardOwnerId,
+        actorUserId: params.scope.actorUserId,
+        systemBypass: true,
+      }
+    : buildRlsContextFromAuth(params.scope, {
+        ownerId: params.access.boardOwnerId,
+        orgRole: params.access.role,
+        shareToken: params.shareToken,
+      });
 
   const created = await draftService.createDraft({
     boardOwnerId: params.access.boardOwnerId,
@@ -377,9 +405,9 @@ export async function saveBuiltInAiDraft(params: {
     title: params.title,
     summary: params.summary,
     status: 'ready_for_review',
-    actorType: 'ai_builtin',
+    actorType: isApiToken ? 'mcp_agent' : 'ai_builtin',
     actorUserId: params.scope.actorUserId,
-    actorName: 'Cattenbox AI',
+    actorName: isApiToken ? params.scope.apiTokenName || 'MCP Agent' : 'Cattenbox AI',
     maxActiveDrafts: params.access.entitlements.maxActiveDrafts,
     rlsCtx,
   });
@@ -570,14 +598,22 @@ export async function enforceAiBoardPermission(
         ? body.shareToken.trim()
         : (context.req.query('share') ?? context.req.query('shareToken') ?? context.req.header('x-share-token') ?? '').trim() || undefined;
 
+    const isApiToken = scope.authType === 'api_token';
+    if (isApiToken && requestedOwnerId && requestedOwnerId !== scope.dataOwnerId) {
+      return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+    }
+
     const access = await resolveAccess({
       boardId: normalizeBoardId(rawBoardId),
       actor: scope,
-      requestedOwnerId,
-      shareToken,
+      requestedOwnerId: isApiToken ? scope.dataOwnerId : requestedOwnerId,
+      shareToken: isApiToken ? undefined : shareToken,
     });
     if (!access.ok) {
       return context.json({ error: access.error, code: access.code }, access.status);
+    }
+    if (isApiToken && access.boardOwnerId !== scope.dataOwnerId) {
+      return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
     }
     if (!canPerformBoardAction(access.role, 'ai')) {
       return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
@@ -857,12 +893,13 @@ export function createAiClusterHandler(deps: CanvasAiDeps = {}) {
       }
 
       if (asyncMode) {
+        if (!draftCtx.boardId) {
+          return context.json({ error: 'boardId is required for async clustering' }, 400);
+        }
         const projectId = normalizeProjectId(typeof body.projectId === 'string' ? body.projectId : undefined);
-        const shareToken = draftCtx.routeToDraft
-          ? (draftCtx.shareToken ?? null)
-          : typeof body.shareToken === 'string' && body.shareToken.trim()
-            ? body.shareToken.trim()
-            : null;
+        const forceDraftForApiToken =
+          auth.scope.authType === 'api_token' && !auth.scope.apiTokenAllowDirectWrite;
+        const effectivePreferDraft = body.preferDraft === true || forceDraftForApiToken;
         const clusterPayloadItems: BoardAiClusterItem[] = items.map((item) => ({
           id: item.id,
           type: item.type ?? 'sticky',
@@ -880,8 +917,7 @@ export function createAiClusterHandler(deps: CanvasAiDeps = {}) {
             projectId,
             boardId: draftCtx.boardId,
             boardOwnerId: draftCtx.access?.boardOwnerId ?? null,
-            shareToken,
-            preferDraft: body.preferDraft === true,
+            preferDraft: effectivePreferDraft,
             ...(typeof body.language === 'string' ? { language: body.language } : {}),
             items: clusterPayloadItems,
           },
@@ -892,7 +928,13 @@ export function createAiClusterHandler(deps: CanvasAiDeps = {}) {
           totalSteps: 3,
           inputSummary: `Cluster ${items.length} canvas items`,
           stepArtifacts: {
-            preferDraft: body.preferDraft === true,
+            preferDraft: effectivePreferDraft,
+            ...(forceDraftForApiToken
+              ? {
+                  actorType: 'mcp_agent',
+                  actorName: auth.scope.apiTokenName || 'MCP Agent',
+                }
+              : {}),
             language: typeof body.language === 'string' ? body.language : null,
           },
           aiJobService: deps.aiJobService,
@@ -1059,12 +1101,19 @@ export function createAiSynthesizeArticleHandler(deps: CanvasAiDeps = {}) {
       }
 
       if (asyncMode) {
+        const forceDraftForApiToken =
+          auth.scope.authType === 'api_token' && !auth.scope.apiTokenAllowDirectWrite;
+        if (forceDraftForApiToken && !draftCtx.boardId) {
+          return context.json(
+            {
+              error: 'API token requires allowDirectWrite for direct workspace creation',
+              code: 'direct_write_disabled',
+            },
+            403,
+          );
+        }
+        const effectivePreferDraft = body.preferDraft === true || forceDraftForApiToken;
         const projectId = normalizeProjectId(typeof body.projectId === 'string' ? body.projectId : undefined);
-        const shareToken = draftCtx.routeToDraft
-          ? (draftCtx.shareToken ?? null)
-          : typeof body.shareToken === 'string' && body.shareToken.trim()
-            ? body.shareToken.trim()
-            : null;
         return enqueueAsyncAiJob({
           context,
           scope: auth.scope,
@@ -1077,8 +1126,7 @@ export function createAiSynthesizeArticleHandler(deps: CanvasAiDeps = {}) {
             projectId,
             boardId: draftCtx.boardId,
             boardOwnerId: draftCtx.access?.boardOwnerId ?? null,
-            shareToken,
-            preferDraft: body.preferDraft === true,
+            preferDraft: effectivePreferDraft,
             ...(typeof body.language === 'string' ? { language: body.language } : {}),
             ...(boardName ? { boardName } : {}),
             ...(instruction ? { instruction } : {}),
@@ -1096,7 +1144,13 @@ export function createAiSynthesizeArticleHandler(deps: CanvasAiDeps = {}) {
           totalSteps: 3,
           inputSummary: (boardName || instruction || nodes[0]?.title || 'Synthesize article').slice(0, 200),
           stepArtifacts: {
-            preferDraft: body.preferDraft === true,
+            preferDraft: effectivePreferDraft,
+            ...(forceDraftForApiToken
+              ? {
+                  actorType: 'mcp_agent',
+                  actorName: auth.scope.apiTokenName || 'MCP Agent',
+                }
+              : {}),
             language: typeof body.language === 'string' ? body.language : null,
           },
           aiJobService: deps.aiJobService,
@@ -1265,12 +1319,19 @@ export function createAiSelectionToDiagramHandler(deps: CanvasAiDeps = {}) {
       }
 
       if (asyncMode) {
+        const forceDraftForApiToken =
+          auth.scope.authType === 'api_token' && !auth.scope.apiTokenAllowDirectWrite;
+        if (forceDraftForApiToken && !draftCtx.boardId) {
+          return context.json(
+            {
+              error: 'API token requires allowDirectWrite for direct workspace creation',
+              code: 'direct_write_disabled',
+            },
+            403,
+          );
+        }
+        const effectivePreferDraft = body.preferDraft === true || forceDraftForApiToken;
         const projectId = normalizeProjectId(typeof body.projectId === 'string' ? body.projectId : undefined);
-        const shareToken = draftCtx.routeToDraft
-          ? (draftCtx.shareToken ?? null)
-          : typeof body.shareToken === 'string' && body.shareToken.trim()
-            ? body.shareToken.trim()
-            : null;
         return enqueueAsyncAiJob({
           context,
           scope: auth.scope,
@@ -1283,8 +1344,7 @@ export function createAiSelectionToDiagramHandler(deps: CanvasAiDeps = {}) {
             projectId,
             boardId: draftCtx.boardId,
             boardOwnerId: draftCtx.access?.boardOwnerId ?? null,
-            shareToken,
-            preferDraft: body.preferDraft === true,
+            preferDraft: effectivePreferDraft,
             ...(typeof body.language === 'string' ? { language: body.language } : {}),
             text: text.slice(0, 8000),
             ...(diagramType ? { diagramType } : {}),
@@ -1296,7 +1356,13 @@ export function createAiSelectionToDiagramHandler(deps: CanvasAiDeps = {}) {
           totalSteps: 3,
           inputSummary: text.slice(0, 200),
           stepArtifacts: {
-            preferDraft: body.preferDraft === true,
+            preferDraft: effectivePreferDraft,
+            ...(forceDraftForApiToken
+              ? {
+                  actorType: 'mcp_agent',
+                  actorName: auth.scope.apiTokenName || 'MCP Agent',
+                }
+              : {}),
             diagramType: diagramType ?? null,
             language: typeof body.language === 'string' ? body.language : null,
           },

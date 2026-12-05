@@ -7,6 +7,8 @@ import {
   FREE_MAX_CONCURRENT_AI_JOBS,
   createAiJobService,
   createInMemoryAiJobRepository,
+  scopeAiJobIdempotencyKey,
+  withAiJobLock,
 } from '../server/aiJobs';
 import {
   clearClerkWorkspacePremiumCacheForTests,
@@ -51,10 +53,16 @@ describe('0018_ai_jobs migration & journal contract', () => {
     expect(sqlText).toContain('ALTER TABLE "board_drafts" ADD COLUMN IF NOT EXISTS "source_job_id" text');
     expect(sqlText).toContain('board_drafts_source_job_idx');
     expect(sqlText).toContain('ALTER TABLE "ai_jobs" ENABLE ROW LEVEL SECURITY');
+    expect(sqlText).not.toMatch(/ON\s+"ai_jobs"\s+FOR\s+ALL/i);
+    expect(sqlText).toContain('ON "ai_jobs" FOR SELECT');
+    expect(sqlText).toContain('ON "ai_jobs" FOR INSERT');
+    expect(sqlText).toContain('ON "ai_jobs" FOR UPDATE');
+    expect(sqlText).toContain('ON "ai_jobs" FOR DELETE');
     expect(sqlText).toContain('public.can_access_workspace(owner_id, \'view\')');
     expect(sqlText).toContain('public.can_access_board(board_owner_id, board_id, \'view\')');
     expect(sqlText).toContain('public.can_access_workspace(owner_id, \'edit\')');
     expect(sqlText).toContain('public.can_access_board(board_owner_id, board_id, \'edit\')');
+    expect(sqlText).toContain('public.can_access_workspace(owner_id, \'owner\')');
   });
 
   test('drizzle/meta/_journal.json registers 0018_ai_jobs at idx 18', () => {
@@ -306,11 +314,88 @@ describe('AC-DW-02: idempotent reservation & atomic quota pre-charge', () => {
       expect(dbPrem.ok).toBe(true);
       if (dbPrem.ok) {
         expect(dbPrem.job.charged).toBe(false);
+        expect(dbPrem.effectiveIsPremium).toBe(true);
+        expect(dbPrem.job.queueName).toBe('ai-premium');
       }
     }
 
     expect(repo.getBilling('user_claim_prem').aiCount).toBe(0);
     expect(repo.getBilling('org_db_premium').aiCount).toBe(0);
+  });
+
+  test('isolates idempotency keys by actor userId & taskType inside the same org and releases key on dispatch_failed', async () => {
+    const repo = createInMemoryAiJobRepository({
+      initialBilling: [{ userId: 'org_shared', aiCount: 0, aiLimit: 10, extraCredits: 0 }],
+    });
+    const service = createAiJobService(repo);
+
+    // Member A and Member B in the same org send identical Idempotency-Key -> distinct jobs
+    const [memA, memB] = await Promise.all([
+      service.reserveAndChargeAiJob({
+        idempotencyKey: 'same-client-key',
+        ownerId: 'org_shared',
+        userId: 'user_alice',
+        taskType: 'board-ai-generate',
+        isPremium: false,
+      }),
+      service.reserveAndChargeAiJob({
+        idempotencyKey: 'same-client-key',
+        ownerId: 'org_shared',
+        userId: 'user_bob',
+        taskType: 'board-ai-generate',
+        isPremium: false,
+      }),
+    ]);
+
+    expect(memA.ok && !memA.deduplicated).toBe(true);
+    expect(memB.ok && !memB.deduplicated).toBe(true);
+    if (memA.ok && memB.ok) {
+      expect(memA.job.jobId).not.toBe(memB.job.jobId);
+      expect(memA.job.idempotencyKey).toBe(
+        scopeAiJobIdempotencyKey('user_alice', 'board-ai-generate', 'same-client-key'),
+      );
+      expect(memB.job.idempotencyKey).toBe(
+        scopeAiJobIdempotencyKey('user_bob', 'board-ai-generate', 'same-client-key'),
+      );
+    }
+
+    // Same member sending same Idempotency-Key for a different taskType -> distinct job
+    const diffTask = await service.reserveAndChargeAiJob({
+      idempotencyKey: 'same-client-key',
+      ownerId: 'org_shared',
+      userId: 'user_alice',
+      taskType: 'board-ai-cluster',
+      isPremium: false,
+      maxFreeConcurrentJobs: 5,
+    });
+    expect(diffTask.ok && !diffTask.deduplicated).toBe(true);
+    if (memA.ok && diffTask.ok) {
+      expect(diffTask.job.jobId).not.toBe(memA.job.jobId);
+    }
+
+    // dispatch_failed renames idempotency_key so retrying with identical client key creates a fresh job
+    if (memA.ok) {
+      const refunded = await service.refundJobOnce(memA.job.jobId, {
+        errorCode: 'dispatch_failed',
+        errorMessage: 'Trigger Cloud 503',
+      });
+      expect(refunded.refunded).toBe(true);
+      expect(refunded.job?.idempotencyKey).toContain(':dispatch_failed:');
+
+      const retry = await service.reserveAndChargeAiJob({
+        idempotencyKey: 'same-client-key',
+        ownerId: 'org_shared',
+        userId: 'user_alice',
+        taskType: 'board-ai-generate',
+        isPremium: false,
+        maxFreeConcurrentJobs: 5,
+      });
+      expect(retry.ok && !retry.deduplicated).toBe(true);
+      if (retry.ok) {
+        expect(retry.job.jobId).not.toBe(memA.job.jobId);
+        expect(retry.job.status).toBe('queued');
+      }
+    }
   });
 });
 
@@ -451,6 +536,121 @@ describe('AC-DW-03: atomic CAS refundJobOnce', () => {
     expect(attemptedRefund.job?.status).toBe('completed');
     expect(attemptedRefund.job?.refundedAt).toBeNull();
     expect(repo.getBilling('user_free').aiCount).toBe(1);
+  });
+
+  test('P0 billing exploit guard: NEVER refunds once output was committed (waiting_review OR Round 1 running)', async () => {
+    const repo = createInMemoryAiJobRepository({
+      initialBilling: [{ userId: 'user_free', aiCount: 0, aiLimit: 10, extraCredits: 0 }],
+    });
+    const service = createAiJobService(repo);
+
+    // Case 1: waiting_review job canceled -> NO credit refund, transitions cleanly to canceled
+    const j1 = await service.reserveAndChargeAiJob({
+      idempotencyKey: 'idem-exploit-wait',
+      ownerId: 'user_free',
+      userId: 'user_free',
+      boardOwnerId: 'user_free',
+      boardId: 'board-1',
+      taskType: 'board-ai-generate',
+      isPremium: false,
+    });
+    expect(j1.ok).toBe(true);
+    if (!j1.ok) return;
+    expect(repo.getBilling('user_free').aiCount).toBe(1);
+
+    await service.recordJobCommit(j1.job.jobId, {
+      commitKey: 'commit-r0',
+      status: 'waiting_review',
+      draftId: 'drf_paid_1',
+      waitpointTokenId: 'wpt_paid_1',
+      resultRef: { committedMode: 'draft', draftId: 'drf_paid_1' },
+    });
+
+    const cancelWaiting = await service.refundJobOnce(j1.job.jobId, {
+      errorCode: 'user_canceled',
+      targetStatus: 'canceled',
+    });
+    expect(cancelWaiting.refunded).toBe(false);
+    expect(cancelWaiting.job?.status).toBe('canceled');
+    expect(cancelWaiting.job?.refundedAt).toBeNull();
+    expect(repo.getBilling('user_free').aiCount).toBe(1);
+
+    // Case 2: Round 1 revision running (status='running', draftId != null, revisionCount=1) -> NO credit refund!
+    const j2 = await service.reserveAndChargeAiJob({
+      idempotencyKey: 'idem-exploit-rev1',
+      ownerId: 'user_free',
+      userId: 'user_free',
+      boardOwnerId: 'user_free',
+      boardId: 'board-1',
+      taskType: 'board-ai-generate',
+      isPremium: false,
+    });
+    expect(j2.ok).toBe(true);
+    if (!j2.ok) return;
+    expect(repo.getBilling('user_free').aiCount).toBe(2);
+
+    await service.recordJobCommit(j2.job.jobId, {
+      commitKey: 'commit-j2-r0',
+      status: 'waiting_review',
+      draftId: 'drf_paid_2',
+      waitpointTokenId: 'wpt_paid_2',
+      resultRef: { committedMode: 'draft', draftId: 'drf_paid_2' },
+    });
+    const consumed = await service.consumeWaitpointForRevision(j2.job.jobId, 'wpt_paid_2');
+    expect(consumed.ok).toBe(true);
+
+    const failRev1 = await service.refundJobOnce(j2.job.jobId, {
+      errorCode: 'openrouter_503',
+      errorMessage: 'Revision failed',
+    });
+    expect(failRev1.refunded).toBe(false);
+    expect(failRev1.job?.status).toBe('failed');
+    expect(failRev1.job?.refundedAt).toBeNull();
+    expect(repo.getBilling('user_free').aiCount).toBe(2);
+  });
+
+  test('rollbackWaitpointConsumption restores waiting_review state and withAiJobLock serializes concurrent ops', async () => {
+    const repo = createInMemoryAiJobRepository();
+    const service = createAiJobService(repo);
+    const res = await service.reserveAndChargeAiJob({
+      idempotencyKey: 'idem-rb-1',
+      ownerId: 'org_a',
+      userId: 'user_a',
+      taskType: 'board-ai-generate',
+      isPremium: true,
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+
+    await service.recordJobCommit(res.job.jobId, {
+      commitKey: 'ck-r0',
+      status: 'waiting_review',
+      draftId: 'drf_rb',
+      waitpointTokenId: 'wpt_rb_0',
+      resultRef: { committedMode: 'draft', draftId: 'drf_rb' },
+    });
+    const consumed = await service.consumeWaitpointForRevision(res.job.jobId, 'wpt_rb_0');
+    expect(consumed.ok).toBe(true);
+
+    const rolledBack = await service.rollbackWaitpointConsumption(res.job.jobId, 'wpt_rb_0');
+    expect(rolledBack?.status).toBe('waiting_review');
+    expect(rolledBack?.waitpointTokenId).toBe('wpt_rb_0');
+    expect(rolledBack?.revisionCount).toBe(0);
+
+    // Per-jobId mutex serializes concurrent work strictly in FIFO order
+    const order: string[] = [];
+    await Promise.all([
+      withAiJobLock('job_mutex_test', async () => {
+        order.push('start-1');
+        await new Promise((r) => setTimeout(r, 15));
+        order.push('end-1');
+      }),
+      withAiJobLock('job_mutex_test', async () => {
+        order.push('start-2');
+        order.push('end-2');
+      }),
+    ]);
+    expect(order).toEqual(['start-1', 'end-1', 'start-2', 'end-2']);
   });
 });
 
@@ -851,12 +1051,13 @@ if (LIVE_DB_URL) {
         });
         expect(viewer).toEqual({ sel: 1, upd: 0 });
 
-        // Board editor can SELECT and UPDATE
+        // External board editor can SELECT, but CANNOT UPDATE another workspace's billing row!
         const editor = await runAs('user_ai_editor', async () => {
-          const upd = await rlsClient!.query("UPDATE ai_jobs SET step_label = 'ok' WHERE job_id = 'job_rls_1' RETURNING job_id");
-          return upd.rowCount;
+          const sel = await rlsClient!.query("SELECT job_id FROM ai_jobs WHERE job_id = 'job_rls_1'");
+          const upd = await rlsClient!.query("UPDATE ai_jobs SET step_label = 'hacked' WHERE job_id = 'job_rls_1' RETURNING job_id");
+          return { sel: sel.rows.length, upd: upd.rowCount };
         });
-        expect(editor).toBe(1);
+        expect(editor).toEqual({ sel: 1, upd: 0 });
       } finally {
         if (rlsClient) await rlsClient.end().catch(() => {});
         await admin.end().catch(() => {});

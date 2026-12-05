@@ -661,13 +661,54 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
       );
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
-      const permissionError = await enforceAiBoardPermission(
-        context,
-        auth.scope,
-        body,
-        accessService.resolveBoardAccess,
-      );
-      if (permissionError) return permissionError;
+      if (auth.scope.authType === 'api_token' && !auth.scope.apiTokenAllowDirectWrite) {
+        return context.json(
+          {
+            error: 'API token requires allowDirectWrite for direct workspace creation',
+            code: 'direct_write_disabled',
+          },
+          403,
+        );
+      }
+
+      const rawBoardId = typeof body.boardId === 'string' ? body.boardId.trim() : '';
+      let targetBoardId: string | null = null;
+      let targetBoardOwnerId: string | null = null;
+
+      if (rawBoardId) {
+        const requestedOwnerId = readRequestedOwnerId(context, body);
+        const shareToken = readShareToken(context, body);
+        const isApiToken = auth.scope.authType === 'api_token';
+        if (isApiToken && requestedOwnerId && requestedOwnerId !== auth.scope.dataOwnerId) {
+          return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+        }
+        const normalizedBoardId = normalizeBoardId(rawBoardId);
+        const access = await accessService.resolveBoardAccess({
+          boardId: normalizedBoardId,
+          actor: auth.scope,
+          requestedOwnerId: isApiToken ? auth.scope.dataOwnerId : requestedOwnerId,
+          shareToken: isApiToken ? undefined : shareToken,
+        });
+        if (!access.ok) {
+          return context.json({ error: access.error, code: access.code }, access.status);
+        }
+        if (isApiToken && access.boardOwnerId !== auth.scope.dataOwnerId) {
+          return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+        }
+        if (!canPerformBoardAction(access.role, 'ai')) {
+          return context.json({ error: 'Forbidden', code: 'forbidden' }, 403);
+        }
+        targetBoardId = normalizedBoardId;
+        targetBoardOwnerId = access.boardOwnerId;
+      } else {
+        const permissionError = await enforceAiBoardPermission(
+          context,
+          auth.scope,
+          body,
+          accessService.resolveBoardAccess,
+        );
+        if (permissionError) return permissionError;
+      }
 
       const userId = auth.scope.dataOwnerId;
       const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
@@ -689,10 +730,6 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
       }
 
       if (asyncMode) {
-        const targetBoardId =
-          typeof body.boardId === 'string' && body.boardId.trim()
-            ? normalizeBoardId(body.boardId)
-            : null;
         return enqueueAsyncAiJob({
           context,
           scope: auth.scope,
@@ -704,13 +741,13 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
             workspaceId,
             projectId,
             boardId: targetBoardId,
-            boardOwnerId: null,
+            boardOwnerId: targetBoardOwnerId,
             ...(typeof body.language === 'string' ? { language: body.language } : {}),
             prompt,
             agentId: agentId ?? null,
           },
           boardId: targetBoardId,
-          boardOwnerId: null,
+          boardOwnerId: targetBoardOwnerId,
           workspaceId,
           projectId,
           totalSteps: 3,

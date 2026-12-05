@@ -11,10 +11,11 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { logger } from './logger';
 import { rateLimit, readTrustedProxyHops } from './rateLimit';
-import { DOCUMENT_BODY_LIMIT, requestBodyLimit } from './bodyLimits';
+import { requestBodyLimit } from './bodyLimits';
 import { securityHeaders } from './securityHeaders';
 import { aiUsageRefund, jobDispatcher } from './lib/services';
 import { LocalAsyncJobDispatcher } from './jobs/dispatcher';
+import { INTERNAL_SIGNATURE_HEADER, INTERNAL_TIMESTAMP_HEADER } from './jobs/internalAuth';
 import {
   createEphemeralLocalInternalSecret,
   createLocalInternalApiFromRoutes,
@@ -297,10 +298,17 @@ export function createApp(options: CreateAppOptions = {}) {
 
   // General rate limit: 200 requests per minute; HMAC-authenticated internal worker callbacks
   // use a dedicated generous bucket so shared Trigger.dev NAT IPs are never throttled.
+  // Fast-reject unauthenticated /internal/* requests BEFORE rate limiting or buffering request bodies.
+  const INTERNAL_BODY_LIMIT = 12 * 1024 * 1024;
   const publicGeneralRateLimit = rateLimit({ windowMs: 60_000, max: 200 });
   const internalCallbackRateLimit = rateLimit({ windowMs: 60_000, max: 2000 });
   app.use('*', (c, next) => {
     if (isInternalApiPath(c.req.path)) {
+      const ts = c.req.header(INTERNAL_TIMESTAMP_HEADER)?.trim();
+      const sig = c.req.header(INTERNAL_SIGNATURE_HEADER)?.trim();
+      if (!ts || !sig) {
+        return c.json({ error: 'Missing internal authentication headers' }, 401);
+      }
       return internalCallbackRateLimit(c, next);
     }
     return publicGeneralRateLimit(c, next);
@@ -308,11 +316,18 @@ export function createApp(options: CreateAppOptions = {}) {
 
   // Reject oversized bodies before any handler buffers them.
   const internalBodyLimit = bodyLimit({
-    maxSize: DOCUMENT_BODY_LIMIT,
-    onError: (c) => c.json({ error: 'payload_too_large', maxBytes: DOCUMENT_BODY_LIMIT }, 413),
+    maxSize: INTERNAL_BODY_LIMIT,
+    onError: (c) => c.json({ error: 'payload_too_large', maxBytes: INTERNAL_BODY_LIMIT }, 413),
   });
   app.use('*', (c, next) => {
     if (isInternalApiPath(c.req.path)) {
+      const contentLengthHeader = c.req.header('content-length');
+      if (contentLengthHeader) {
+        const declaredLength = Number(contentLengthHeader);
+        if (Number.isFinite(declaredLength) && declaredLength > INTERNAL_BODY_LIMIT) {
+          return c.json({ error: 'payload_too_large', maxBytes: INTERNAL_BODY_LIMIT }, 413);
+        }
+      }
       return internalBodyLimit(c, next);
     }
     return requestBodyLimit(c, next);
