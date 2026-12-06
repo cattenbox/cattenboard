@@ -59,7 +59,7 @@ import { createCollaborationRoutes } from '../../server/routes/collaboration';
 import { createInternalAiJobsRoutes } from '../../server/routes/internalAiJobs';
 import { createMcpRoutes, type McpWorkspaceBackend } from '../../server/routes/mcp';
 import { createWsTicketStore } from '../../server/wsTicket';
-import type { OpenRouterChatInput, OpenRouterChatResult } from '../../trigger/lib/openRouterClient';
+import type { AiGatewayChatRequest, AiGatewayChatResult } from '../../trigger/lib/aiGatewayClient';
 import type { BoardRole, ShareLinkRole } from '../../shared/collaboration';
 import type { BoardShape, BoardSnapshot } from '../../src/types';
 
@@ -825,7 +825,7 @@ app.get('/api/billing/status', async (c) => {
   });
 });
 
-// Controllable deterministic OpenRouter latch for Playwright Durable AI E2E tests (zero waitForTimeout!)
+// Controllable deterministic Neon AI Gateway latch for Playwright Durable AI E2E tests (zero waitForTimeout!)
 let aiGateHeld = false;
 let aiGateCallCount = 0;
 let aiGateLastUserPrompt = '';
@@ -955,7 +955,10 @@ app.get('/api/agents', async (c) => {
 
 // Deterministic offline AI stub so E2E tests exercise the REAL Draft routing & merge logic!
 const e2eAiDeps: CanvasAiDeps = {
-  getApiKey: () => 'e2e-deterministic-ai-key',
+  getGatewayConfig: () => ({
+    baseUrl: 'https://e2e-gateway.ai.c-5.ap-southeast-1.aws.neon.tech',
+    token: 'nt_test_e2e_deterministic_key',
+  }),
   moderate: async () => 'allow',
   enforceUsage: async () => undefined,
   resolveGenerationAgent: async (_userId, agentId) => ({
@@ -965,7 +968,7 @@ const e2eAiDeps: CanvasAiDeps = {
     prompt: 'Generate structured diagrams.',
     layout: 'generic',
   }),
-  callOpenRouter: async (context, init) => {
+  callAiGateway: async (context, init) => {
     const reqPath = context.req.path;
     let payload: unknown;
 
@@ -1143,8 +1146,8 @@ const mcpBackend: McpWorkspaceBackend = {
   },
 };
 
-// Deterministic offline OpenRouter handler used by both local durable runners & legacy sync routes.
-const e2eCallOpenRouterChat = async (input: OpenRouterChatInput): Promise<OpenRouterChatResult> => {
+// Deterministic offline Neon AI Gateway handler used by both local durable runners & legacy sync routes.
+const e2eCallAiGatewayChat = async (input: AiGatewayChatRequest): Promise<AiGatewayChatResult> => {
   const sys = input.messages.find((m) => m.role === 'system')?.content ?? '';
   const userContent = input.messages.find((m) => m.role === 'user')?.content ?? '';
   aiGateCallCount += 1;
@@ -1222,7 +1225,7 @@ const e2eCallOpenRouterChat = async (input: OpenRouterChatInput): Promise<OpenRo
 
   return {
     content: JSON.stringify(payload),
-    model: 'google/gemini-2.5-flash',
+    model: 'gemini-3-flash',
   };
 };
 
@@ -1275,7 +1278,7 @@ registerAllLocalJobRunners({
   api: createLocalInternalApiFromRoutes(internalAiJobsRoutes, {
     secret: localInternalSecret,
   }),
-  callOpenRouterChat: e2eCallOpenRouterChat,
+  callAiGatewayChat: e2eCallAiGatewayChat,
   retryBaseDelayMs: 1,
 });
 

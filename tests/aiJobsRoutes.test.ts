@@ -526,7 +526,10 @@ function createRouteHarness(options: {
       jobDispatcher: mockDisp.dispatcher,
       aiDeps: {
         moderate,
-        getApiKey: () => 'test-openrouter-key',
+        getGatewayConfig: () => ({
+          baseUrl: 'https://br-test-api.ai.c-5.ap-southeast-1.aws.neon.tech',
+          token: 'nt_test_jobs_route_key',
+        }),
       },
     }),
   );
@@ -543,7 +546,10 @@ function createRouteHarness(options: {
         moderate,
         draftService,
         roomManager,
-        getApiKey: () => 'test-openrouter-key',
+        getGatewayConfig: () => ({
+          baseUrl: 'https://br-test-api.ai.c-5.ap-southeast-1.aws.neon.tech',
+          token: 'nt_test_jobs_route_key',
+        }),
       },
     }),
   );

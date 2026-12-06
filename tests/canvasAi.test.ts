@@ -87,7 +87,12 @@ describe('mindmap diagram normalization and system prompt', () => {
 });
 
 describe('Selection-aware Canvas AI endpoints', () => {
-  function mockOpenRouterResponse(jsonPayload: unknown) {
+  const testGatewayConfig = () => ({
+    baseUrl: 'https://br-test-api.ai.c-5.ap-southeast-1.aws.neon.tech',
+    token: 'nt_test_canvas_ai',
+  });
+
+  function mockGatewayResponse(jsonPayload: unknown) {
     return async () =>
       new Response(
         JSON.stringify({
@@ -103,10 +108,10 @@ describe('Selection-aware Canvas AI endpoints', () => {
       '/boards/ai-cluster',
       createAiClusterHandler({
         authenticate: authed,
-        getApiKey: () => 'test-key',
+        getGatewayConfig: testGatewayConfig,
         moderate: async () => 'allow',
         enforceUsage: async () => undefined,
-        callOpenRouter: mockOpenRouterResponse({
+        callAiGateway: mockGatewayResponse({
           clusters: [
             { title: 'Onboarding UX', color: '#bfdbfe', itemIds: ['s1', 's2'] },
           ],
@@ -157,10 +162,10 @@ describe('Selection-aware Canvas AI endpoints', () => {
       '/boards/ai-synthesize-article',
       createAiSynthesizeArticleHandler({
         authenticate: authed,
-        getApiKey: () => 'test-key',
+        getGatewayConfig: testGatewayConfig,
         moderate: async () => 'allow',
         enforceUsage: async () => undefined,
-        callOpenRouter: mockOpenRouterResponse({
+        callAiGateway: mockGatewayResponse({
           title: 'Realtime Sync RFC',
           excerpt: 'Design for optimistic board synchronization.',
           markdown: '## Architecture\n\n- Client sends `baseRevision`\n- Server validates optimistic lock',
@@ -201,10 +206,10 @@ describe('Selection-aware Canvas AI endpoints', () => {
       '/articles/ai-selection-to-diagram',
       createAiSelectionToDiagramHandler({
         authenticate: authed,
-        getApiKey: () => 'test-key',
+        getGatewayConfig: testGatewayConfig,
         moderate: async () => 'allow',
         enforceUsage: async () => undefined,
-        callOpenRouter: mockOpenRouterResponse({
+        callAiGateway: mockGatewayResponse({
           name: 'Auth Pillars',
           type: 'mindmap',
           root: {

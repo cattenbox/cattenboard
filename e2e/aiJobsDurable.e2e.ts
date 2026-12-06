@@ -305,7 +305,7 @@ test.describe('Trigger.dev v4 Durable AI Jobs Browser E2E (AC-DW-04, AC-DW-05, C
       await expect(capsule).toBeVisible({ timeout: 10_000 });
       await expect(capsule).toHaveAttribute('data-status', /queued|running/, { timeout: 10_000 });
 
-      // Release the OpenRouter gate -> capsule transitions cleanly to waiting_review with Review Draft CTA
+      // Release the AI gateway gate -> capsule transitions cleanly to waiting_review with Review Draft CTA
       await setAiGate('release');
       await expect(capsule).toHaveAttribute('data-status', 'waiting_review', { timeout: 15_000 });
       const reviewBtn = capsule.locator('[data-testid="ai-job-review-draft-button"]');

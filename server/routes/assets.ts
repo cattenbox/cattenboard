@@ -14,8 +14,20 @@ import { logger } from '../logger';
 import { normalizeAssetId, isAssetInput } from '../lib/validation';
 import { resolveAssetType } from '../assetTypes';
 import { getAuthScope, resolveScopeDefaultBoardRole, type AuthScope } from '../lib/auth';
-import { getOpenRouterModalities, readMessageContent } from '../lib/openRouter';
-import { enforceAiUsageLimit, fetchOpenRouter } from '../lib/aiUsage';
+import {
+  buildNeonAiChatRequestBody,
+  buildNeonAiGatewayHeaders,
+  buildNeonAiImageRequest,
+  extractGatewayImageUrl,
+  extractGatewayText,
+  getNeonAiGatewayConfig,
+} from '../lib/neonAiGateway';
+import {
+  enforceAiUsageLimit,
+  fetchAiGateway,
+  fetchAiGatewayChat,
+  respondWithGatewayUpstreamError,
+} from '../lib/aiUsage';
 import type { JobDispatcher } from '../jobs/dispatcher';
 import { enqueueAsyncAiJob, isAsyncAiRequest } from './aiJobs';
 
@@ -221,8 +233,9 @@ export function createAssetsRoutes(deps: AssetsRoutesDeps = {}) {
       }
       const userId = auth.scope.dataOwnerId;
 
-      if (!process.env.OPENROUTER_API_KEY) {
-        return context.json({ error: 'OpenRouter API key is not configured' }, 400);
+      const gatewayConfig = getNeonAiGatewayConfig();
+      if (!gatewayConfig) {
+        return context.json({ error: 'Neon AI Gateway is not configured' }, 400);
       }
 
       const body = (await context.req.json()) as { prompt?: unknown };
@@ -243,39 +256,37 @@ export function createAssetsRoutes(deps: AssetsRoutesDeps = {}) {
       const usageLimitResponse = await enforceAiUsageLimit(context, userId);
       if (usageLimitResponse) return usageLimitResponse;
 
-      const response = await fetchOpenRouter(context, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
-          'HTTP-Referer': process.env.OPENROUTER_SITE_URL || 'http://localhost:5173',
-          'X-Title': process.env.OPENROUTER_APP_NAME || 'Infinite Whiteboard',
+      const response = await fetchAiGatewayChat(
+        context,
+        {
+          method: 'POST',
+          headers: buildNeonAiGatewayHeaders(gatewayConfig.token),
+          body: JSON.stringify(
+            buildNeonAiChatRequestBody({
+              messages: [
+                {
+                  role: 'system',
+                  content:
+                    'Rewrite the user prompt into a concise, vivid image generation prompt. Preserve the original intent. Return only the improved prompt, no markdown, no explanation.',
+                },
+                {
+                  role: 'user',
+                  content: prompt,
+                },
+              ],
+              stream: false,
+            }),
+          ),
         },
-        body: JSON.stringify({
-          model: process.env.OPENROUTER_TEXT_MODEL || 'google/gemini-2.5-flash',
-          messages: [
-            {
-              role: 'system',
-              content:
-                'Rewrite the user prompt into a concise, vivid image generation prompt. Preserve the original intent. Return only the improved prompt, no markdown, no explanation.',
-            },
-            {
-              role: 'user',
-              content: prompt,
-            },
-          ],
-          stream: false,
-        }),
-      });
+        gatewayConfig.baseUrl,
+      );
 
       if (!response.ok) {
-        const message = await response.text();
-        logger.error(message);
-        return context.json({ error: 'Prompt optimization failed' }, 502);
+        return respondWithGatewayUpstreamError(context, response, 'Prompt optimization failed');
       }
 
       const data = (await response.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
-      const optimizedPrompt = readMessageContent(data.choices?.[0]?.message?.content);
+      const optimizedPrompt = extractGatewayText(data.choices?.[0]?.message?.content).trim();
 
       if (!optimizedPrompt) {
         return context.json({ error: 'Prompt optimization returned no prompt' }, 502);
@@ -313,13 +324,14 @@ export function createAssetsRoutes(deps: AssetsRoutesDeps = {}) {
         idempotencyKey?: unknown;
       };
       const asyncMode = isAsyncAiRequest(context, body);
+      const gatewayConfig = getNeonAiGatewayConfig();
 
-      if (!asyncMode && !process.env.OPENROUTER_API_KEY) {
-        return context.json({ error: 'OpenRouter API key is not configured' }, 400);
+      if (!asyncMode && !gatewayConfig) {
+        return context.json({ error: 'Neon AI Gateway is not configured' }, 400);
       }
 
       const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
-      const aspectRatio = body.size === '1024x1536' ? '2:3' : body.size === '1536x1024' ? '3:2' : '1:1';
+      const size = typeof body.size === 'string' ? body.size : '1024x1024';
 
       if (!prompt) {
         return context.json({ error: 'Prompt is required' }, 400);
@@ -335,7 +347,6 @@ export function createAssetsRoutes(deps: AssetsRoutesDeps = {}) {
       }
 
       if (asyncMode) {
-        const size = typeof body.size === 'string' ? body.size : '1024x1024';
         return enqueueAsyncAiJob({
           context,
           scope: auth.scope,
@@ -366,51 +377,18 @@ export function createAssetsRoutes(deps: AssetsRoutesDeps = {}) {
       const usageLimitResponse = await enforceAiUsageLimit(context, userId);
       if (usageLimitResponse) return usageLimitResponse;
 
-      const response = await fetchOpenRouter(context, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
-          'HTTP-Referer': process.env.OPENROUTER_SITE_URL || 'http://localhost:5173',
-          'X-Title': process.env.OPENROUTER_APP_NAME || 'Infinite Whiteboard',
-        },
-        body: JSON.stringify({
-          model: process.env.OPENROUTER_IMAGE_MODEL || 'google/gemini-2.5-flash-image',
-          messages: [
-            {
-              role: 'user',
-              content: prompt,
-            },
-          ],
-          modalities: getOpenRouterModalities(),
-          image_config: {
-            aspect_ratio: aspectRatio,
-          },
-          stream: false,
-        }),
+      const imageReq = buildNeonAiImageRequest(gatewayConfig!.baseUrl, gatewayConfig!.token, {
+        prompt,
+        size,
       });
+      const response = await fetchAiGateway(context, imageReq.url, imageReq.init);
 
       if (!response.ok) {
-        const message = await response.text();
-        logger.error(message);
-        return context.json({ error: 'Image generation failed' }, 502);
+        return respondWithGatewayUpstreamError(context, response, 'Image generation failed');
       }
 
-      const data = (await response.json()) as {
-        choices?: Array<{
-          message?: {
-            images?: Array<{
-              image_url?: {
-                url?: string;
-              };
-              imageUrl?: {
-                url?: string;
-              };
-            }>;
-          };
-        }>;
-      };
-      const dataUrl = data.choices?.[0]?.message?.images?.[0]?.image_url?.url || data.choices?.[0]?.message?.images?.[0]?.imageUrl?.url;
+      const data = (await response.json()) as unknown;
+      const dataUrl = extractGatewayImageUrl(data);
 
       const assetType = dataUrl ? resolveAssetType(dataUrl, { kind: 'image' }) : undefined;
       if (!dataUrl || !assetType) {

@@ -56,8 +56,18 @@ import { defaultBoardDraftService, type BoardDraftService } from '../boardDrafts
 import type { JobDispatcher } from '../jobs/dispatcher';
 import { normalizeGeneratedDiagramContent } from '../lib/diagram';
 import { readRequestedAgentId, resolveGenerationAgent, getGenerationInstruction } from '../lib/generationAgents';
-import { readMessageContent, extractJsonObject } from '../lib/openRouter';
-import { enforceAiUsageLimit, fetchOpenRouter } from '../lib/aiUsage';
+import {
+  buildNeonAiChatRequestBody,
+  buildNeonAiGatewayHeaders,
+  extractGatewayText,
+  extractJsonObject,
+  getNeonAiGatewayConfig,
+} from '../lib/neonAiGateway';
+import {
+  enforceAiUsageLimit,
+  fetchAiGatewayChat,
+  respondWithGatewayUpstreamError,
+} from '../lib/aiUsage';
 import { enqueueAsyncAiJob, isAsyncAiRequest } from './aiJobs';
 
 export type BoardsRoutesDeps = {
@@ -667,9 +677,9 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
         idempotencyKey?: unknown;
       };
       const asyncMode = isAsyncAiRequest(context, body);
-      const apiKey = deps.aiDeps?.getApiKey?.() ?? process.env.OPENROUTER_API_KEY;
-      if (!asyncMode && !apiKey) {
-        return context.json({ error: 'OpenRouter API key is not configured' }, 400);
+      const gatewayConfig = deps.aiDeps?.getGatewayConfig?.() ?? getNeonAiGatewayConfig();
+      if (!asyncMode && !gatewayConfig) {
+        return context.json({ error: 'Neon AI Gateway is not configured' }, 400);
       }
 
       const auth = await authenticate(
@@ -764,40 +774,38 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
       const usageLimitResponse = await enforceUsage(context, userId);
       if (usageLimitResponse) return usageLimitResponse;
 
-      const callOpenRouter = deps.aiDeps?.callOpenRouter ?? fetchOpenRouter;
-      const response = await callOpenRouter(context, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey!}`,
-          'HTTP-Referer': process.env.OPENROUTER_SITE_URL || 'http://localhost:5173',
-          'X-Title': process.env.OPENROUTER_APP_NAME || 'Infinite Whiteboard',
+      const callAiGateway = deps.aiDeps?.callAiGateway ?? fetchAiGatewayChat;
+      const response = await callAiGateway(
+        context,
+        {
+          method: 'POST',
+          headers: buildNeonAiGatewayHeaders(gatewayConfig!.token),
+          body: JSON.stringify(
+            buildNeonAiChatRequestBody({
+              messages: [
+                {
+                  role: 'system',
+                  content: buildBoardGenerationSystemPrompt(getGenerationInstruction(generationAgent, 'board'), language),
+                },
+                {
+                  role: 'user',
+                  content: prompt,
+                },
+              ],
+              responseFormat: { type: 'json_object' },
+              stream: false,
+            }),
+          ),
         },
-        body: JSON.stringify({
-          model: process.env.OPENROUTER_TEXT_MODEL || 'google/gemini-2.5-flash',
-          messages: [
-            {
-              role: 'system',
-              content: buildBoardGenerationSystemPrompt(getGenerationInstruction(generationAgent, 'board'), language),
-            },
-            {
-              role: 'user',
-              content: prompt,
-            },
-          ],
-          response_format: { type: 'json_object' },
-          stream: false,
-        }),
-      });
+        gatewayConfig!.baseUrl,
+      );
 
       if (!response.ok) {
-        const message = await response.text();
-        logger.error(message);
-        return context.json({ error: 'Board generation failed' }, 502);
+        return respondWithGatewayUpstreamError(context, response, 'Board generation failed');
       }
 
       const data = (await response.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
-      const content = readMessageContent(data.choices?.[0]?.message?.content);
+      const content = extractGatewayText(data.choices?.[0]?.message?.content);
       const generatedBoard = normalizeGeneratedDiagramContent(JSON.parse(extractJsonObject(content)));
 
       if (!generatedBoard) {

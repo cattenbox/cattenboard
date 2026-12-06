@@ -957,9 +957,9 @@ describe('MCP & Built-in AI Draft Isolation Routing (P2-T2)', () => {
     await roomManager.shutdown();
   });
 
-  test('built-in AI endpoints route to Draft when >=2 humans online or preferDraft=true, and check Free quota BEFORE spending OpenRouter credits', async () => {
+  test('built-in AI endpoints route to Draft when >=2 humans online or preferDraft=true, and check Free quota BEFORE spending Neon AI Gateway credits', async () => {
     const h = createHarness({ isPremium: false });
-    let openRouterCalls = 0;
+    let gatewayCalls = 0;
 
     const boardsApp = new Hono();
     boardsApp.route(
@@ -970,11 +970,14 @@ describe('MCP & Built-in AI Draft Isolation Routing (P2-T2)', () => {
         roomManager: h.roomManager,
         draftService: h.draftService,
         aiDeps: {
-          getApiKey: () => 'test-key',
+          getGatewayConfig: () => ({
+            baseUrl: 'https://br-test-api.ai.c-5.ap-southeast-1.aws.neon.tech',
+            token: 'nt_test_drafts',
+          }),
           moderate: async () => 'allow',
           enforceUsage: async () => undefined,
-          callOpenRouter: async (_ctx, init) => {
-            openRouterCalls += 1;
+          callAiGateway: async (_ctx, init) => {
+            gatewayCalls += 1;
             const reqBody = JSON.parse(String(init.body));
             const systemPrompt = String(reqBody.messages?.[0]?.content ?? '');
             if (systemPrompt.includes('thematic clusters')) {
@@ -1048,7 +1051,7 @@ describe('MCP & Built-in AI Draft Isolation Routing (P2-T2)', () => {
     const directBody = (await directRes.json()) as { routedToDraft?: boolean; board: { name: string } };
     expect(directBody.routedToDraft).toBeUndefined();
     expect(directBody.board.name).toBe('Payment Flow');
-    expect(openRouterCalls).toBe(1);
+    expect(gatewayCalls).toBe(1);
 
     // 2. Single user WITH preferDraft: true -> creates ai_builtin ready_for_review draft
     const preferDraftRes = await boardsApp.request('/api/boards/ai-synthesize-article', {
@@ -1079,9 +1082,9 @@ describe('MCP & Built-in AI Draft Isolation Routing (P2-T2)', () => {
     expect(synthBody.draft.actorName).toBe('Cattenbox AI');
     expect(synthBody.draft.status).toBe('ready_for_review');
     expect(synthBody.draft.articleDiffs).toHaveLength(1);
-    expect(openRouterCalls).toBe(2);
+    expect(gatewayCalls).toBe(2);
 
-    // 3. Free board already has 1 active draft -> next ai-cluster with preferDraft returns 402 BEFORE calling OpenRouter!
+    // 3. Free board already has 1 active draft -> next ai-cluster with preferDraft returns 402 BEFORE calling Neon AI Gateway!
     const quotaBlocked = await boardsApp.request('/api/boards/ai-cluster', {
       method: 'POST',
       headers: { Authorization: 'Bearer owner-token', 'Content-Type': 'application/json' },
@@ -1093,8 +1096,8 @@ describe('MCP & Built-in AI Draft Isolation Routing (P2-T2)', () => {
     });
     expect(quotaBlocked.status).toBe(402);
     expect(await quotaBlocked.json()).toMatchObject({ error: 'draft_limit_reached', maxActiveDrafts: 1 });
-    // OpenRouter was NOT called (credits preserved!)
-    expect(openRouterCalls).toBe(2);
+    // Neon AI Gateway was NOT called (credits preserved!)
+    expect(gatewayCalls).toBe(2);
 
     // 4. Discard first draft, join 2 humans in room -> ai-cluster automatically routes to Draft even with preferDraft=false!
     await h.draftService.discardDraft('org_a', 'board_1', synthBody.draft.draftId);

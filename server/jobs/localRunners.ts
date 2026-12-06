@@ -19,13 +19,13 @@ import {
   type InternalJobFailResponse,
 } from '../../shared/aiJobs';
 import {
-  callOpenRouterChat,
-  callOpenRouterImage,
+  callAiGatewayChat,
+  callAiGatewayImage,
   normalizeImageUrlToDataUrl,
-  OpenRouterRetryableError,
-  type OpenRouterChatResult,
-  type OpenRouterImageResult,
-} from '../../trigger/lib/openRouterClient';
+  AiGatewayRetryableError,
+  type AiGatewayChatResult,
+  type AiGatewayImageResult,
+} from '../../trigger/lib/aiGatewayClient';
 import { validateLlmCompletionOutput } from '../../trigger/tasks/llmSubtasks';
 import {
   classifyTaskError,
@@ -52,7 +52,7 @@ const MAX_RETRY_DELAY_MS = 30_000;
 const TRANSIENT_IMAGE_CACHE_TTL_MS = 60_000;
 
 type TransientImageCacheEntry = {
-  value: OpenRouterImageResult;
+  value: AiGatewayImageResult;
   expiresAt: number;
   timer?: ReturnType<typeof setTimeout>;
 };
@@ -61,7 +61,7 @@ const transientImageCache = new Map<string, TransientImageCacheEntry>();
 
 function setTransientImageCache(
   key: string,
-  value: OpenRouterImageResult,
+  value: AiGatewayImageResult,
   ttlMs = TRANSIENT_IMAGE_CACHE_TTL_MS,
 ): void {
   const existing = transientImageCache.get(key);
@@ -81,7 +81,7 @@ function setTransientImageCache(
   });
 }
 
-function getTransientImageCache(key: string): OpenRouterImageResult | undefined {
+function getTransientImageCache(key: string): AiGatewayImageResult | undefined {
   const entry = transientImageCache.get(key);
   if (!entry) return undefined;
   if (entry.expiresAt <= Date.now()) {
@@ -99,7 +99,7 @@ function deleteTransientImageCache(key: string): void {
   transientImageCache.delete(key);
 }
 
-function buildLightweightImageArtifactMetadata(result: OpenRouterImageResult): {
+function buildLightweightImageArtifactMetadata(result: AiGatewayImageResult): {
   cachedInMemory: true;
   mimeType: string;
   sizeBytes: number;
@@ -120,7 +120,7 @@ function buildLightweightImageArtifactMetadata(result: OpenRouterImageResult): {
   };
 }
 
-function isImageCheckpointValue(key: string, value: unknown): value is OpenRouterImageResult {
+function isImageCheckpointValue(key: string, value: unknown): value is AiGatewayImageResult {
   if (key.startsWith('img:')) return true;
   if (!value || typeof value !== 'object') return false;
   const candidate = value as { imageUrl?: unknown };
@@ -150,14 +150,14 @@ export type LocalRunnerInternalApi = {
 export type LocalRunnersDeps = {
   dispatcher: LocalAsyncJobDispatcher;
   api: LocalRunnerInternalApi;
-  callOpenRouterChat?: typeof callOpenRouterChat;
-  callOpenRouterImage?: typeof callOpenRouterImage;
+  callAiGatewayChat?: typeof callAiGatewayChat;
+  callAiGatewayImage?: typeof callAiGatewayImage;
   fetchRemoteImage?: typeof fetch;
   uploadPresignedAsset?: WorkflowRuntime['uploadPresignedAsset'];
   onPreviewText?: (jobId: string, chunk: string) => void | Promise<void>;
   /** Maximum attempts for parent workflow retries on transient Step 2/3 failures (default: 3). */
   maxParentAttempts?: number;
-  /** Maximum attempts for OpenRouter LLM/image subtask retries on 429/5xx (default: 3). */
+  /** Maximum attempts for Neon AI Gateway LLM/image subtask retries on 429/5xx (default: 3). */
   maxSubtaskAttempts?: number;
   /** Base exponential backoff delay in ms (default: 1500; tests may pass 0 or 1). */
   retryBaseDelayMs?: number;
@@ -197,7 +197,7 @@ function computeBackoffMs(
   if (baseDelayMs <= 0) return 0;
   const expDelay = Math.min(MAX_RETRY_DELAY_MS, baseDelayMs * 2 ** (attempt - 1));
   if (
-    error instanceof OpenRouterRetryableError &&
+    error instanceof AiGatewayRetryableError &&
     typeof error.retryAfterMs === 'number' &&
     error.retryAfterMs > 0
   ) {
@@ -262,15 +262,15 @@ export function createLocalJobHandler(
   taskType: AiJobTaskType,
   deps: Omit<LocalRunnersDeps, 'dispatcher'>,
 ): LocalJobHandler {
-  const chatFn = deps.callOpenRouterChat ?? callOpenRouterChat;
-  const imageFn = deps.callOpenRouterImage ?? callOpenRouterImage;
+  const chatFn = deps.callAiGatewayChat ?? callAiGatewayChat;
+  const imageFn = deps.callAiGatewayImage ?? callAiGatewayImage;
   const maxParentAttempts = Math.max(1, deps.maxParentAttempts ?? DEFAULT_MAX_PARENT_ATTEMPTS);
   const maxSubtaskAttempts = Math.max(1, deps.maxSubtaskAttempts ?? DEFAULT_MAX_SUBTASK_ATTEMPTS);
   const retryBaseDelayMs = Math.max(0, deps.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS);
 
   return async (payload: unknown, localCtx: LocalJobExecutionContext) => {
     // Per-run checkpoint cache (or caller-supplied store) guarantees Step 1 outputs are reused
-    // across Step 3 retries without re-invoking OpenRouter (`AC-DW-01`).
+    // across Step 3 retries without re-invoking Neon AI Gateway (`AC-DW-01`).
     const checkpoints = deps.checkpointStore ?? new Map<string, unknown>();
     const waitpointsByKey = new Map<string, WaitpointHandle>();
     const createdImageCacheKeys = new Set<string>();
@@ -334,8 +334,8 @@ export function createLocalJobHandler(
       isCanceled: () => localCtx.isCanceled(),
       callLlmComplete: async (params) => {
         const cached =
-          (checkpoints.get(params.idempotencyKey) as OpenRouterChatResult | undefined) ??
-          readPersistedCheckpoint<OpenRouterChatResult>(
+          (checkpoints.get(params.idempotencyKey) as AiGatewayChatResult | undefined) ??
+          readPersistedCheckpoint<AiGatewayChatResult>(
             cachedContextArtifacts,
             params.idempotencyKey,
           );
@@ -399,14 +399,14 @@ export function createLocalJobHandler(
       },
       callLlmGenerateImage: async (params) => {
         const cachedFromMap = checkpoints.get(params.idempotencyKey) as
-          | OpenRouterImageResult
+          | AiGatewayImageResult
           | undefined;
         const cached =
           (cachedFromMap && typeof cachedFromMap.imageUrl === 'string' && cachedFromMap.imageUrl
             ? cachedFromMap
             : undefined) ??
           getTransientImageCache(params.idempotencyKey) ??
-          readPersistedCheckpoint<OpenRouterImageResult>(
+          readPersistedCheckpoint<AiGatewayImageResult>(
             cachedContextArtifacts,
             params.idempotencyKey,
           );
@@ -430,7 +430,7 @@ export function createLocalJobHandler(
             const normalized = await normalizeImageUrlToDataUrl(rawResult.imageUrl, {
               fetchImpl: deps.fetchRemoteImage,
             });
-            const result: OpenRouterImageResult = {
+            const result: AiGatewayImageResult = {
               imageUrl: normalized.dataUrl,
               model: rawResult.model,
             };

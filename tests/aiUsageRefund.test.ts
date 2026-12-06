@@ -16,6 +16,10 @@ function createApp(refund: (userId: string) => Promise<void>, onRefundError?: (e
       tracker.markUpstreamFailed(c);
       return c.json({ error: 'Generation failed' }, 502);
     }
+    if (outcome === 'upstream-429') {
+      tracker.markUpstreamFailed(c);
+      return c.json({ error: 'Rate limited' }, 429);
+    }
     if (outcome === 'network') {
       tracker.markUpstreamFailed(c);
       throw new Error('fetch failed');
@@ -50,6 +54,14 @@ describe('AI usage refund', () => {
     const response = await post(createApp(refund), 'upstream');
 
     expect(response.status).toBe(502);
+    expect(refunded).toEqual(['user-1']);
+  });
+
+  test('refunds when the model provider returns 429 rate-limit error', async () => {
+    const { refunded, refund } = recorder();
+    const response = await post(createApp(refund), 'upstream-429');
+
+    expect(response.status).toBe(429);
     expect(refunded).toEqual(['user-1']);
   });
 

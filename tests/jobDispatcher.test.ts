@@ -26,9 +26,9 @@ import {
   signInternalRequest,
 } from '../trigger/lib/internalApi';
 import {
-  callOpenRouterChat,
-  OpenRouterRetryableError,
-} from '../trigger/lib/openRouterClient';
+  callAiGatewayChat,
+  AiGatewayRetryableError,
+} from '../trigger/lib/aiGatewayClient';
 import {
   AI_QUEUE_CONCURRENCY_LIMITS,
   TOTAL_AI_QUEUE_CONCURRENCY,
@@ -529,11 +529,14 @@ describe('trigger/lib/internalApi HMAC-SHA256 signing & retries', () => {
   });
 });
 
-describe('trigger/lib/openRouterClient retryable vs abort semantics', () => {
+describe('trigger/lib/aiGatewayClient retryable vs abort semantics', () => {
+  const testGatewayBaseUrl = 'https://br-test-api.ai.c-5.ap-southeast-1.aws.neon.tech';
+
   test('throws AbortTaskRunError on 400/401/402/403 and retryable error with Retry-After on 429', async () => {
     await expect(
-      callOpenRouterChat({
-        apiKey: 'test-key',
+      callAiGatewayChat({
+        baseUrl: testGatewayBaseUrl,
+        token: 'nt_test_key',
         messages: [{ role: 'user', content: 'hi' }],
         fetchImpl: (async () => new Response('bad request', { status: 400 })) as typeof fetch,
       }),
@@ -541,22 +544,30 @@ describe('trigger/lib/openRouterClient retryable vs abort semantics', () => {
 
     let caught: unknown;
     try {
-      await callOpenRouterChat({
-        apiKey: 'test-key',
+      await callAiGatewayChat({
+        baseUrl: testGatewayBaseUrl,
+        token: 'nt_test_key',
         messages: [{ role: 'user', content: 'hi' }],
         fetchImpl: (async () =>
-          new Response('rate limited', {
-            status: 429,
-            headers: { 'Retry-After': '3' },
-          })) as typeof fetch,
+          new Response(
+            JSON.stringify({
+              error_code: 'REQUEST_LIMIT_EXCEEDED',
+              message: 'Rate limit exceeded',
+            }),
+            {
+              status: 429,
+              headers: { 'Retry-After': '3', 'Content-Type': 'application/json' },
+            },
+          )) as typeof fetch,
       });
     } catch (err) {
       caught = err;
     }
 
-    expect(caught).toBeInstanceOf(OpenRouterRetryableError);
-    expect((caught as OpenRouterRetryableError).status).toBe(429);
-    expect((caught as OpenRouterRetryableError).retryAfterMs).toBe(3000);
+    expect(caught).toBeInstanceOf(AiGatewayRetryableError);
+    expect((caught as AiGatewayRetryableError).status).toBe(429);
+    expect((caught as AiGatewayRetryableError).retryAfterMs).toBe(3000);
+    expect((caught as AiGatewayRetryableError).errorCode).toBe('REQUEST_LIMIT_EXCEEDED');
   });
 
   test('streams SSE deltas via onChunk callback', async () => {
@@ -566,7 +577,7 @@ describe('trigger/lib/openRouterClient retryable vs abort semantics', () => {
         controller.enqueue(
           encoder.encode(
             'data: {"choices":[{"delta":{"content":"Hello "}}]}\n\n' +
-              'data: {"choices":[{"delta":{"content":"world"}}]}\n\n' +
+              'data: {"choices":[{"delta":{"content":[{"type":"reasoning","summary":[{"text":"thinking"}]},{"type":"text","text":"world"}]}}]}\n\n' +
               'data: [DONE]\n\n',
           ),
         );
@@ -575,8 +586,9 @@ describe('trigger/lib/openRouterClient retryable vs abort semantics', () => {
     });
 
     const chunks: string[] = [];
-    const result = await callOpenRouterChat({
-      apiKey: 'test-key',
+    const result = await callAiGatewayChat({
+      baseUrl: testGatewayBaseUrl,
+      token: 'nt_test_key',
       messages: [{ role: 'user', content: 'greet' }],
       onChunk: (chunk) => {
         chunks.push(chunk);

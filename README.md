@@ -21,8 +21,8 @@ An open-source real-time multiplayer infinite canvas, long-form writing workspac
   - Streamable HTTP MCP endpoint (`/mcp` and `/api/mcp`) authenticated via workspace API tokens (`cbx_...`).
   - Deterministic geometry engine (`check_board_layout`) and zero-Chromium headless SVG → PNG rasterizer (`render_board_preview` via `@resvg/resvg-js`, zero external network I/O / SSRF-safe).
   - Portable official Agent Skill at [`skills/cattenbox-whiteboard/SKILL.md`](./skills/cattenbox-whiteboard/SKILL.md) with one-click copy inside **API & MCP Tokens**.
-- **Built-in OpenRouter AI, Auth & Billing**:
-  - Generate articles, diagram boards, sticky clustering, article synthesis, text optimization, and images through OpenRouter.
+- **Built-in Neon AI Gateway, Auth & Billing**:
+  - Generate articles, diagram boards, sticky clustering, article synthesis, text optimization, and images through Neon AI Gateway.
   - Account-backed workspaces via Clerk organizations, Hono, PostgreSQL + Drizzle ORM, and Creem billing.
   - Full English and Chinese (EN/ZH) UI with light and dark themes.
 
@@ -34,7 +34,7 @@ An open-source real-time multiplayer infinite canvas, long-form writing workspac
 - API & Realtime Server: Hono + Bun native WebSockets
 - Auth & Billing: Clerk, Creem
 - Database: PostgreSQL + Drizzle ORM
-- AI & MCP: OpenRouter, MCP Streamable HTTP (14 tools), `@resvg/resvg-js` headless preview
+- AI & MCP: Neon AI Gateway, MCP Streamable HTTP (14 tools), `@resvg/resvg-js` headless preview
 - Deployment: Railway / Docker / Docker Compose / Dokploy
 
 ## Requirements
@@ -42,7 +42,7 @@ An open-source real-time multiplayer infinite canvas, long-form writing workspac
 - Bun 1.4.5 (pinned in package.json)
 - Docker, for the local PostgreSQL database or production deployment
 - Clerk application
-- OpenRouter API key, for AI features
+- Neon AI Gateway base URL and token (`NEON_AI_GATEWAY_BASE_URL`, `NEON_AI_GATEWAY_TOKEN`), for AI features
 
 ## Local Development
 
@@ -58,7 +58,7 @@ bun install
 cp .env.example .env
 ```
 
-3. Fill in the Clerk and OpenRouter values in `.env`.
+3. Fill in the Clerk and Neon AI Gateway values in `.env`.
 
 4. Start PostgreSQL:
 
@@ -98,12 +98,10 @@ The API runs at `http://localhost:8787`.
 | `SERVER_PORT` | No | API runtime | API/static server port. Defaults to `8787`. |
 | `DB_MIGRATION_MAX_ATTEMPTS` | No | API runtime | Startup migration retry count. Defaults to `30`. |
 | `DB_MIGRATION_RETRY_SECONDS` | No | API runtime | Seconds between migration retries. Defaults to `5`. |
-| `OPENROUTER_API_KEY` | For AI | API runtime | OpenRouter API key. |
-| `OPENROUTER_TEXT_MODEL` | No | API runtime | Text model. Defaults to `google/gemini-2.5-flash`. |
-| `OPENROUTER_IMAGE_MODEL` | No | API runtime | Image model. Defaults to `google/gemini-2.5-flash-image`. |
-| `OPENROUTER_IMAGE_MODALITIES` | No | API runtime | Usually `image`. Use `image,text` only for models that support both output modalities. |
-| `OPENROUTER_SITE_URL` | No | API runtime | Public site URL sent to OpenRouter. |
-| `OPENROUTER_APP_NAME` | No | API runtime | App name sent to OpenRouter. |
+| `NEON_AI_GATEWAY_BASE_URL` | For AI | API + Trigger worker | Neon AI Gateway host URL (e.g. `https://br-<branch>-api.ai.<cell>.<region>.aws.neon.tech`). Trailing `/` or `/v1` is normalized automatically. |
+| `NEON_AI_GATEWAY_TOKEN` | For AI | API + Trigger worker | Neon AI Gateway Bearer token (`nt_live_...`). |
+| `NEON_AI_TEXT_MODEL` | No | API + Trigger worker | Text model slug on Neon AI Gateway. Defaults to `gemini-3-flash`. |
+| `NEON_AI_IMAGE_MODEL` | No | API + Trigger worker | Image model slug on Neon AI Gateway. Defaults to `gemini-3-1-flash-image`. |
 | `TRIGGER_PROJECT_REF` | No | Trigger.dev CLI | Trigger.dev v4 Cloud project ref (defaults to `proj_soxkusdbwzervhwmumtb`). |
 | `TRIGGER_SECRET_KEY` | No | API runtime | Trigger.dev v4 secret key (`tr_prod_...` / `tr_dev_...`). Leave unset in local dev to use the zero-key in-process `LocalAsyncJobDispatcher` fallback automatically. |
 | `TRIGGER_INTERNAL_WEBHOOK_SECRET` | With Trigger | API + Trigger worker | Shared HMAC-SHA256 secret signing internal `/api/internal/ai-jobs/*` callbacks (`>= 16` chars). |
@@ -230,8 +228,10 @@ DATABASE_URL=postgresql://<role>:<password>@<endpoint>-pooler.<region>.aws.neon.
 DIRECT_URL=postgresql://<role>:<password>@<endpoint>.<region>.aws.neon.tech/neondb?sslmode=verify-full&channel_binding=require
 VITE_CLERK_PUBLISHABLE_KEY=pk_live_xxx
 CLERK_SECRET_KEY=sk_live_xxx
-OPENROUTER_API_KEY=sk-or-xxx
-OPENROUTER_SITE_URL=https://your-domain.com
+NEON_AI_GATEWAY_BASE_URL=https://br-your-branch-api.ai.c-5.ap-southeast-1.aws.neon.tech
+NEON_AI_GATEWAY_TOKEN=nt_live_xxx
+NEON_AI_TEXT_MODEL=gemini-3-flash
+NEON_AI_IMAGE_MODEL=gemini-3-1-flash-image
 TRUSTED_PROXY_HOPS=1
 ```
 
@@ -266,12 +266,10 @@ DATABASE_URL=postgres://user:password@host:5432/database
 VITE_CLERK_PUBLISHABLE_KEY=pk_live_xxx
 
 CLERK_SECRET_KEY=sk_live_xxx
-OPENROUTER_API_KEY=sk-or-xxx
-OPENROUTER_TEXT_MODEL=google/gemini-2.5-flash
-OPENROUTER_IMAGE_MODEL=google/gemini-2.5-flash-image
-OPENROUTER_IMAGE_MODALITIES=image
-OPENROUTER_SITE_URL=https://whiteboard.example.com
-OPENROUTER_APP_NAME=Infinite Whiteboard
+NEON_AI_GATEWAY_BASE_URL=https://br-your-branch-api.ai.c-5.ap-southeast-1.aws.neon.tech
+NEON_AI_GATEWAY_TOKEN=nt_live_xxx
+NEON_AI_TEXT_MODEL=gemini-3-flash
+NEON_AI_IMAGE_MODEL=gemini-3-1-flash-image
 ```
 
 If the database is created by Dokploy, use the internal connection string provided by Dokploy for services in the same project/network. The hostname in `DATABASE_URL` must be resolvable from the app container. If PostgreSQL is created in a separate Dokploy project/network, either attach the services to the same network or use a reachable public/private database endpoint.
@@ -294,10 +292,10 @@ Useful Dokploy docs:
 
 - Use live Clerk keys in production.
 - Use a dedicated PostgreSQL database and a strong password.
-- Keep `CLERK_SECRET_KEY` and `OPENROUTER_API_KEY` out of Git.
-- If you change the public domain, update `OPENROUTER_SITE_URL` and Clerk allowed origins. Set `VITE_API_ENDPOINT` only if the API is not served from the same domain as the frontend.
+- Keep `CLERK_SECRET_KEY` and `NEON_AI_GATEWAY_TOKEN` out of Git.
+- If you change the public domain, update Clerk allowed origins and `PUBLIC_APP_URL`. Set `VITE_API_ENDPOINT` only if the API is not served from the same domain as the frontend.
 - The Dokploy compose file intentionally does not publish `ports`; route the `app` service through Dokploy Domains/Traefik on internal port `8787`.
-- AI image generation depends on the selected OpenRouter model supporting image output.
+- AI image generation uses Neon AI Gateway's native Gemini `generateContent` route for `gemini-*` image models (default `gemini-3-1-flash-image`) or `/v1/chat/completions` for non-Gemini image models.
 - Large uploaded/generated media is currently stored in PostgreSQL as data URLs. For heavy production use, move media blobs to object storage.
 
 ## Troubleshooting

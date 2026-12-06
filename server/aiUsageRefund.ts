@@ -30,7 +30,7 @@ export function createAiUsageRefund(
     await next();
 
     const userId = charged.get(c.req.raw);
-    if (!userId || !upstreamFailed.has(c.req.raw) || c.res.status < 500) return;
+    if (!userId || !upstreamFailed.has(c.req.raw) || c.res.status < 400) return;
 
     charged.delete(c.req.raw);
     try {

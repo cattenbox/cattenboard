@@ -3,7 +3,7 @@ import { queue } from '@trigger.dev/sdk';
 /**
  * Concurrency limits across all Durable AI queues.
  * Total max concurrency is 10 + 4 + 4 = 18 (<= 20 Trigger.dev Free tier cap,
- * and caps peak upstream OpenRouter pressure to avoid cascading 429s).
+ * and caps peak upstream Neon AI Gateway pressure to avoid cascading 429s).
  */
 export const AI_QUEUE_CONCURRENCY_LIMITS = {
   'ai-premium': 10,
@@ -40,7 +40,7 @@ export const aiImageQueue = queue({
 });
 
 /**
- * Shared global OpenRouter LLM concurrency gate for Premium subtasks.
+ * Shared global Neon AI Gateway LLM concurrency gate for Premium subtasks.
  * Intentionally invoked WITHOUT per-user `concurrencyKey` so Trigger.dev enforces
  * a true global cap across all Premium runs even while parent runs are paused.
  */
@@ -50,7 +50,7 @@ export const llmPremiumQueue = queue({
 });
 
 /**
- * Shared global OpenRouter LLM concurrency gate for Free subtasks.
+ * Shared global Neon AI Gateway LLM concurrency gate for Free subtasks.
  * Intentionally invoked WITHOUT per-user `concurrencyKey` so Free bursts can never
  * bypass `ai-free` when parent runs pause on `triggerAndWait`.
  */

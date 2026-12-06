@@ -45,7 +45,7 @@ export type ActiveDraftQuotaDecision =
   | { allowed: false; error: 'draft_limit_reached'; maxActiveDrafts: number };
 
 /**
- * Determines whether built-in OpenRouter AI mutations (`generate-content`,
+ * Determines whether built-in Neon AI Gateway mutations (`generate-content`,
  * `ai-cluster`, `ai-synthesize-article`) should write into an isolated Draft
  * rather than mutating the live canvas directly.
  */

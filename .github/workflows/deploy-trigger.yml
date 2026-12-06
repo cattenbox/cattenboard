@@ -9,6 +9,7 @@ on:
       - "server/lib/**"
       - "server/assetTypes.ts"
       - "trigger.config.ts"
+      - "tsconfig.trigger.json"
       - "package.json"
       - "bun.lock"
   workflow_dispatch:

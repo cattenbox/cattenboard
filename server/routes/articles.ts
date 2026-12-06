@@ -5,7 +5,7 @@ import { Hono, type Context } from 'hono';
 import { canEditBoard } from '../../shared/collaboration';
 import { db } from '../db/client';
 import { articles } from '../db/schema';
-import { createOpenRouterTextStream } from '../openRouterStream';
+import { createAiGatewayTextStream } from '../aiGatewayStream';
 import { buildPublicArticlePath, createPublicShareId } from '../publicArticles';
 import { isSafeAiInput } from '../aiSafety';
 import type { AiJobService } from '../aiJobs';
@@ -37,8 +37,18 @@ import {
 } from '../lib/canvasAi';
 import { readRequestedAgentId, resolveGenerationAgent, getGenerationInstruction } from '../lib/generationAgents';
 import { textToArticleContent, articleContentToHtml } from '../lib/articleContent';
-import { readMessageContent, extractJsonObject } from '../lib/openRouter';
-import { enforceAiUsageLimit, fetchOpenRouter } from '../lib/aiUsage';
+import {
+  buildNeonAiChatRequestBody,
+  buildNeonAiGatewayHeaders,
+  extractGatewayText,
+  extractJsonObject,
+  getNeonAiGatewayConfig,
+} from '../lib/neonAiGateway';
+import {
+  enforceAiUsageLimit,
+  fetchAiGatewayChat,
+  respondWithGatewayUpstreamError,
+} from '../lib/aiUsage';
 import type { JobDispatcher } from '../jobs/dispatcher';
 import { enqueueAsyncAiJob, isAsyncAiRequest } from './aiJobs';
 
@@ -554,8 +564,9 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
       const auth = await authenticate(context.req.header('authorization'));
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
-      if (!process.env.OPENROUTER_API_KEY && !deps.aiDeps?.getApiKey?.()) {
-        return context.json({ error: 'OpenRouter API key is not configured' }, 400);
+      const gatewayConfig = deps.aiDeps?.getGatewayConfig?.() ?? getNeonAiGatewayConfig();
+      if (!gatewayConfig) {
+        return context.json({ error: 'Neon AI Gateway is not configured' }, 400);
       }
 
       const body = (await context.req.json()) as {
@@ -589,38 +600,37 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
       const usageLimitResponse = await enforceAiUsageLimit(context, userId);
       if (usageLimitResponse) return usageLimitResponse;
 
-      const response = await fetchOpenRouter(context, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
-          'HTTP-Referer': process.env.OPENROUTER_SITE_URL || 'http://localhost:5173',
-          'X-Title': process.env.OPENROUTER_APP_NAME || 'Infinite Whiteboard',
+      const callAiGateway = deps.aiDeps?.callAiGateway ?? fetchAiGatewayChat;
+      const response = await callAiGateway(
+        context,
+        {
+          method: 'POST',
+          headers: buildNeonAiGatewayHeaders(gatewayConfig.token),
+          body: JSON.stringify(
+            buildNeonAiChatRequestBody({
+              messages: [
+                {
+                  role: 'system',
+                  content: `You improve selected prose inside a long-form article. Rewrite for clarity, structure, flow, and precision. Preserve the original meaning, facts, formatting intent, and language. Use ${language}. Return only the improved replacement text, no markdown fences, no explanation.`,
+                },
+                {
+                  role: 'user',
+                  content: text,
+                },
+              ],
+              stream: false,
+            }),
+          ),
         },
-        body: JSON.stringify({
-          model: process.env.OPENROUTER_TEXT_MODEL || 'google/gemini-2.5-flash',
-          messages: [
-            {
-              role: 'system',
-              content: `You improve selected prose inside a long-form article. Rewrite for clarity, structure, flow, and precision. Preserve the original meaning, facts, formatting intent, and language. Use ${language}. Return only the improved replacement text, no markdown fences, no explanation.`,
-            },
-            {
-              role: 'user',
-              content: text,
-            },
-          ],
-          stream: false,
-        }),
-      });
+        gatewayConfig.baseUrl,
+      );
 
       if (!response.ok) {
-        const message = await response.text();
-        logger.error(message);
-        return context.json({ error: 'Text optimization failed' }, 502);
+        return respondWithGatewayUpstreamError(context, response, 'Text optimization failed');
       }
 
       const data = (await response.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
-      const optimizedText = readMessageContent(data.choices?.[0]?.message?.content);
+      const optimizedText = extractGatewayText(data.choices?.[0]?.message?.content).trim();
 
       if (!optimizedText) {
         return context.json({ error: 'Text optimization returned no content' }, 502);
@@ -651,8 +661,9 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
         idempotencyKey?: unknown;
       };
       const asyncMode = isAsyncAiRequest(context, body);
-      if (!asyncMode && !process.env.OPENROUTER_API_KEY && !deps.aiDeps?.getApiKey?.()) {
-        return context.json({ error: 'OpenRouter API key is not configured' }, 400);
+      const gatewayConfig = deps.aiDeps?.getGatewayConfig?.() ?? getNeonAiGatewayConfig();
+      if (!asyncMode && !gatewayConfig) {
+        return context.json({ error: 'Neon AI Gateway is not configured' }, 400);
       }
 
       const auth = await authenticate(
@@ -768,39 +779,38 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
       const usageLimitResponse = await enforceAiUsageLimit(context, userId);
       if (usageLimitResponse) return usageLimitResponse;
 
-      const response = await fetchOpenRouter(context, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
-          'HTTP-Referer': process.env.OPENROUTER_SITE_URL || 'http://localhost:5173',
-          'X-Title': process.env.OPENROUTER_APP_NAME || 'Infinite Whiteboard',
+      const callAiGateway = deps.aiDeps?.callAiGateway ?? fetchAiGatewayChat;
+      const response = await callAiGateway(
+        context,
+        {
+          method: 'POST',
+          headers: buildNeonAiGatewayHeaders(gatewayConfig!.token),
+          body: JSON.stringify(
+            buildNeonAiChatRequestBody({
+              messages: [
+                {
+                  role: 'system',
+                  content: `${getGenerationInstruction(generationAgent, 'article')} Use ${language}. Return only valid JSON, no markdown fences, no commentary. Schema: {"title":"short title","excerpt":"one sentence summary","content":"Markdown article content"}.`,
+                },
+                {
+                  role: 'user',
+                  content: prompt,
+                },
+              ],
+              responseFormat: { type: 'json_object' },
+              stream: false,
+            }),
+          ),
         },
-        body: JSON.stringify({
-          model: process.env.OPENROUTER_TEXT_MODEL || 'google/gemini-2.5-flash',
-          messages: [
-            {
-              role: 'system',
-              content: `${getGenerationInstruction(generationAgent, 'article')} Use ${language}. Return only valid JSON, no markdown fences, no commentary. Schema: {"title":"short title","excerpt":"one sentence summary","content":"Markdown article content"}.`,
-            },
-            {
-              role: 'user',
-              content: prompt,
-            },
-          ],
-          response_format: { type: 'json_object' },
-          stream: false,
-        }),
-      });
+        gatewayConfig!.baseUrl,
+      );
 
       if (!response.ok) {
-        const message = await response.text();
-        logger.error(message);
-        return context.json({ error: 'Article generation failed' }, 502);
+        return respondWithGatewayUpstreamError(context, response, 'Article generation failed');
       }
 
       const data = (await response.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
-      const generated = JSON.parse(extractJsonObject(readMessageContent(data.choices?.[0]?.message?.content))) as { title?: unknown; excerpt?: unknown; content?: unknown };
+      const generated = JSON.parse(extractJsonObject(extractGatewayText(data.choices?.[0]?.message?.content))) as { title?: unknown; excerpt?: unknown; content?: unknown };
       const title = typeof generated.title === 'string' && generated.title.trim() ? generated.title.trim().slice(0, 120) : 'Generated article';
       const content = typeof generated.content === 'string' && generated.content.trim() ? generated.content.trim() : prompt;
       const excerpt = typeof generated.excerpt === 'string' && generated.excerpt.trim() ? generated.excerpt.trim().slice(0, 180) : makeExcerpt(content);
@@ -841,8 +851,9 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
       const auth = await authenticate(context.req.header('authorization'));
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
-      if (!process.env.OPENROUTER_API_KEY && !deps.aiDeps?.getApiKey?.()) {
-        return context.json({ error: 'OpenRouter API key is not configured' }, 400);
+      const gatewayConfig = deps.aiDeps?.getGatewayConfig?.() ?? getNeonAiGatewayConfig();
+      if (!gatewayConfig) {
+        return context.json({ error: 'Neon AI Gateway is not configured' }, 400);
       }
 
       const body = (await context.req.json()) as {
@@ -878,41 +889,40 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
       const usageLimitResponse = await enforceAiUsageLimit(context, userId);
       if (usageLimitResponse) return usageLimitResponse;
 
-      const response = await fetchOpenRouter(context, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
-          'HTTP-Referer': process.env.OPENROUTER_SITE_URL || 'http://localhost:5173',
-          'X-Title': process.env.OPENROUTER_APP_NAME || 'Infinite Whiteboard',
+      const callAiGateway = deps.aiDeps?.callAiGateway ?? fetchAiGatewayChat;
+      const response = await callAiGateway(
+        context,
+        {
+          method: 'POST',
+          headers: buildNeonAiGatewayHeaders(gatewayConfig.token),
+          body: JSON.stringify(
+            buildNeonAiChatRequestBody({
+              messages: [
+                {
+                  role: 'system',
+                  content: `You write content inside a modern long-form document editor. Follow the user's instruction and use ${language}. Return raw Markdown only. Do not return JSON. Do not use keys such as "text", "title", or "content". Do not wrap the response in quotes. Do not add explanations. Use Markdown structure when helpful: #/##/### headings, bullet or numbered lists, blockquotes, Markdown tables, code fences, and horizontal rules. Do not wrap the whole response in a markdown fence unless the requested content itself is code.`,
+                },
+                {
+                  role: 'user',
+                  content: articleContext ? `Article context:\n${articleContext}\n\nInstruction:\n${instruction}` : instruction,
+                },
+              ],
+              stream: true,
+            }),
+          ),
         },
-        body: JSON.stringify({
-          model: process.env.OPENROUTER_TEXT_MODEL || 'google/gemini-2.5-flash',
-          messages: [
-            {
-              role: 'system',
-              content: `You write content inside a modern long-form document editor. Follow the user's instruction and use ${language}. Return raw Markdown only. Do not return JSON. Do not use keys such as "text", "title", or "content". Do not wrap the response in quotes. Do not add explanations. Use Markdown structure when helpful: #/##/### headings, bullet or numbered lists, blockquotes, Markdown tables, code fences, and horizontal rules. Do not wrap the whole response in a markdown fence unless the requested content itself is code.`,
-            },
-            {
-              role: 'user',
-              content: articleContext ? `Article context:\n${articleContext}\n\nInstruction:\n${instruction}` : instruction,
-            },
-          ],
-          stream: true,
-        }),
-      });
+        gatewayConfig.baseUrl,
+      );
 
       if (!response.ok) {
-        const message = await response.text();
-        logger.error(message);
-        return context.json({ error: 'Content generation failed' }, 502);
+        return respondWithGatewayUpstreamError(context, response, 'Content generation failed');
       }
 
       if (!response.body) {
         return context.json({ error: 'Content generation returned no stream' }, 502);
       }
 
-      return new Response(createOpenRouterTextStream(response.body), {
+      return new Response(createAiGatewayTextStream(response.body), {
         headers: {
           'Content-Type': 'text/plain; charset=utf-8',
           'Cache-Control': 'no-cache, no-transform',
