@@ -1,17 +1,27 @@
 import { AbortTaskRunError } from '@trigger.dev/sdk';
 import { resolveAssetType } from '../../server/assetTypes';
 import {
-  getOpenRouterModalities,
-  readMessageContent,
-  readStreamingDelta,
-} from '../../server/lib/openRouter';
+  buildNeonAiChatCompletionsUrl,
+  buildNeonAiChatRequestBody,
+  buildNeonAiGatewayHeaders,
+  buildNeonAiImageRequest,
+  extractGatewayErrorDetails,
+  extractGatewayImageUrl,
+  extractGatewayText,
+  getNeonAiGatewayBaseUrl,
+  getNeonAiGatewayToken,
+  getNeonAiImageModel,
+  getNeonAiTextModel,
+  parseGatewayErrorText,
+  readGatewayStreamingDelta,
+  type NeonAiImageReferenceInput,
+} from '../../server/lib/neonAiGateway';
 
-const DEFAULT_OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
-const DEFAULT_OPENROUTER_TIMEOUT_MS = 85_000;
+const DEFAULT_GATEWAY_TIMEOUT_MS = 85_000;
 const DEFAULT_REMOTE_IMAGE_TIMEOUT_MS = 15_000;
 const MAX_REMOTE_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_REMOTE_IMAGE_REDIRECTS = 3;
-const RETRYABLE_4XX_OPENROUTER_STATUSES = new Set([408, 429]);
+const RETRYABLE_4XX_GATEWAY_STATUSES = new Set([408, 429]);
 const ALLOWED_REMOTE_IMAGE_MIMES = new Set([
   'image/png',
   'image/jpeg',
@@ -19,30 +29,34 @@ const ALLOWED_REMOTE_IMAGE_MIMES = new Set([
   'image/gif',
 ]);
 
-function isNonRetryableOpenRouterStatus(status: number): boolean {
-  return status >= 400 && status < 500 && !RETRYABLE_4XX_OPENROUTER_STATUSES.has(status);
+function isNonRetryableGatewayStatus(status: number): boolean {
+  return status >= 400 && status < 500 && !RETRYABLE_4XX_GATEWAY_STATUSES.has(status);
 }
 
-export type OpenRouterMessage = {
+export type AiGatewayMessage = {
   role: 'system' | 'user' | 'assistant';
   content: string;
 };
 
-export type OpenRouterChatRequest = {
+export type AiGatewayChatRequest = {
   model?: string;
-  messages: OpenRouterMessage[];
+  messages: AiGatewayMessage[];
   temperature?: number;
+  reasoningEffort?: string;
   maxTokens?: number;
   responseFormat?: { type: 'json_object' } | Record<string, unknown>;
+  parallelToolCalls?: boolean;
   timeoutMs?: number;
-  apiKey?: string;
+  token?: string;
+  baseUrl?: string;
+  /** Optional full endpoint URL override (mainly for unit tests). */
   apiUrl?: string;
   fetchImpl?: typeof fetch;
   /** Optional streaming chunk callback (e.g., forwarding tokens to `aiTextStream`). */
   onChunk?: (chunk: string) => void | Promise<void>;
 };
 
-export type OpenRouterChatResult = {
+export type AiGatewayChatResult = {
   content: string;
   model: string;
   usage?: {
@@ -52,30 +66,39 @@ export type OpenRouterChatResult = {
   };
 };
 
-export type OpenRouterImageRequest = {
+export type AiGatewayImageRequest = {
   prompt: string;
   size?: string;
+  imageSize?: '512' | '1K' | '2K' | '4K';
   model?: string;
+  referenceImages?: NeonAiImageReferenceInput[];
   timeoutMs?: number;
-  apiKey?: string;
+  token?: string;
+  baseUrl?: string;
+  /** Optional full endpoint URL override (mainly for unit tests). */
   apiUrl?: string;
   fetchImpl?: typeof fetch;
 };
 
-export type OpenRouterImageResult = {
+export type AiGatewayImageResult = {
   imageUrl: string;
   model: string;
 };
 
-export class OpenRouterRetryableError extends Error {
+export class AiGatewayRetryableError extends Error {
   readonly status?: number;
   readonly retryAfterMs?: number;
+  readonly errorCode?: string;
 
-  constructor(message: string, options: { status?: number; retryAfterMs?: number } = {}) {
+  constructor(
+    message: string,
+    options: { status?: number; retryAfterMs?: number; errorCode?: string } = {},
+  ) {
     super(message);
-    this.name = 'OpenRouterRetryableError';
+    this.name = 'AiGatewayRetryableError';
     this.status = options.status;
     this.retryAfterMs = options.retryAfterMs;
+    this.errorCode = options.errorCode;
   }
 }
 
@@ -97,30 +120,32 @@ export function parseRetryAfterMs(headerValue: string | null): number | undefine
   return undefined;
 }
 
-function buildOpenRouterHeaders(apiKey: string): Record<string, string> {
-  return {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${apiKey}`,
-    'HTTP-Referer': process.env.OPENROUTER_SITE_URL || 'https://cattenbox.com',
-    'X-Title': process.env.OPENROUTER_APP_NAME || 'Infinite Whiteboard',
-  };
-}
-
-function resolveApiKey(explicit?: string): string {
-  const key = (explicit ?? process.env.OPENROUTER_API_KEY ?? '').trim();
-  if (!key) {
-    throw new AbortTaskRunError('OPENROUTER_API_KEY is not configured');
+function resolveGatewayToken(explicit?: string): string {
+  const token = getNeonAiGatewayToken(explicit);
+  if (!token) {
+    throw new AbortTaskRunError('NEON_AI_GATEWAY_TOKEN is not configured');
   }
-  return key;
+  return token;
 }
 
-async function handleFailedOpenRouterResponse(response: Response): Promise<never> {
-  const rawText = await response.text().catch(() => '');
-  const snippet = rawText.trim().slice(0, 400) || `HTTP ${response.status}`;
+function resolveGatewayBaseUrl(explicit?: string): string {
+  const baseUrl = getNeonAiGatewayBaseUrl(explicit);
+  if (!baseUrl) {
+    throw new AbortTaskRunError('NEON_AI_GATEWAY_BASE_URL is not configured');
+  }
+  return baseUrl;
+}
 
-  if (isNonRetryableOpenRouterStatus(response.status)) {
+async function handleFailedGatewayResponse(response: Response): Promise<never> {
+  const rawText = await response.text().catch(() => '');
+  const parsed = parseGatewayErrorText(rawText, response.status);
+  const codeSuffix = parsed.errorCode && parsed.message !== parsed.errorCode
+    ? ` [${parsed.errorCode}]`
+    : '';
+
+  if (isNonRetryableGatewayStatus(response.status)) {
     throw new AbortTaskRunError(
-      `OpenRouter non-retryable error (${response.status}): ${snippet}`,
+      `Neon AI Gateway non-retryable error (${response.status})${codeSuffix}: ${parsed.message}`,
     );
   }
 
@@ -128,62 +153,58 @@ async function handleFailedOpenRouterResponse(response: Response): Promise<never
   const retryAfterMs = parseRetryAfterMs(retryAfterHeader);
   const retryHint = retryAfterHeader ? ` (Retry-After: ${retryAfterHeader})` : '';
 
-  throw new OpenRouterRetryableError(
-    `OpenRouter transient error (${response.status})${retryHint}: ${snippet}`,
+  throw new AiGatewayRetryableError(
+    `Neon AI Gateway transient error (${response.status})${codeSuffix}${retryHint}: ${parsed.message}`,
     {
       status: response.status,
       retryAfterMs,
+      errorCode: parsed.errorCode,
     },
   );
 }
 
-function throwForOpenRouterPayloadError(parsed: unknown): void {
+function throwForGatewayPayloadError(parsed: unknown): void {
   if (!parsed || typeof parsed !== 'object') return;
+
+  const errDetails = extractGatewayErrorDetails(parsed);
+  if (errDetails) {
+    const code = errDetails.statusCode;
+    const errorCodeSuffix =
+      errDetails.errorCode && errDetails.message !== errDetails.errorCode
+        ? ` [${errDetails.errorCode}]`
+        : '';
+
+    if (code !== undefined && isNonRetryableGatewayStatus(code)) {
+      throw new AbortTaskRunError(
+        `Neon AI Gateway non-retryable error (${code})${errorCodeSuffix}: ${errDetails.message}`,
+      );
+    }
+
+    const inferredStatus =
+      code ?? (errDetails.errorCode === 'REQUEST_LIMIT_EXCEEDED' ? 429 : undefined);
+
+    throw new AiGatewayRetryableError(
+      `Neon AI Gateway stream/payload error${inferredStatus !== undefined ? ` (${inferredStatus})` : ''}${errorCodeSuffix}: ${errDetails.message}`,
+      {
+        status: inferredStatus,
+        errorCode: errDetails.errorCode,
+      },
+    );
+  }
+
   const record = parsed as {
-    error?: unknown;
     choices?: Array<{
       finish_reason?: unknown;
       native_finish_reason?: unknown;
     }>;
   };
-
-  if (record.error !== undefined && record.error !== null) {
-    let code: number | undefined;
-    let message = 'OpenRouter returned an error payload';
-
-    if (typeof record.error === 'string' && record.error.trim()) {
-      message = record.error.trim().slice(0, 400);
-    } else if (typeof record.error === 'object') {
-      const errObj = record.error as { code?: unknown; status?: unknown; message?: unknown };
-      const rawCode = errObj.code ?? errObj.status;
-      if (typeof rawCode === 'number' && Number.isFinite(rawCode)) {
-        code = rawCode;
-      } else if (typeof rawCode === 'string' && /^\d{3}$/.test(rawCode.trim())) {
-        code = Number(rawCode.trim());
-      }
-      if (typeof errObj.message === 'string' && errObj.message.trim()) {
-        message = errObj.message.trim().slice(0, 400);
-      } else {
-        message = JSON.stringify(record.error).slice(0, 400);
-      }
-    }
-
-    if (code !== undefined && isNonRetryableOpenRouterStatus(code)) {
-      throw new AbortTaskRunError(`OpenRouter non-retryable error (${code}): ${message}`);
-    }
-    throw new OpenRouterRetryableError(
-      `OpenRouter stream/payload error${code !== undefined ? ` (${code})` : ''}: ${message}`,
-      { status: code },
-    );
-  }
-
   const firstChoice = record.choices?.[0];
   if (
     firstChoice?.finish_reason === 'error' ||
     firstChoice?.native_finish_reason === 'error'
   ) {
-    throw new OpenRouterRetryableError(
-      'OpenRouter completion terminated early with finish_reason="error"',
+    throw new AiGatewayRetryableError(
+      'Neon AI Gateway completion terminated early with finish_reason="error"',
     );
   }
 }
@@ -193,7 +214,7 @@ async function consumeSseChatStream(
   onChunk: (chunk: string) => void | Promise<void>,
 ): Promise<string> {
   if (!response.body) {
-    throw new OpenRouterRetryableError('OpenRouter streaming response had no body');
+    throw new AiGatewayRetryableError('Neon AI Gateway streaming response had no body');
   }
 
   const reader = response.body.getReader();
@@ -215,10 +236,10 @@ async function consumeSseChatStream(
       return;
     }
 
-    // Must run outside JSON.parse try/catch so mid-stream OpenRouter errors are never swallowed.
-    throwForOpenRouterPayloadError(parsed);
+    // Must run outside JSON.parse try/catch so mid-stream gateway errors are never swallowed.
+    throwForGatewayPayloadError(parsed);
 
-    const delta = readStreamingDelta(parsed);
+    const delta = readGatewayStreamingDelta(parsed);
     if (delta) {
       accumulated += delta;
       await onChunk(delta);
@@ -231,11 +252,11 @@ async function consumeSseChatStream(
       try {
         readResult = await reader.read();
       } catch (err) {
-        if (err instanceof AbortTaskRunError || err instanceof OpenRouterRetryableError) {
+        if (err instanceof AbortTaskRunError || err instanceof AiGatewayRetryableError) {
           throw err;
         }
-        throw new OpenRouterRetryableError(
-          `OpenRouter stream read interrupted: ${err instanceof Error ? err.message : String(err)}`,
+        throw new AiGatewayRetryableError(
+          `Neon AI Gateway stream read interrupted: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
       if (readResult.done) break;
@@ -258,49 +279,56 @@ async function consumeSseChatStream(
 }
 
 /**
- * Calls OpenRouter chat completions with explicit timeout, non-retryable 4xx abort semantics,
- * retryable 429/5xx errors for Trigger.dev backoff (`AC-DW-02`), and optional SSE chunk callback.
+ * Calls Neon AI Gateway `/v1/chat/completions` with explicit timeout, non-retryable 4xx abort
+ * semantics, retryable 429/5xx errors for Trigger.dev backoff (`AC-DW-02`), content-block
+ * normalization (`extractGatewayText`), and optional SSE chunk callback.
  */
-export async function callOpenRouterChat(
-  request: OpenRouterChatRequest,
-): Promise<OpenRouterChatResult> {
-  const apiKey = resolveApiKey(request.apiKey);
-  const apiUrl = request.apiUrl ?? process.env.OPENROUTER_API_URL ?? DEFAULT_OPENROUTER_URL;
-  const model = request.model ?? process.env.OPENROUTER_TEXT_MODEL ?? 'google/gemini-2.5-flash';
-  const timeoutMs = request.timeoutMs ?? DEFAULT_OPENROUTER_TIMEOUT_MS;
+export async function callAiGatewayChat(
+  request: AiGatewayChatRequest,
+): Promise<AiGatewayChatResult> {
+  const token = resolveGatewayToken(request.token);
+  const apiUrl = request.apiUrl
+    ? request.apiUrl.trim()
+    : buildNeonAiChatCompletionsUrl(resolveGatewayBaseUrl(request.baseUrl));
+  const model = getNeonAiTextModel(request.model);
+  const timeoutMs = request.timeoutMs ?? DEFAULT_GATEWAY_TIMEOUT_MS;
   const fetchImpl = request.fetchImpl ?? fetch;
   const useStream = typeof request.onChunk === 'function';
+
+  const requestBody = buildNeonAiChatRequestBody({
+    model,
+    messages: request.messages,
+    temperature: request.temperature,
+    reasoningEffort: request.reasoningEffort,
+    maxTokens: request.maxTokens,
+    responseFormat: request.responseFormat,
+    parallelToolCalls: request.parallelToolCalls,
+    stream: useStream,
+  });
 
   let response: Response;
   try {
     response = await fetchImpl(apiUrl, {
       method: 'POST',
-      headers: buildOpenRouterHeaders(apiKey),
-      body: JSON.stringify({
-        model,
-        messages: request.messages,
-        ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
-        ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {}),
-        ...(request.responseFormat ? { response_format: request.responseFormat } : {}),
-        stream: useStream,
-      }),
+      headers: buildNeonAiGatewayHeaders(token),
+      body: JSON.stringify(requestBody),
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
     if (err instanceof AbortTaskRunError) throw err;
-    throw new OpenRouterRetryableError(
-      `OpenRouter network/timeout error: ${err instanceof Error ? err.message : String(err)}`,
+    throw new AiGatewayRetryableError(
+      `Neon AI Gateway network/timeout error: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
 
   if (!response.ok) {
-    await handleFailedOpenRouterResponse(response);
+    await handleFailedGatewayResponse(response);
   }
 
   if (useStream && request.onChunk) {
     const content = await consumeSseChatStream(response, request.onChunk);
     if (!content.trim()) {
-      throw new OpenRouterRetryableError('OpenRouter returned an empty streamed response');
+      throw new AiGatewayRetryableError('Neon AI Gateway returned an empty streamed response');
     }
     return { content, model };
   }
@@ -308,6 +336,8 @@ export async function callOpenRouterChat(
   const data = (await response.json()) as {
     model?: string;
     error?: unknown;
+    error_code?: unknown;
+    message?: unknown;
     choices?: Array<{
       finish_reason?: unknown;
       native_finish_reason?: unknown;
@@ -320,11 +350,11 @@ export async function callOpenRouterChat(
     };
   };
 
-  throwForOpenRouterPayloadError(data);
+  throwForGatewayPayloadError(data);
 
-  const content = readMessageContent(data.choices?.[0]?.message?.content);
+  const content = extractGatewayText(data.choices?.[0]?.message?.content);
   if (!content.trim()) {
-    throw new OpenRouterRetryableError('OpenRouter returned empty message content');
+    throw new AiGatewayRetryableError('Neon AI Gateway returned empty message content');
   }
 
   return {
@@ -343,74 +373,66 @@ export async function callOpenRouterChat(
 }
 
 /**
- * Calls OpenRouter image generation with the same timeout and 4xx vs 429/5xx retry semantics.
+ * Calls Neon AI Gateway image generation via:
+ * - Native Gemini `/gemini/v1beta/models/${model}:generateContent` for `gemini-*` image models
+ *   (supports `aspectRatio`, `imageSize`, and optional reference input images), OR
+ * - `/v1/chat/completions` for non-Gemini image models.
+ * Parses BOTH Gemini `candidates[].content.parts[].inlineData` (skipping `thought: true` drafts)
+ * AND Chat Completions `choices[].message.content[]` `image_url` blocks.
  */
-export async function callOpenRouterImage(
-  request: OpenRouterImageRequest,
-): Promise<OpenRouterImageResult> {
-  const apiKey = resolveApiKey(request.apiKey);
-  const apiUrl = request.apiUrl ?? process.env.OPENROUTER_API_URL ?? DEFAULT_OPENROUTER_URL;
-  const model =
-    request.model ?? process.env.OPENROUTER_IMAGE_MODEL ?? 'google/gemini-2.5-flash-image';
-  const timeoutMs = request.timeoutMs ?? DEFAULT_OPENROUTER_TIMEOUT_MS;
+export async function callAiGatewayImage(
+  request: AiGatewayImageRequest,
+): Promise<AiGatewayImageResult> {
+  const token = resolveGatewayToken(request.token);
+  const model = getNeonAiImageModel(request.model);
+  const baseUrl = request.apiUrl ? 'https://placeholder.local' : resolveGatewayBaseUrl(request.baseUrl);
+  const timeoutMs = request.timeoutMs ?? DEFAULT_GATEWAY_TIMEOUT_MS;
   const fetchImpl = request.fetchImpl ?? fetch;
-  const aspectRatio =
-    request.size === '1024x1536' ? '2:3' : request.size === '1536x1024' ? '3:2' : '1:1';
+
+  const built = buildNeonAiImageRequest(baseUrl, token, {
+    prompt: request.prompt,
+    size: request.size,
+    imageSize: request.imageSize,
+    model,
+    referenceImages: request.referenceImages,
+  });
+  const targetUrl = request.apiUrl ? request.apiUrl.trim() : built.url;
 
   let response: Response;
   try {
-    response = await fetchImpl(apiUrl, {
-      method: 'POST',
-      headers: buildOpenRouterHeaders(apiKey),
-      body: JSON.stringify({
-        model,
-        messages: [{ role: 'user', content: request.prompt }],
-        modalities: getOpenRouterModalities(),
-        image_config: {
-          aspect_ratio: aspectRatio,
-        },
-        stream: false,
-      }),
+    response = await fetchImpl(targetUrl, {
+      ...built.init,
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
     if (err instanceof AbortTaskRunError) throw err;
-    throw new OpenRouterRetryableError(
-      `OpenRouter image network/timeout error: ${err instanceof Error ? err.message : String(err)}`,
+    throw new AiGatewayRetryableError(
+      `Neon AI Gateway image network/timeout error: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
 
   if (!response.ok) {
-    await handleFailedOpenRouterResponse(response);
+    await handleFailedGatewayResponse(response);
   }
 
   const data = (await response.json()) as {
     model?: string;
+    modelVersion?: string;
     error?: unknown;
-    choices?: Array<{
-      finish_reason?: unknown;
-      native_finish_reason?: unknown;
-      message?: {
-        images?: Array<{
-          image_url?: { url?: string };
-          imageUrl?: { url?: string };
-        }>;
-      };
-    }>;
+    error_code?: unknown;
+    message?: unknown;
   };
 
-  throwForOpenRouterPayloadError(data);
+  throwForGatewayPayloadError(data);
 
-  const firstImage = data.choices?.[0]?.message?.images?.[0];
-  const imageUrl = firstImage?.image_url?.url ?? firstImage?.imageUrl?.url ?? '';
-
+  const imageUrl = extractGatewayImageUrl(data);
   if (!imageUrl.trim()) {
-    throw new OpenRouterRetryableError('OpenRouter image generation returned no image URL');
+    throw new AiGatewayRetryableError('Neon AI Gateway image generation returned no image URL');
   }
 
   return {
     imageUrl: imageUrl.trim(),
-    model: data.model || model,
+    model: data.model || data.modelVersion || built.model,
   };
 }
 
@@ -664,7 +686,7 @@ export async function normalizeImageUrlToDataUrl(
 ): Promise<{ dataUrl: string; mimeType: string; sizeBytes: number }> {
   const trimmed = rawImageUrl.trim();
   if (!trimmed) {
-    throw new OpenRouterRetryableError('Image generation returned empty image URL');
+    throw new AiGatewayRetryableError('Image generation returned empty image URL');
   }
 
   if (trimmed.startsWith('data:')) {
@@ -696,7 +718,7 @@ export async function normalizeImageUrlToDataUrl(
       });
     } catch (err) {
       if (err instanceof AbortTaskRunError) throw err;
-      throw new OpenRouterRetryableError(
+      throw new AiGatewayRetryableError(
         `Failed to download generated image: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
@@ -719,21 +741,21 @@ export async function normalizeImageUrlToDataUrl(
   }
 
   if (!response) {
-    throw new OpenRouterRetryableError('Failed to download generated image');
+    throw new AiGatewayRetryableError('Failed to download generated image');
   }
 
   if (!response.ok) {
-    if (isNonRetryableOpenRouterStatus(response.status)) {
+    if (isNonRetryableGatewayStatus(response.status)) {
       throw new AbortTaskRunError(`Remote image download failed (${response.status})`);
     }
-    throw new OpenRouterRetryableError(`Remote image download failed (${response.status})`, {
+    throw new AiGatewayRetryableError(`Remote image download failed (${response.status})`, {
       status: response.status,
     });
   }
 
   const bytes = await readResponseBytesWithLimit(response, maxBytes);
   if (bytes.byteLength === 0) {
-    throw new OpenRouterRetryableError('Remote image download returned empty body');
+    throw new AiGatewayRetryableError('Remote image download returned empty body');
   }
 
   const declaredMime = normalizeDeclaredImageMime(response.headers.get('content-type'));

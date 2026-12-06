@@ -1,14 +1,14 @@
 import { metadata, task } from '@trigger.dev/sdk';
 import { normalizeGeneratedDiagramContent } from '../../server/lib/diagram';
-import { extractJsonObject } from '../../server/lib/openRouter';
+import { extractJsonObject } from '../../server/lib/neonAiGateway';
 import {
-  callOpenRouterChat,
-  callOpenRouterImage,
+  callAiGatewayChat,
+  callAiGatewayImage,
   normalizeImageUrlToDataUrl,
-  type OpenRouterChatResult,
-  type OpenRouterImageResult,
-  type OpenRouterMessage,
-} from '../lib/openRouterClient';
+  type AiGatewayChatResult,
+  type AiGatewayImageResult,
+  type AiGatewayMessage,
+} from '../lib/aiGatewayClient';
 import { aiImageQueue, llmFreeQueue } from '../queues';
 import { aiTextStream } from '../streams';
 
@@ -46,7 +46,7 @@ export type LlmResponseValidationMode =
 export type LlmCompleteSubtaskPayload = {
   jobId: string;
   round: number;
-  messages: OpenRouterMessage[];
+  messages: AiGatewayMessage[];
   model?: string;
   temperature?: number;
   maxTokens?: number;
@@ -55,11 +55,11 @@ export type LlmCompleteSubtaskPayload = {
   timeoutMs?: number;
   /** When true, routes to `llm-premium` with priority 300; otherwise `llm-free` with priority 0. */
   isPremium?: boolean;
-  /** When true, streams OpenRouter SSE chunks to the parent run's `aiTextStream`. */
+  /** When true, streams Neon AI Gateway SSE chunks to the parent run's `aiTextStream`. */
   streamToParent?: boolean;
 };
 
-export type LlmCompleteSubtaskOutput = OpenRouterChatResult;
+export type LlmCompleteSubtaskOutput = AiGatewayChatResult;
 
 export type LlmGenerateImageSubtaskPayload = {
   jobId: string;
@@ -70,11 +70,11 @@ export type LlmGenerateImageSubtaskPayload = {
   isPremium?: boolean;
 };
 
-export type LlmGenerateImageSubtaskOutput = OpenRouterImageResult;
+export type LlmGenerateImageSubtaskOutput = AiGatewayImageResult;
 
 export type LlmSubtaskDeps = {
-  callChat?: typeof callOpenRouterChat;
-  callImage?: typeof callOpenRouterImage;
+  callChat?: typeof callAiGatewayChat;
+  callImage?: typeof callAiGatewayImage;
   fetchImage?: typeof fetch;
   appendStream?: (chunk: string) => Promise<void>;
 };
@@ -161,7 +161,7 @@ export async function runLlmCompleteSubtask(
   payload: LlmCompleteSubtaskPayload,
   deps: LlmSubtaskDeps = {},
 ): Promise<LlmCompleteSubtaskOutput> {
-  const callChat = deps.callChat ?? callOpenRouterChat;
+  const callChat = deps.callChat ?? callAiGatewayChat;
   const appendStream = deps.appendStream ?? safeAppendToParentStream;
 
   let bufferedPreview = '';
@@ -204,7 +204,7 @@ export async function runLlmGenerateImageSubtask(
   payload: LlmGenerateImageSubtaskPayload,
   deps: LlmSubtaskDeps = {},
 ): Promise<LlmGenerateImageSubtaskOutput> {
-  const callImage = deps.callImage ?? callOpenRouterImage;
+  const callImage = deps.callImage ?? callAiGatewayImage;
   const result = await callImage({
     prompt: payload.prompt,
     size: payload.size,
@@ -223,9 +223,9 @@ export async function runLlmGenerateImageSubtask(
 }
 
 /**
- * Idempotent OpenRouter text/JSON completion subtask (`AC-DW-01` & `AC-DW-02`).
+ * Idempotent Neon AI Gateway text/JSON completion subtask (`AC-DW-01` & `AC-DW-02`).
  * Parent tasks invoke this via `llmCompleteSubtask.triggerAndWait(payload, { idempotencyKey: \`llm:${jobId}:r${round}\` })`
- * so retries after Step 3 failures return the cached output with ZERO duplicate OpenRouter calls.
+ * so retries after Step 3 failures return the cached output with ZERO duplicate AI Gateway calls.
  */
 export const llmCompleteSubtask = task({
   ...LLM_COMPLETE_TASK_CONFIG,
@@ -235,7 +235,7 @@ export const llmCompleteSubtask = task({
 });
 
 /**
- * Idempotent OpenRouter image generation subtask (`AC-DW-01` & `AC-DW-02`).
+ * Idempotent Neon AI Gateway image generation subtask (`AC-DW-01` & `AC-DW-02`).
  * Routed to the dedicated `ai-image` queue so 15-30s image requests never block text/diagram tasks.
  */
 export const llmGenerateImageSubtask = task({

@@ -29,7 +29,11 @@ import { buildRlsContextFromAuth } from '../db/rls';
 import type { JobDispatcher } from '../jobs/dispatcher';
 import { logger } from '../logger';
 import { enqueueAsyncAiJob, isAsyncAiRequest } from '../routes/aiJobs';
-import { enforceAiUsageLimit, fetchOpenRouter } from './aiUsage';
+import {
+  enforceAiUsageLimit,
+  fetchAiGatewayChat,
+  respondWithGatewayUpstreamError,
+} from './aiUsage';
 import { articleContentToHtml, textToArticleContent } from './articleContent';
 import { getAuthScope, resolveScopeDefaultBoardRole, type AuthScope } from './auth';
 import { normalizeGeneratedDiagramContent, type GeneratedDiagramContent } from './diagram';
@@ -37,7 +41,14 @@ import { computeDraftThreeWayDiff, extractShapesFromSnapshot } from './draftMerg
 import { checkActiveDraftQuota, evaluateBuiltInAiDraftPolicy } from './draftPolicy';
 import type { resolveGenerationAgent } from './generationAgents';
 import { buildDiagramShapesForBoard } from './mermaidBoard';
-import { extractJsonObject, readMessageContent } from './openRouter';
+import {
+  buildNeonAiChatRequestBody,
+  buildNeonAiGatewayHeaders,
+  extractGatewayText,
+  extractJsonObject,
+  getNeonAiGatewayConfig,
+  type NeonAiGatewayConfig,
+} from './neonAiGateway';
 import { makeExcerpt, normalizeArticleId, normalizeBoardId, normalizeProjectId } from './validation';
 
 export const CLUSTER_COLOR_PALETTE = [
@@ -92,8 +103,8 @@ export type CanvasAiDeps = {
   resolveAccess?: (input: ResolveBoardAccessInput) => Promise<ResolveBoardAccessResult>;
   moderate?: typeof moderatePrompt;
   enforceUsage?: typeof enforceAiUsageLimit;
-  callOpenRouter?: typeof fetchOpenRouter;
-  getApiKey?: () => string | undefined;
+  callAiGateway?: typeof fetchAiGatewayChat;
+  getGatewayConfig?: () => NeonAiGatewayConfig | null;
   resolveGenerationAgent?: typeof resolveGenerationAgent;
   draftService?: BoardDraftService;
   roomManager?: CollaborationRoomManager;
@@ -123,7 +134,7 @@ export type ResolvedAiDraftContext =
 
 /**
  * Verifies board AI permissions, evaluates the built-in AI Draft routing policy,
- * and enforces the Free-tier active Draft cap BEFORE spending OpenRouter credits.
+ * and enforces the Free-tier active Draft cap BEFORE spending Neon AI Gateway credits.
  */
 export async function resolveBuiltInAiDraftContext(
   context: Context,
@@ -216,7 +227,7 @@ export async function resolveBuiltInAiDraftContext(
     return { ok: true, routeToDraft: false, access, boardId };
   }
 
-  // Enforce Free-tier active draft quota BEFORE consuming OpenRouter AI credits.
+  // Enforce Free-tier active draft quota BEFORE consuming Neon AI Gateway credits.
   const rlsCtx = isApiToken
     ? {
         ownerId: access.boardOwnerId,
@@ -825,22 +836,13 @@ export function normalizeSynthesizedArticle(
   };
 }
 
-function buildOpenRouterHeaders(apiKey: string) {
-  return {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${apiKey}`,
-    'HTTP-Referer': process.env.OPENROUTER_SITE_URL || 'http://localhost:5173',
-    'X-Title': process.env.OPENROUTER_APP_NAME || 'Infinite Whiteboard',
-  };
-}
-
 export function createAiClusterHandler(deps: CanvasAiDeps = {}) {
   const authenticate = deps.authenticate ?? getAuthScope;
   const resolveAccess = deps.resolveAccess ?? defaultBoardAccessService.resolveBoardAccess;
   const moderate = deps.moderate ?? moderatePrompt;
   const enforceUsage = deps.enforceUsage ?? enforceAiUsageLimit;
-  const callOpenRouter = deps.callOpenRouter ?? fetchOpenRouter;
-  const getApiKey = deps.getApiKey ?? (() => process.env.OPENROUTER_API_KEY);
+  const callAiGateway = deps.callAiGateway ?? fetchAiGatewayChat;
+  const getGatewayConfig = deps.getGatewayConfig ?? (() => getNeonAiGatewayConfig());
   const draftService = deps.draftService ?? defaultBoardDraftService;
   const roomManager = deps.roomManager ?? defaultCollaborationRoomManager;
 
@@ -860,9 +862,9 @@ export function createAiClusterHandler(deps: CanvasAiDeps = {}) {
         idempotencyKey?: unknown;
       };
       const asyncMode = isAsyncAiRequest(context, body);
-      const apiKey = getApiKey();
-      if (!asyncMode && !apiKey) {
-        return context.json({ error: 'OpenRouter API key is not configured' }, 400);
+      const gatewayConfig = getGatewayConfig();
+      if (!asyncMode && !gatewayConfig) {
+        return context.json({ error: 'Neon AI Gateway is not configured' }, 400);
       }
 
       const auth = await authenticate(
@@ -952,34 +954,37 @@ export function createAiClusterHandler(deps: CanvasAiDeps = {}) {
             ? 'Chinese'
             : 'the same language as the canvas items';
 
-      const response = await callOpenRouter(context, {
-        method: 'POST',
-        headers: buildOpenRouterHeaders(apiKey!),
-        body: JSON.stringify({
-          model: process.env.OPENROUTER_TEXT_MODEL || 'google/gemini-2.5-flash',
-          messages: [
-            {
-              role: 'system',
-              content: `You organize whiteboard sticky notes and cards into thematic clusters. Use ${language}. Return only valid JSON, no markdown fences, no commentary. Exact schema: {"clusters":[{"title":"short theme name","color":"#fef08a|#bfdbfe|#bbf7d0|#fbcfe8|#ddd6fe|#fed7aa","itemIds":["item-id"]}],"summary":"2-3 sentence synthesis","actionItems":["concrete follow-up action"]}. Every input item id should appear in at most one cluster.`,
-            },
-            {
-              role: 'user',
-              content: JSON.stringify({ items }),
-            },
-          ],
-          response_format: { type: 'json_object' },
-          stream: false,
-        }),
-      });
+      const response = await callAiGateway(
+        context,
+        {
+          method: 'POST',
+          headers: buildNeonAiGatewayHeaders(gatewayConfig!.token),
+          body: JSON.stringify(
+            buildNeonAiChatRequestBody({
+              messages: [
+                {
+                  role: 'system',
+                  content: `You organize whiteboard sticky notes and cards into thematic clusters. Use ${language}. Return only valid JSON, no markdown fences, no commentary. Exact schema: {"clusters":[{"title":"short theme name","color":"#fef08a|#bfdbfe|#bbf7d0|#fbcfe8|#ddd6fe|#fed7aa","itemIds":["item-id"]}],"summary":"2-3 sentence synthesis","actionItems":["concrete follow-up action"]}. Every input item id should appear in at most one cluster.`,
+                },
+                {
+                  role: 'user',
+                  content: JSON.stringify({ items }),
+                },
+              ],
+              responseFormat: { type: 'json_object' },
+              stream: false,
+            }),
+          ),
+        },
+        gatewayConfig!.baseUrl,
+      );
 
       if (!response.ok) {
-        const message = await response.text();
-        logger.error(message);
-        return context.json({ error: 'Canvas clustering failed' }, 502);
+        return respondWithGatewayUpstreamError(context, response, 'Canvas clustering failed');
       }
 
       const data = (await response.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
-      const rawJson = JSON.parse(extractJsonObject(readMessageContent(data.choices?.[0]?.message?.content)));
+      const rawJson = JSON.parse(extractJsonObject(extractGatewayText(data.choices?.[0]?.message?.content)));
       const normalized = normalizeClusterResponse(rawJson, items);
 
       if (!normalized) {
@@ -1033,8 +1038,8 @@ export function createAiSynthesizeArticleHandler(deps: CanvasAiDeps = {}) {
   const resolveAccess = deps.resolveAccess ?? defaultBoardAccessService.resolveBoardAccess;
   const moderate = deps.moderate ?? moderatePrompt;
   const enforceUsage = deps.enforceUsage ?? enforceAiUsageLimit;
-  const callOpenRouter = deps.callOpenRouter ?? fetchOpenRouter;
-  const getApiKey = deps.getApiKey ?? (() => process.env.OPENROUTER_API_KEY);
+  const callAiGateway = deps.callAiGateway ?? fetchAiGatewayChat;
+  const getGatewayConfig = deps.getGatewayConfig ?? (() => getNeonAiGatewayConfig());
   const draftService = deps.draftService ?? defaultBoardDraftService;
   const roomManager = deps.roomManager ?? defaultCollaborationRoomManager;
 
@@ -1057,9 +1062,9 @@ export function createAiSynthesizeArticleHandler(deps: CanvasAiDeps = {}) {
         idempotencyKey?: unknown;
       };
       const asyncMode = isAsyncAiRequest(context, body);
-      const apiKey = getApiKey();
-      if (!asyncMode && !apiKey) {
-        return context.json({ error: 'OpenRouter API key is not configured' }, 400);
+      const gatewayConfig = getGatewayConfig();
+      if (!asyncMode && !gatewayConfig) {
+        return context.json({ error: 'Neon AI Gateway is not configured' }, 400);
       }
 
       const auth = await authenticate(
@@ -1168,39 +1173,42 @@ export function createAiSynthesizeArticleHandler(deps: CanvasAiDeps = {}) {
             ? 'Chinese'
             : 'the same language as the board nodes';
 
-      const response = await callOpenRouter(context, {
-        method: 'POST',
-        headers: buildOpenRouterHeaders(apiKey!),
-        body: JSON.stringify({
-          model: process.env.OPENROUTER_TEXT_MODEL || 'google/gemini-2.5-flash',
-          messages: [
-            {
-              role: 'system',
-              content: `You synthesize structured whiteboard nodes and connections into a well-organized long-form Markdown article (PRD, design doc, or structured notes). Use ${language}. Return only valid JSON, no markdown fences, no commentary. Exact schema: {"title":"clear document title","excerpt":"one sentence summary","markdown":"structured Markdown document using ## headings, bullet lists, and tables when helpful"}.`,
-            },
-            {
-              role: 'user',
-              content: JSON.stringify({
-                boardName: boardName || undefined,
-                instruction: instruction || undefined,
-                nodes,
-                edges,
-              }),
-            },
-          ],
-          response_format: { type: 'json_object' },
-          stream: false,
-        }),
-      });
+      const response = await callAiGateway(
+        context,
+        {
+          method: 'POST',
+          headers: buildNeonAiGatewayHeaders(gatewayConfig!.token),
+          body: JSON.stringify(
+            buildNeonAiChatRequestBody({
+              messages: [
+                {
+                  role: 'system',
+                  content: `You synthesize structured whiteboard nodes and connections into a well-organized long-form Markdown article (PRD, design doc, or structured notes). Use ${language}. Return only valid JSON, no markdown fences, no commentary. Exact schema: {"title":"clear document title","excerpt":"one sentence summary","markdown":"structured Markdown document using ## headings, bullet lists, and tables when helpful"}.`,
+                },
+                {
+                  role: 'user',
+                  content: JSON.stringify({
+                    boardName: boardName || undefined,
+                    instruction: instruction || undefined,
+                    nodes,
+                    edges,
+                  }),
+                },
+              ],
+              responseFormat: { type: 'json_object' },
+              stream: false,
+            }),
+          ),
+        },
+        gatewayConfig!.baseUrl,
+      );
 
       if (!response.ok) {
-        const message = await response.text();
-        logger.error(message);
-        return context.json({ error: 'Article synthesis failed' }, 502);
+        return respondWithGatewayUpstreamError(context, response, 'Article synthesis failed');
       }
 
       const data = (await response.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
-      const rawJson = JSON.parse(extractJsonObject(readMessageContent(data.choices?.[0]?.message?.content)));
+      const rawJson = JSON.parse(extractJsonObject(extractGatewayText(data.choices?.[0]?.message?.content)));
       const synthesized = normalizeSynthesizedArticle(rawJson, boardName || 'Board Synthesis');
 
       if (!synthesized) {
@@ -1253,8 +1261,8 @@ export function createAiSelectionToDiagramHandler(deps: CanvasAiDeps = {}) {
   const resolveAccess = deps.resolveAccess ?? defaultBoardAccessService.resolveBoardAccess;
   const moderate = deps.moderate ?? moderatePrompt;
   const enforceUsage = deps.enforceUsage ?? enforceAiUsageLimit;
-  const callOpenRouter = deps.callOpenRouter ?? fetchOpenRouter;
-  const getApiKey = deps.getApiKey ?? (() => process.env.OPENROUTER_API_KEY);
+  const callAiGateway = deps.callAiGateway ?? fetchAiGatewayChat;
+  const getGatewayConfig = deps.getGatewayConfig ?? (() => getNeonAiGatewayConfig());
   const draftService = deps.draftService ?? defaultBoardDraftService;
   const roomManager = deps.roomManager ?? defaultCollaborationRoomManager;
 
@@ -1275,9 +1283,9 @@ export function createAiSelectionToDiagramHandler(deps: CanvasAiDeps = {}) {
         idempotencyKey?: unknown;
       };
       const asyncMode = isAsyncAiRequest(context, body);
-      const apiKey = getApiKey();
-      if (!asyncMode && !apiKey) {
-        return context.json({ error: 'OpenRouter API key is not configured' }, 400);
+      const gatewayConfig = getGatewayConfig();
+      if (!asyncMode && !gatewayConfig) {
+        return context.json({ error: 'Neon AI Gateway is not configured' }, 400);
       }
 
       const auth = await authenticate(
@@ -1381,34 +1389,37 @@ export function createAiSelectionToDiagramHandler(deps: CanvasAiDeps = {}) {
             ? 'Chinese'
             : 'the same language as the selected text';
 
-      const response = await callOpenRouter(context, {
-        method: 'POST',
-        headers: buildOpenRouterHeaders(apiKey!),
-        body: JSON.stringify({
-          model: process.env.OPENROUTER_TEXT_MODEL || 'google/gemini-2.5-flash',
-          messages: [
-            {
-              role: 'system',
-              content: buildSelectionToDiagramSystemPrompt(diagramType, language),
-            },
-            {
-              role: 'user',
-              content: text.slice(0, 8000),
-            },
-          ],
-          response_format: { type: 'json_object' },
-          stream: false,
-        }),
-      });
+      const response = await callAiGateway(
+        context,
+        {
+          method: 'POST',
+          headers: buildNeonAiGatewayHeaders(gatewayConfig!.token),
+          body: JSON.stringify(
+            buildNeonAiChatRequestBody({
+              messages: [
+                {
+                  role: 'system',
+                  content: buildSelectionToDiagramSystemPrompt(diagramType, language),
+                },
+                {
+                  role: 'user',
+                  content: text.slice(0, 8000),
+                },
+              ],
+              responseFormat: { type: 'json_object' },
+              stream: false,
+            }),
+          ),
+        },
+        gatewayConfig!.baseUrl,
+      );
 
       if (!response.ok) {
-        const message = await response.text();
-        logger.error(message);
-        return context.json({ error: 'Diagram generation failed' }, 502);
+        return respondWithGatewayUpstreamError(context, response, 'Diagram generation failed');
       }
 
       const data = (await response.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
-      const rawJson = JSON.parse(extractJsonObject(readMessageContent(data.choices?.[0]?.message?.content)));
+      const rawJson = JSON.parse(extractJsonObject(extractGatewayText(data.choices?.[0]?.message?.content)));
       const generatedBoard = normalizeGeneratedDiagramContent(rawJson);
 
       if (!generatedBoard) {

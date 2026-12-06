@@ -7,7 +7,7 @@ import {
   type GeneratedDiagramContent,
 } from '../../server/lib/diagram';
 import { buildDiagramShapesForBoard } from '../../server/lib/mermaidBoard';
-import { extractJsonObject } from '../../server/lib/openRouter';
+import { extractJsonObject } from '../../server/lib/neonAiGateway';
 import {
   DEFAULT_MAX_DRAFT_REVISIONS,
   type AiJobCommittedMode,
@@ -40,11 +40,11 @@ import { commitJobResult, fetchJobContext, reportJobFailure } from './internalAp
 import { autoFixBoardLayout } from './layoutAutoFix';
 import {
   normalizeImageUrlToDataUrl,
-  OpenRouterRetryableError,
-  type OpenRouterChatResult,
-  type OpenRouterImageResult,
-  type OpenRouterMessage,
-} from './openRouterClient';
+  AiGatewayRetryableError,
+  type AiGatewayChatResult,
+  type AiGatewayImageResult,
+  type AiGatewayMessage,
+} from './aiGatewayClient';
 
 export const DEFAULT_AGENT_INSTRUCTION =
   'You are a helpful assistant that designs and structures content.';
@@ -119,7 +119,7 @@ export type WorkflowLlmChatParams = {
   jobId: string;
   round: number;
   idempotencyKey: string;
-  messages: OpenRouterMessage[];
+  messages: AiGatewayMessage[];
   model?: string;
   temperature?: number;
   maxTokens?: number;
@@ -162,8 +162,8 @@ export type WorkflowRuntime = {
     jobId: string,
     body: InternalJobFailRequest,
   ) => Promise<InternalJobFailResponse>;
-  callLlmComplete: (params: WorkflowLlmChatParams) => Promise<OpenRouterChatResult>;
-  callLlmGenerateImage: (params: WorkflowLlmImageParams) => Promise<OpenRouterImageResult>;
+  callLlmComplete: (params: WorkflowLlmChatParams) => Promise<AiGatewayChatResult>;
+  callLlmGenerateImage: (params: WorkflowLlmImageParams) => Promise<AiGatewayImageResult>;
   updateProgress?: (
     progress: AiJobMetadataProgress,
     options?: { flush?: boolean },
@@ -905,9 +905,9 @@ export function classifyTaskError(error: unknown): {
         : JSON.stringify(error) || 'Unknown task error';
   const errorMessage = rawMessage.slice(0, 500);
 
-  if (error instanceof OpenRouterRetryableError) {
+  if (error instanceof AiGatewayRetryableError) {
     return {
-      errorCode: error.status === 429 ? 'openrouter_rate_limited' : 'openrouter_upstream_error',
+      errorCode: error.status === 429 ? 'ai_gateway_rate_limited' : 'ai_gateway_upstream_error',
       errorMessage,
     };
   }

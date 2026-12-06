@@ -33,14 +33,14 @@ import {
   signInternalRequest,
 } from '../trigger/lib/internalApi';
 import {
-  callOpenRouterChat,
-  callOpenRouterImage,
+  callAiGatewayChat,
+  callAiGatewayImage,
   normalizeImageUrlToDataUrl,
-  OpenRouterRetryableError,
+  AiGatewayRetryableError,
   validatePublicHttpsImageUrl,
-  type OpenRouterChatRequest,
-  type OpenRouterChatResult,
-} from '../trigger/lib/openRouterClient';
+  type AiGatewayChatRequest,
+  type AiGatewayChatResult,
+} from '../trigger/lib/aiGatewayClient';
 import {
   createTriggerWorkflowRuntime,
   executeArticleSelectionToDiagramWorkflow,
@@ -174,7 +174,7 @@ describe('AC-DW-01: Step checkpoint prevents OpenRouter re-burn on Step 3 retry'
       dispatcher,
       api,
       retryBaseDelayMs: 1,
-      callOpenRouterChat: async (_req: OpenRouterChatRequest): Promise<OpenRouterChatResult> => {
+      callAiGatewayChat: async (_req: AiGatewayChatRequest): Promise<AiGatewayChatResult> => {
         openRouterCalls += 1;
         return {
           content: VALID_FLOWCHART_JSON,
@@ -271,7 +271,7 @@ describe('AC-DW-01: Step checkpoint prevents OpenRouter re-burn on Step 3 retry'
       dispatcher,
       api,
       retryBaseDelayMs: 1,
-      callOpenRouterChat: async () => {
+      callAiGatewayChat: async () => {
         openRouterCalls += 1;
         return { content: VALID_FLOWCHART_JSON, model: 'google/gemini-2.5-flash' };
       },
@@ -357,8 +357,13 @@ describe('AC-DW-02 & AC-DW-03: 429 retry backoff vs non-retryable 4xx AbortTaskR
       dispatcher,
       api,
       retryBaseDelayMs: 1,
-      callOpenRouterChat: (req) =>
-        callOpenRouterChat({ ...req, apiKey: 'test-key', fetchImpl: mockFetch }),
+      callAiGatewayChat: (req) =>
+        callAiGatewayChat({
+          ...req,
+          baseUrl: 'https://br-test-api.ai.c-5.ap-southeast-1.aws.neon.tech',
+          token: 'nt_test_key',
+          fetchImpl: mockFetch,
+        }),
     });
 
     const enqueued = await dispatcher.enqueueJob({
@@ -395,9 +400,10 @@ describe('AC-DW-02 & AC-DW-03: 429 retry backoff vs non-retryable 4xx AbortTaskR
           },
           {
             callChat: (req) =>
-              callOpenRouterChat({
+              callAiGatewayChat({
                 ...req,
-                apiKey: 'test-key',
+                baseUrl: 'https://br-test-api.ai.c-5.ap-southeast-1.aws.neon.tech',
+                token: 'nt_test_key',
                 fetchImpl: (async () =>
                   new Response(`client error ${statusCode}`, { status: statusCode })) as typeof fetch,
               }),
@@ -406,7 +412,7 @@ describe('AC-DW-02 & AC-DW-03: 429 retry backoff vs non-retryable 4xx AbortTaskR
       ).rejects.toBeInstanceOf(AbortTaskRunError);
     }
 
-    // Also verify 429 throws OpenRouterRetryableError directly from subtask runner
+    // Also verify 429 throws AiGatewayRetryableError directly from subtask runner
     await expect(
       runLlmCompleteSubtask(
         {
@@ -416,9 +422,10 @@ describe('AC-DW-02 & AC-DW-03: 429 retry backoff vs non-retryable 4xx AbortTaskR
         },
         {
           callChat: (req) =>
-            callOpenRouterChat({
+            callAiGatewayChat({
               ...req,
-              apiKey: 'test-key',
+              baseUrl: 'https://br-test-api.ai.c-5.ap-southeast-1.aws.neon.tech',
+              token: 'nt_test_key',
               fetchImpl: (async () =>
                 new Response('too many requests', {
                   status: 429,
@@ -427,7 +434,7 @@ describe('AC-DW-02 & AC-DW-03: 429 retry backoff vs non-retryable 4xx AbortTaskR
             }),
         },
       ),
-    ).rejects.toBeInstanceOf(OpenRouterRetryableError);
+    ).rejects.toBeInstanceOf(AiGatewayRetryableError);
 
     // End-to-end through localRunners: 401 aborts on attempt 1 and reports failure once
     const dispatcher = new LocalAsyncJobDispatcher({ useGlobalRegistry: false });
@@ -455,10 +462,11 @@ describe('AC-DW-02 & AC-DW-03: 429 retry backoff vs non-retryable 4xx AbortTaskR
           return { ok: true, refunded: true, status: 'refunded' };
         },
       },
-      callOpenRouterChat: (req) =>
-        callOpenRouterChat({
+      callAiGatewayChat: (req) =>
+        callAiGatewayChat({
           ...req,
-          apiKey: 'bad-key',
+          baseUrl: 'https://br-test-api.ai.c-5.ap-southeast-1.aws.neon.tech',
+          token: 'nt_test_bad_key',
           fetchImpl: (async () => {
             fetchAttempts += 1;
             return new Response('Unauthorized', { status: 401 });
@@ -516,10 +524,11 @@ describe('AC-DW-02 & AC-DW-03: 429 retry backoff vs non-retryable 4xx AbortTaskR
           return { ok: true, refunded: true, status: 'refunded' };
         },
       },
-      callOpenRouterChat: (req) =>
-        callOpenRouterChat({
+      callAiGatewayChat: (req) =>
+        callAiGatewayChat({
           ...req,
-          apiKey: 'test-key',
+          baseUrl: 'https://br-test-api.ai.c-5.ap-southeast-1.aws.neon.tech',
+          token: 'nt_test_key',
           fetchImpl: (async () => {
             fetchAttempts += 1;
             return new Response('Rate limited', { status: 429 });
@@ -554,7 +563,7 @@ describe('AC-DW-02 & AC-DW-03: 429 retry backoff vs non-retryable 4xx AbortTaskR
 describe('AC-DW-05: Waitpoint human revision loop & lifecycle', () => {
   test('Round 0 Draft -> revise with reviewNote -> Round 1 updates same draftId -> merged exits cleanly', async () => {
     const dispatcher = new LocalAsyncJobDispatcher({ useGlobalRegistry: false });
-    const llmRequests: OpenRouterChatRequest[] = [];
+    const llmRequests: AiGatewayChatRequest[] = [];
     const commits: InternalJobCommitRequest[] = [];
     const progressCodes: string[] = [];
 
@@ -578,7 +587,7 @@ describe('AC-DW-05: Waitpoint human revision loop & lifecycle', () => {
           progressCodes.push(progress.stepCode);
         },
       },
-      callOpenRouterChat: async (req) => {
+      callAiGatewayChat: async (req) => {
         llmRequests.push(req);
         return {
           content: llmRequests.length === 1 ? VALID_FLOWCHART_JSON : REVISED_FLOWCHART_JSON,
@@ -670,7 +679,7 @@ describe('AC-DW-05: Waitpoint human revision loop & lifecycle', () => {
         },
         reportJobFailure: async () => ({ ok: true, refunded: false, status: 'failed' }),
       },
-      callOpenRouterChat: async () => {
+      callAiGatewayChat: async () => {
         llmCalls += 1;
         return { content: VALID_FLOWCHART_JSON, model: 'google/gemini-2.5-flash' };
       },
@@ -727,7 +736,7 @@ describe('AC-DW-09: All 6 Durable Tasks end-to-end local parity', () => {
         },
         reportJobFailure: async () => ({ ok: true, refunded: false, status: 'failed' }),
       },
-      callOpenRouterChat: async () => ({
+      callAiGatewayChat: async () => ({
         content: JSON.stringify({
           clusters: [{ title: 'Identity', color: '#bfdbfe', itemIds: ['n1', 'n2'] }],
           summary: 'Grouped identity items.',
@@ -795,7 +804,7 @@ describe('AC-DW-09: All 6 Durable Tasks end-to-end local parity', () => {
         },
         reportJobFailure: async () => ({ ok: true, refunded: false, status: 'failed' }),
       },
-      callOpenRouterChat: async (req) => ({
+      callAiGatewayChat: async (req) => ({
         content: JSON.stringify({
           title: commits.length === 0 ? 'Architecture PRD v1' : 'Architecture PRD v2',
           excerpt: 'Structured synthesis from board.',
@@ -872,7 +881,7 @@ describe('AC-DW-09: All 6 Durable Tasks end-to-end local parity', () => {
         },
         reportJobFailure: async () => ({ ok: true, refunded: false, status: 'failed' }),
       },
-      callOpenRouterChat: async () => ({
+      callAiGatewayChat: async () => ({
         content: JSON.stringify({
           name: 'OAuth Login Sequence',
           type: 'sequence',
@@ -946,19 +955,33 @@ describe('AC-DW-09: All 6 Durable Tasks end-to-end local parity', () => {
         },
         reportJobFailure: async () => ({ ok: true, refunded: false, status: 'failed' }),
       },
-      callOpenRouterImage: async (req) =>
+      callAiGatewayImage: async (req) =>
         runLlmGenerateImageSubtask(
           { jobId: 'job_img_1', prompt: req.prompt, size: req.size },
           {
             callImage: (imgReq) =>
-              callOpenRouterImage({
+              callAiGatewayImage({
                 ...imgReq,
-                apiKey: 'test-key',
+                baseUrl: 'https://br-test-api.ai.c-5.ap-southeast-1.aws.neon.tech',
+                token: 'nt_test_key',
                 fetchImpl: (async () =>
                   new Response(
                     JSON.stringify({
-                      model: 'google/gemini-2.5-flash-image',
-                      choices: [{ message: { images: [{ image_url: { url: tinyPngDataUrl } }] } }],
+                      modelVersion: 'gemini-3-1-flash-image',
+                      candidates: [
+                        {
+                          content: {
+                            parts: [
+                              {
+                                inlineData: {
+                                  mimeType: 'image/png',
+                                  data: tinyPngDataUrl.replace(/^data:image\/png;base64,/, ''),
+                                },
+                              },
+                            ],
+                          },
+                        },
+                      ],
                     }),
                     { status: 200, headers: { 'Content-Type': 'application/json' } },
                   )) as typeof fetch,
@@ -1260,7 +1283,7 @@ describe('PR #74 Wave A2 Remediation Regressions', () => {
     expect(sigPadded).toBe(sigTrimmed);
   });
 
-  test('3A. openRouterClient throws on mid-stream SSE error frames instead of returning truncated text', async () => {
+  test('3A. aiGatewayClient throws on mid-stream SSE error frames instead of returning truncated text', async () => {
     const makeSseStream = (chunks: string[]) =>
       new ReadableStream<Uint8Array>({
         start(controller) {
@@ -1272,10 +1295,11 @@ describe('PR #74 Wave A2 Remediation Regressions', () => {
         },
       });
 
-    // Mid-stream 502 error frame after partial JSON delta -> OpenRouterRetryableError
+    // Mid-stream 502 error frame after partial JSON delta -> AiGatewayRetryableError
     await expect(
-      callOpenRouterChat({
-        apiKey: 'test-key',
+      callAiGatewayChat({
+        baseUrl: 'https://br-test-api.ai.c-5.ap-southeast-1.aws.neon.tech',
+        token: 'nt_test_key',
         messages: [{ role: 'user', content: 'Generate article' }],
         onChunk: () => {},
         fetchImpl: (async () =>
@@ -1287,12 +1311,13 @@ describe('PR #74 Wave A2 Remediation Regressions', () => {
             { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
           )) as typeof fetch,
       }),
-    ).rejects.toBeInstanceOf(OpenRouterRetryableError);
+    ).rejects.toBeInstanceOf(AiGatewayRetryableError);
 
     // Mid-stream 401 error frame -> AbortTaskRunError
     await expect(
-      callOpenRouterChat({
-        apiKey: 'test-key',
+      callAiGatewayChat({
+        baseUrl: 'https://br-test-api.ai.c-5.ap-southeast-1.aws.neon.tech',
+        token: 'nt_test_key',
         messages: [{ role: 'user', content: 'Generate article' }],
         onChunk: () => {},
         fetchImpl: (async () =>
@@ -1305,10 +1330,11 @@ describe('PR #74 Wave A2 Remediation Regressions', () => {
       }),
     ).rejects.toBeInstanceOf(AbortTaskRunError);
 
-    // Mid-stream finish_reason="error" -> OpenRouterRetryableError
+    // Mid-stream finish_reason="error" -> AiGatewayRetryableError
     await expect(
-      callOpenRouterChat({
-        apiKey: 'test-key',
+      callAiGatewayChat({
+        baseUrl: 'https://br-test-api.ai.c-5.ap-southeast-1.aws.neon.tech',
+        token: 'nt_test_key',
         messages: [{ role: 'user', content: 'Generate article' }],
         onChunk: () => {},
         fetchImpl: (async () =>
@@ -1319,7 +1345,7 @@ describe('PR #74 Wave A2 Remediation Regressions', () => {
             { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
           )) as typeof fetch,
       }),
-    ).rejects.toBeInstanceOf(OpenRouterRetryableError);
+    ).rejects.toBeInstanceOf(AiGatewayRetryableError);
   });
 
   test('3B. llm-complete validates structured output before returning and article-generate-document retries {} and never saves raw prompt', async () => {
@@ -1364,7 +1390,7 @@ describe('PR #74 Wave A2 Remediation Regressions', () => {
           if (patch) recoverArtifacts.push(patch);
         },
       },
-      callOpenRouterChat: async () => {
+      callAiGatewayChat: async () => {
         recoverCalls += 1;
         if (recoverCalls < 3) {
           return { content: '{}', model: 'google/gemini-2.5-flash' };
@@ -1432,7 +1458,7 @@ describe('PR #74 Wave A2 Remediation Regressions', () => {
           return { ok: true, refunded: true, status: 'refunded' };
         },
       },
-      callOpenRouterChat: async () => {
+      callAiGatewayChat: async () => {
         failCalls += 1;
         return { content: '{}', model: 'google/gemini-2.5-flash' };
       },
@@ -1809,7 +1835,7 @@ describe('PR #74 Wave A2 Remediation Regressions', () => {
           if (patch) artifactPatches.push(patch);
         },
       },
-      callOpenRouterImage: async () => {
+      callAiGatewayImage: async () => {
         imageGenCalls += 1;
         return {
           imageUrl: 'https://images.example.test/generated/blueprint.png',
@@ -1888,7 +1914,7 @@ describe('PR #74 Wave A2 Remediation Regressions', () => {
           return { ok: true, refunded: true, status: 'refunded' };
         },
       },
-      callOpenRouterImage: async () => {
+      callAiGatewayImage: async () => {
         ssrfImageCalls += 1;
         return {
           imageUrl: 'http://169.254.169.254/latest/meta-data/',

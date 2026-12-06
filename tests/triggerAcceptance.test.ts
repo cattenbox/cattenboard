@@ -55,12 +55,12 @@ import {
   TRIGGER_TASK_GUARDRAILS,
 } from '../trigger/index';
 import {
-  OpenRouterRetryableError,
-  type OpenRouterChatInput,
-  type OpenRouterChatResult,
-  type OpenRouterImageInput,
-  type OpenRouterImageResult,
-} from '../trigger/lib/openRouterClient';
+  AiGatewayRetryableError,
+  type AiGatewayChatRequest,
+  type AiGatewayChatResult,
+  type AiGatewayImageRequest,
+  type AiGatewayImageResult,
+} from '../trigger/lib/aiGatewayClient';
 import triggerConfig from '../trigger.config';
 import type { BoardShape } from '../src/types';
 
@@ -204,8 +204,8 @@ async function waitForCondition(
 }
 
 type AcceptanceHarnessOptions = {
-  callOpenRouterChat?: (input: OpenRouterChatInput) => Promise<OpenRouterChatResult>;
-  callOpenRouterImage?: (input: OpenRouterImageInput) => Promise<OpenRouterImageResult>;
+  callAiGatewayChat?: (input: AiGatewayChatRequest) => Promise<AiGatewayChatResult>;
+  callAiGatewayImage?: (input: AiGatewayImageRequest) => Promise<AiGatewayImageResult>;
   wrapInternalApi?: (base: LocalRunnerInternalApi) => LocalRunnerInternalApi;
   moderate?: (prompt: string) => Promise<'allow' | 'block'>;
   maxParentAttempts?: number;
@@ -414,8 +414,8 @@ function createAcceptanceHarness(options: AcceptanceHarnessOptions = {}) {
   registerAllLocalJobRunners({
     dispatcher,
     api: wiredInternalApi,
-    callOpenRouterChat: options.callOpenRouterChat,
-    callOpenRouterImage: options.callOpenRouterImage,
+    callAiGatewayChat: options.callAiGatewayChat,
+    callAiGatewayImage: options.callAiGatewayImage,
     maxParentAttempts: options.maxParentAttempts ?? 3,
     maxSubtaskAttempts: options.maxSubtaskAttempts ?? 3,
     retryBaseDelayMs: options.retryBaseDelayMs ?? 1,
@@ -530,7 +530,7 @@ describe('Trigger.dev v4 Durable Worker Full-Stack Acceptance Suite (AC-DW-01 ~ 
     let commitAttempts = 0;
 
     const harness = createAcceptanceHarness({
-      callOpenRouterChat: async () => {
+      callAiGatewayChat: async () => {
         llmCalls += 1;
         return {
           content: JSON.stringify({
@@ -600,10 +600,10 @@ describe('Trigger.dev v4 Durable Worker Full-Stack Acceptance Suite (AC-DW-01 ~ 
     let llmAttempts = 0;
 
     const harness = createAcceptanceHarness({
-      callOpenRouterChat: async () => {
+      callAiGatewayChat: async () => {
         llmAttempts += 1;
         if (llmAttempts <= 2) {
-          throw new OpenRouterRetryableError('Rate limited', 429, 1);
+          throw new AiGatewayRetryableError('Rate limited', { status: 429, retryAfterMs: 1 });
         }
         return {
           content: JSON.stringify({
@@ -666,10 +666,10 @@ describe('Trigger.dev v4 Durable Worker Full-Stack Acceptance Suite (AC-DW-01 ~ 
 
     let callIndex = 0;
     const harness = createAcceptanceHarness({
-      callOpenRouterChat: async () => {
+      callAiGatewayChat: async () => {
         callIndex += 1;
         if (callIndex <= 3) {
-          throw new OpenRouterRetryableError('Upstream 503 outage', 503, 1);
+          throw new AiGatewayRetryableError('Upstream 503 outage', { status: 503, retryAfterMs: 1 });
         }
         await cancelGate;
         return {
@@ -772,7 +772,7 @@ describe('Trigger.dev v4 Durable Worker Full-Stack Acceptance Suite (AC-DW-01 ~ 
     const seenUserMessages: string[] = [];
 
     const harness = createAcceptanceHarness({
-      callOpenRouterChat: async (input) => {
+      callAiGatewayChat: async (input) => {
         roundCounter += 1;
         seenUserMessages.push(input.messages.find((m) => m.role === 'user')?.content ?? '');
         if (roundCounter === 1) {
@@ -1107,7 +1107,7 @@ describe('Trigger.dev v4 Durable Worker Full-Stack Acceptance Suite (AC-DW-01 ~ 
       'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
     const harness = createAcceptanceHarness({
-      callOpenRouterChat: async (input) => {
+      callAiGatewayChat: async (input) => {
         const sys = input.messages.find((m) => m.role === 'system')?.content ?? '';
         if (sys.includes('thematic clusters')) {
           return {
@@ -1152,7 +1152,7 @@ describe('Trigger.dev v4 Durable Worker Full-Stack Acceptance Suite (AC-DW-01 ~ 
           model: 'google/gemini-2.5-flash',
         };
       },
-      callOpenRouterImage: async () => ({
+      callAiGatewayImage: async () => ({
         imageUrl: png1x1,
         model: 'google/gemini-2.5-flash-image',
       }),
@@ -1215,7 +1215,7 @@ describe('Trigger.dev v4 Durable Worker Full-Stack Acceptance Suite (AC-DW-01 ~ 
     const harness = createAcceptanceHarness({
       maxParentAttempts: 1,
       maxSubtaskAttempts: 1,
-      callOpenRouterChat: async () => {
+      callAiGatewayChat: async () => {
         llmRound += 1;
         if (llmRound === 2) {
           throw new Error('Synthetic Round 1 LLM failure');
@@ -1350,7 +1350,7 @@ describe('Trigger.dev v4 Durable Worker Full-Stack Acceptance Suite (AC-DW-01 ~ 
   it('PR74-SEAM-02: enqueueJob strips shareToken, isolates Idempotency-Key across tenants & org members, and propagates Creem DB-Premium into internal /context', async () => {
     const dispatchedPayloads: Array<{ jobId: string; isPremium: boolean; payload: Record<string, unknown> }> = [];
     const harness = createAcceptanceHarness({
-      callOpenRouterChat: async () => ({
+      callAiGatewayChat: async () => ({
         content: JSON.stringify({
           name: 'Flow',
           type: 'flowchart',
@@ -1457,7 +1457,7 @@ describe('Trigger.dev v4 Durable Worker Full-Stack Acceptance Suite (AC-DW-01 ~ 
 
   it('PR74-SEAM-03: apiTokenAllowDirectWrite=false forces Draft mode on board endpoints and returns 403 on non-board direct creation endpoints', async () => {
     const harness = createAcceptanceHarness({
-      callOpenRouterChat: async () => ({
+      callAiGatewayChat: async () => ({
         content: JSON.stringify({
           name: 'Token Draft Flow',
           type: 'flowchart',
@@ -1523,7 +1523,7 @@ describe('Trigger.dev v4 Durable Worker Full-Stack Acceptance Suite (AC-DW-01 ~ 
     });
 
     const harness = createAcceptanceHarness({
-      callOpenRouterChat: async () => {
+      callAiGatewayChat: async () => {
         llmCall += 1;
         if (llmCall === 2) {
           await round1Gate;
@@ -1632,7 +1632,7 @@ describe('Trigger.dev v4 Durable Worker Full-Stack Acceptance Suite (AC-DW-01 ~ 
     let clusterStarted = false;
 
     const harness = createAcceptanceHarness({
-      callOpenRouterChat: async () => {
+      callAiGatewayChat: async () => {
         clusterStarted = true;
         await clusterGate;
         return {

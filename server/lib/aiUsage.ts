@@ -4,8 +4,15 @@ import {
   hasPremiumPlan,
   recordClerkWorkspacePremium,
 } from '../billing';
+import { logger } from '../logger';
 import { billingService, aiUsageRefund } from './services';
 import { getAuthScope, type AuthScope } from './auth';
+import {
+  buildNeonAiChatCompletionsUrl,
+  getNeonAiGatewayBaseUrl,
+  parseGatewayErrorText,
+  resolveGatewayErrorHttpStatus,
+} from './neonAiGateway';
 
 /**
  * Resolves whether `billingOwnerId` currently has Clerk Billing Premium status
@@ -65,16 +72,54 @@ export async function enforceAiUsageLimit(
   return context.json({ error: 'usage_limit_exceeded' }, 403);
 }
 
-// Calls the model provider and flags the request as refundable when the
-// provider itself fails, so the user is not charged for a generation that
+// Calls the Neon AI Gateway and flags the request as refundable when the
+// gateway itself fails, so the user is not charged for a generation that
 // never happened.
-export async function fetchOpenRouter(context: Context, init: RequestInit) {
+export async function fetchAiGateway(context: Context, url: string, init: RequestInit) {
   try {
-    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', init);
+    const response = await fetch(url, init);
     if (!response.ok) aiUsageRefund.markUpstreamFailed(context);
     return response;
   } catch (error) {
     aiUsageRefund.markUpstreamFailed(context);
     throw error;
   }
+}
+
+export async function fetchAiGatewayChat(
+  context: Context,
+  init: RequestInit,
+  baseUrlOverride?: string,
+) {
+  const baseUrl = getNeonAiGatewayBaseUrl(baseUrlOverride);
+  if (!baseUrl) {
+    aiUsageRefund.markUpstreamFailed(context);
+    throw new Error('NEON_AI_GATEWAY_BASE_URL is not configured');
+  }
+  return fetchAiGateway(context, buildNeonAiChatCompletionsUrl(baseUrl), init);
+}
+
+export async function respondWithGatewayUpstreamError(
+  context: Context,
+  response: Response,
+  fallbackMessage: string,
+) {
+  const rawText = await response.text().catch(() => '');
+  const parsed = parseGatewayErrorText(rawText, response.status);
+  logger.error({ status: response.status, errorCode: parsed.errorCode, detail: parsed.message }, fallbackMessage);
+
+  const retryAfter = response.headers.get('retry-after');
+  if (retryAfter) {
+    context.header('Retry-After', retryAfter);
+  }
+
+  const status = resolveGatewayErrorHttpStatus(response.status);
+  return context.json(
+    {
+      error: fallbackMessage,
+      ...(parsed.errorCode ? { code: parsed.errorCode } : {}),
+      ...(parsed.message ? { detail: parsed.message } : {}),
+    },
+    status,
+  );
 }

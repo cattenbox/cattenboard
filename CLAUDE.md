@@ -57,13 +57,13 @@ docker compose up -d
   - `server/app.ts` — Hono app: global middleware, `/api/*` + backward-compatible root router mounting, static SPA serving & OG meta injection
   - `server/routes/*.ts` — domain routers: `billing`, `workspaces`, `agents`, `collaboration`, `boards`, `articles`, `public`, `assets`, `boardFiles`, `apiTokens`, `mcp`, `unfurl`, `boardVersions`, `boardComments`, `boardDrafts`, `aiJobs`, `internalAiJobs`
   - `server/aiJobs.ts` & `server/jobs/*.ts` — Durable AI Job state machine (`ai_jobs`), Trigger.dev v4 `TriggerJobDispatcher`, HMAC-SHA256 internal callback verification (`internalAuth.ts`), and zero-key in-process `LocalAsyncJobDispatcher` + `localRunners.ts` fallback
-  - `trigger/` — Trigger.dev v4 Durable Worker tasks (`trigger.config.ts`, `tsconfig.trigger.json`, `trigger/queues.ts`, `trigger/streams.ts`, `trigger/tasks/llmSubtasks.ts`, 6 parent workflow tasks, `trigger/lib/{workflowCore,layoutAutoFix,openRouterClient,internalApi}.ts`)
+  - `trigger/` — Trigger.dev v4 Durable Worker tasks (`trigger.config.ts`, `tsconfig.trigger.json`, `trigger/queues.ts`, `trigger/streams.ts`, `trigger/tasks/llmSubtasks.ts`, 6 parent workflow tasks, `trigger/lib/{workflowCore,layoutAutoFix,aiGatewayClient,internalApi}.ts`)
   - `server/collaboration/*.ts` — Phase 1 real-time Yjs engine: `wsServer.ts` (one-time WS tickets, Origin checks, 25s heartbeat), `roomManager.ts` (multiplexed `0x00`–`0x03` frames, server-side RBAC write enforcement, Free 3-seat deduplicated editor admission & read-only overflow, `draft_event` & `comment_event` broadcasts), `roomBus.ts`, `yjsPersistence.ts` (lazy migration, throttled compaction, legacy snapshot projection)
   - `server/boardAccess.ts` & `server/boardDrafts.ts` — 4-tier RBAC (`owner` / `editor` / `commenter` / `viewer`) and Draft lifecycle service
-  - `server/lib/*.ts` — shared helpers (`auth`, `apiTokens`, `draftPolicy`, `draftMerge`, `boardLayoutCheck`, `boardSvgRenderer`, `canvasAi`, `mermaidBoard`, `articleContent`, `openRouter`, `aiUsage`, `linkSafety`, `emailNotifier`, `validation`)
+  - `server/lib/*.ts` — shared helpers (`auth`, `apiTokens`, `draftPolicy`, `draftMerge`, `boardLayoutCheck`, `boardSvgRenderer`, `canvasAi`, `mermaidBoard`, `articleContent`, `neonAiGateway`, `aiUsage`, `linkSafety`, `emailNotifier`, `validation`)
 - **Drizzle ORM** with PostgreSQL (`server/db/schema.ts` for tables, `server/db/client.ts` for connection)
 - Auth middleware verifies Clerk Bearer tokens (`org_role` v1/v2) and workspace `cbx_...` API tokens
-- AI endpoints stream responses via **OpenRouter** (`server/openRouterStream.ts`) with prompt injection safety (`server/aiSafety.ts`) and Creem billing/entitlements (`server/billing.ts`)
+- AI endpoints stream responses via **Neon AI Gateway** (`server/aiGatewayStream.ts`, `server/lib/neonAiGateway.ts`) with prompt injection safety (`server/aiSafety.ts`) and Creem billing/entitlements (`server/billing.ts`)
 
 ### MCP Server (14 Tools) & Official Agent Skill (Phase 3)
 - **Endpoint**: Streamable HTTP at `/mcp` and `/api/mcp` (`server/routes/mcp.ts`), authenticated with workspace API tokens (`Bearer cbx_...`).
@@ -87,7 +87,7 @@ Key tables:
 
 ## Environment Variables
 
-Copy `.env.example` to `.env`. Required: `DATABASE_URL`, `CLERK_SECRET_KEY`, `VITE_CLERK_PUBLISHABLE_KEY`, `OPENROUTER_API_KEY`.
+Copy `.env.example` to `.env`. Required: `DATABASE_URL`, `CLERK_SECRET_KEY`, `VITE_CLERK_PUBLISHABLE_KEY`, `NEON_AI_GATEWAY_BASE_URL`, `NEON_AI_GATEWAY_TOKEN` (optional model overrides: `NEON_AI_TEXT_MODEL`, `NEON_AI_IMAGE_MODEL`).
 Optional Trigger.dev v4 Durable Worker variables: `TRIGGER_PROJECT_REF` (`proj_soxkusdbwzervhwmumtb`), `TRIGGER_SECRET_KEY`, `TRIGGER_INTERNAL_WEBHOOK_SECRET`, `INTERNAL_CALLBACK_BASE_URL`, `TRIGGER_API_URL`. When `TRIGGER_SECRET_KEY` is unset, `createApp()` automatically wires `LocalAsyncJobDispatcher` + `registerAllLocalJobRunners` so async AI jobs, Waitpoint draft revisions, and refunds run identically in-process with zero Trigger keys.
 
 ## Key Patterns

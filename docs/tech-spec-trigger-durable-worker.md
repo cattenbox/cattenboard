@@ -831,7 +831,7 @@ export const llmFreeQueue = queue({
 | `TRIGGER_API_URL` | 可选（默认 `https://api.trigger.dev`） | 自动注入 | 前端 Realtime 与 CSP 动态白名单来源 |
 | `TRIGGER_INTERNAL_WEBHOOK_SECRET` | ✅ | ✅ | 32-byte 随机高熵密钥，用于 Worker ↔ `whiteboard-api` HMAC-SHA256 双向验签 |
 | `INTERNAL_CALLBACK_BASE_URL` | 可选（默认 `https://whiteboard-api.cattenbox.com`） | ✅ | Trigger Cloud 回调 Railway 的 HTTPS 基址 |
-| `OPENROUTER_API_KEY` + 模型配置 | ✅（通道 1 直连 & 本地降级） | ✅（通道 2 Worker） | 统一 OpenRouter 鉴权与模型路由变量 |
+| `NEON_AI_GATEWAY_BASE_URL` / `NEON_AI_GATEWAY_TOKEN` / `NEON_AI_TEXT_MODEL` / `NEON_AI_IMAGE_MODEL` | ✅（通道 1 直连 & 本地降级） | ✅（通道 2 Worker） | 统一 Neon AI Gateway 鉴权、端点与模型路由变量 |
 | `DATABASE_URL` / `DIRECT_URL` | ✅ | **❌ 无需配置** | 零 DB 凭据暴露至 Trigger Cloud，彻底消除连接池耗尽风险 |
 | `S3_*` | ✅ | **❌ 无需配置**（若采用预签名 URL） | 由 `whiteboard-api` 签发单对象 5min PutObject 预签名 URL |
 

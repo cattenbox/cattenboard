@@ -21,7 +21,7 @@
     "server/lib/boardLayoutCheck.ts",
     "server/lib/diagram.ts",
     "server/lib/mermaidBoard.ts",
-    "server/lib/openRouter.ts",
+    "server/lib/neonAiGateway.ts",
     "server/lib/validation.ts"
   ]
 }

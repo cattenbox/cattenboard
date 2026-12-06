@@ -5,14 +5,24 @@ import { canEditBoard, type BoardRole } from '../../shared/collaboration';
 import { defaultBoardAccessService } from '../boardAccess';
 import { db } from '../db/client';
 import { agents } from '../db/schema';
-import { createOpenRouterTextStream } from '../openRouterStream';
+import { createAiGatewayTextStream } from '../aiGatewayStream';
 import { isSafeAiInput } from '../aiSafety';
 import { moderatePrompt } from '../creem';
 import { logger } from '../logger';
 import { normalizeAgentId, normalizeProjectId, ensureDefaultProject, isAgentInput, makeExcerpt } from '../lib/validation';
 import { getAuthScope, resolveScopeDefaultBoardRole, type AuthScope } from '../lib/auth';
-import { readMessageContent, extractJsonObject } from '../lib/openRouter';
-import { enforceAiUsageLimit, fetchOpenRouter } from '../lib/aiUsage';
+import {
+  buildNeonAiChatRequestBody,
+  buildNeonAiGatewayHeaders,
+  extractGatewayText,
+  extractJsonObject,
+  getNeonAiGatewayConfig,
+} from '../lib/neonAiGateway';
+import {
+  enforceAiUsageLimit,
+  fetchAiGatewayChat,
+  respondWithGatewayUpstreamError,
+} from '../lib/aiUsage';
 
 export type AgentsRoutesDeps = {
   authenticate?: typeof getAuthScope;
@@ -100,8 +110,9 @@ export function createAgentsRoutes(deps: AgentsRoutesDeps = {}) {
       }
       const userId = auth.scope.dataOwnerId;
 
-      if (!process.env.OPENROUTER_API_KEY) {
-        return context.json({ error: 'OpenRouter API key is not configured' }, 400);
+      const gatewayConfig = getNeonAiGatewayConfig();
+      if (!gatewayConfig) {
+        return context.json({ error: 'Neon AI Gateway is not configured' }, 400);
       }
 
       const body = (await context.req.json()) as { name?: unknown; prompt?: unknown; language?: unknown; stream?: unknown };
@@ -125,37 +136,35 @@ export function createAgentsRoutes(deps: AgentsRoutesDeps = {}) {
       const usageLimitResponse = await enforceAiUsageLimit(context, userId);
       if (usageLimitResponse) return usageLimitResponse;
 
-      const response = await fetchOpenRouter(context, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
-          'HTTP-Referer': process.env.OPENROUTER_SITE_URL || 'http://localhost:5173',
-          'X-Title': process.env.OPENROUTER_APP_NAME || 'Infinite Whiteboard',
+      const response = await fetchAiGatewayChat(
+        context,
+        {
+          method: 'POST',
+          headers: buildNeonAiGatewayHeaders(gatewayConfig.token),
+          body: JSON.stringify(
+            buildNeonAiChatRequestBody({
+              messages: [
+                {
+                  role: 'system',
+                  content: shouldStream
+                    ? `You design reusable AI agents for a project workspace. Improve the draft into a complete system prompt that defines role, expertise, process, output format, constraints, refusal/clarification behavior, and quality bar. Use ${language}. Return only the finished system prompt as plain text. Do not return JSON, markdown fences, labels, or commentary.`
+                    : `You design reusable AI agents for a project workspace. Improve the draft into a strong system prompt that defines role, expertise, process, output format, constraints, refusal/clarification behavior, and quality bar. Use ${language}. Return only valid JSON, no markdown fences, no commentary. Schema: {"name":"short agent name","prompt":"complete system prompt"}.`,
+                },
+                {
+                  role: 'user',
+                  content: `Current name: ${name || '(none)'}\n\nCurrent prompt:\n${prompt || '(draft one from the name)'}`,
+                },
+              ],
+              ...(shouldStream ? {} : { responseFormat: { type: 'json_object' } }),
+              stream: shouldStream,
+            }),
+          ),
         },
-        body: JSON.stringify({
-          model: process.env.OPENROUTER_TEXT_MODEL || 'google/gemini-2.5-flash',
-          messages: [
-            {
-              role: 'system',
-              content: shouldStream
-                ? `You design reusable AI agents for a project workspace. Improve the draft into a complete system prompt that defines role, expertise, process, output format, constraints, refusal/clarification behavior, and quality bar. Use ${language}. Return only the finished system prompt as plain text. Do not return JSON, markdown fences, labels, or commentary.`
-                : `You design reusable AI agents for a project workspace. Improve the draft into a strong system prompt that defines role, expertise, process, output format, constraints, refusal/clarification behavior, and quality bar. Use ${language}. Return only valid JSON, no markdown fences, no commentary. Schema: {"name":"short agent name","prompt":"complete system prompt"}.`,
-            },
-            {
-              role: 'user',
-              content: `Current name: ${name || '(none)'}\n\nCurrent prompt:\n${prompt || '(draft one from the name)'}`,
-            },
-          ],
-          ...(shouldStream ? {} : { response_format: { type: 'json_object' } }),
-          stream: shouldStream,
-        }),
-      });
+        gatewayConfig.baseUrl,
+      );
 
       if (!response.ok) {
-        const message = await response.text();
-        logger.error(message);
-        return context.json({ error: 'Agent prompt optimization failed' }, 502);
+        return respondWithGatewayUpstreamError(context, response, 'Agent prompt optimization failed');
       }
 
       if (shouldStream) {
@@ -163,7 +172,7 @@ export function createAgentsRoutes(deps: AgentsRoutesDeps = {}) {
           return context.json({ error: 'Agent prompt optimization returned no stream' }, 502);
         }
 
-        return new Response(createOpenRouterTextStream(response.body), {
+        return new Response(createAiGatewayTextStream(response.body), {
           headers: {
             'Content-Type': 'text/plain; charset=utf-8',
             'Cache-Control': 'no-cache, no-transform',
@@ -173,7 +182,7 @@ export function createAgentsRoutes(deps: AgentsRoutesDeps = {}) {
       }
 
       const data = (await response.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
-      const optimized = JSON.parse(extractJsonObject(readMessageContent(data.choices?.[0]?.message?.content))) as { name?: unknown; prompt?: unknown };
+      const optimized = JSON.parse(extractJsonObject(extractGatewayText(data.choices?.[0]?.message?.content))) as { name?: unknown; prompt?: unknown };
       const optimizedPrompt = typeof optimized.prompt === 'string' && optimized.prompt.trim() ? optimized.prompt.trim() : prompt;
       const optimizedName = typeof optimized.name === 'string' && optimized.name.trim() ? optimized.name.trim().slice(0, 120) : name || 'Custom agent';
 

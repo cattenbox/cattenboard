@@ -310,10 +310,13 @@ function setupHarness(options: { isPremium?: boolean; initialTimeMs?: number } =
   const mockAiDeps = {
     authenticate,
     resolveAccess: accessService.resolveBoardAccess,
-    getApiKey: () => 'test-openrouter-key',
+    getGatewayConfig: () => ({
+      baseUrl: 'https://br-test-api.ai.c-5.ap-southeast-1.aws.neon.tech',
+      token: 'nt_test_rbac_key',
+    }),
     moderate: async () => 'allow' as const,
     enforceUsage: async () => undefined,
-    callOpenRouter: async () =>
+    callAiGateway: async () =>
       new Response(
         JSON.stringify({
           choices: [
