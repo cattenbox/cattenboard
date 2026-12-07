@@ -52,6 +52,8 @@ import {
   railSpacerClassName,
   sidebarClassName,
   sidebarContentClassName,
+  sidebarFooterClassName,
+  sidebarFooterMenuClassName,
   statusTextClassName,
 } from './homeStyles';
 import { ResizableSidebarProvider } from './ResizableSidebar';
@@ -220,8 +222,8 @@ export function BoardHome({
               </SidebarMenu>
               <div className={railSpacerClassName} />
             </SidebarContent>
-            <SidebarFooter className={sidebarContentClassName}>
-              <SidebarMenu>
+            <SidebarFooter className={sidebarFooterClassName}>
+              <SidebarMenu className={sidebarFooterMenuClassName}>
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     type="button"
@@ -246,7 +248,7 @@ export function BoardHome({
                     <span>{t.assetLibrary}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
-                <SidebarMenuItem>
+                <SidebarMenuItem className="max-[1050px]:hidden">
                   {toggleButton}
                 </SidebarMenuItem>
               </SidebarMenu>
@@ -256,7 +258,7 @@ export function BoardHome({
           <div className={mainClassName}>
             <header className={homeHeaderClassName}>
               <div className={brandClassName}>
-                <div>
+                <div className="min-w-0">
                   {devBridge ? (
                     <div className={`${eyebrowClassName} mb-2`}>{devGreeting}</div>
                   ) : (

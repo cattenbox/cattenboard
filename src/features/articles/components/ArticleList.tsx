@@ -1,4 +1,4 @@
-import { useAuth } from '@clerk/clerk-react';
+import { useAppAuth } from '@/lib/appAuth';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FilePlus2, FolderOpen, RefreshCw, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
@@ -38,7 +38,7 @@ export function ArticleList({
   workspaceId = 'default',
   projectId = 'default',
 }: Pick<ArticleLibraryProps, 'apiEndpoint' | 't' | 'onOpenArticle'> & { viewMode?: HomeViewMode; viewToggle?: ReactNode; workspaceId?: string; projectId?: string }) {
-  const { getToken } = useAuth();
+  const { getToken } = useAppAuth();
   const queryClient = useQueryClient();
   const endpoint = apiEndpoint?.replace(/\/$/, '');
   const [status, setStatus] = useState('');
@@ -219,6 +219,7 @@ export function ArticleList({
                   type="button"
                   variant="ghost"
                   size="icon"
+                  className="shrink-0"
                   title={t.deleteArticle}
                   aria-label={t.deleteArticle}
                   disabled={isBusy}

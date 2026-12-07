@@ -154,7 +154,7 @@ export function HomeSearch({
       />
 
       {showPanel ? (
-        <div className="absolute left-1/2 top-12 z-[120] w-[min(520px,calc(100vw-32px))] -translate-x-1/2 overflow-hidden rounded-lg glass-strong">
+        <div className="absolute left-1/2 top-12 z-[120] w-[min(520px,100cqw)] -translate-x-1/2 overflow-hidden rounded-lg glass-strong">
           <div className="border-b border-slate-100 px-3 py-2 text-xs font-semibold text-slate-500">
             {t.searchWorkspace}
           </div>

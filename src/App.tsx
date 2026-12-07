@@ -4489,7 +4489,7 @@ export function App() {
   return (
     <AppContext.Provider value={appContextValue}>
       <div
-        className="relative h-screen w-screen overflow-hidden bg-transparent"
+        className="relative h-full w-full overflow-hidden bg-transparent"
         style={{ '--split-pane-w': `${splitPaneWidth}px` } as CSSProperties}
       >
         {activeStreamingJobs.map((job) => (

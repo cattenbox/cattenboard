@@ -63,7 +63,7 @@ export function SharedWithMeBoardList({
   if (boards.length === 0) return null;
 
   return (
-    <div className="mt-8 grid gap-4" data-slot="shared-with-me-section">
+    <div className="mt-8 grid min-w-0 grid-cols-1 gap-4" data-slot="shared-with-me-section">
       <div className={sectionHeaderClassName}>
         <h3 className="m-0 inline-flex items-center gap-2 text-base font-extrabold tracking-tight text-slate-900 dark:text-slate-100">
           <Users size={16} className="text-[color:var(--theme)]" />
@@ -92,7 +92,7 @@ export function SharedWithMeBoardList({
           >
             {viewMode === 'cards' ? <BoardPreviewPlaceholder /> : null}
             <div className={cardContentClassName}>
-              <div className="flex items-center gap-2">
+              <div className="flex min-w-0 items-center gap-2">
                 <h4 className={cardTitleClassName}>{board.name || t.appTitle}</h4>
                 <span
                   className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-bold ${getRoleBadgeClassName(board.role)}`}
@@ -104,7 +104,7 @@ export function SharedWithMeBoardList({
                 {t.updated} {new Date(board.updatedAt).toLocaleString()}
               </p>
             </div>
-            <div className={viewMode === 'cards' ? cardActionsClassName : 'flex items-center gap-2'}>
+            <div className={viewMode === 'cards' ? cardActionsClassName : 'flex shrink-0 items-center gap-2'}>
               <Button
                 type="button"
                 disabled={disabled}
@@ -332,7 +332,7 @@ export function SavedBoardList({
                 {t.updated} {new Date(board.updatedAt).toLocaleString()}
               </p>
             </div>
-            <div className={viewMode === 'cards' ? cardActionsClassName : 'flex items-center gap-2'}>
+            <div className={viewMode === 'cards' ? cardActionsClassName : 'flex shrink-0 items-center gap-2'}>
               <Button
                 type="button"
                 disabled={isBusy}

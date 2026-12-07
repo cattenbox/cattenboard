@@ -677,7 +677,7 @@ export function HomeGenerationBox({
         </div>
         <div className="relative">
           <WavyBackground
-            containerClassName="pointer-events-none absolute left-1/2 top-2 z-0 h-56 w-[calc(100vw-4rem)] -translate-x-1/2 rounded-none max-[1050px]:w-screen"
+            containerClassName="pointer-events-none absolute left-1/2 top-2 z-0 h-56 w-[calc(100cqw+2*clamp(24px,5vw,72px))] -translate-x-1/2 rounded-none max-[1050px]:w-[calc(100cqw+2rem)]"
             className="hidden"
             colors={composerWaveColors}
             backgroundFill="transparent"
@@ -757,7 +757,7 @@ export function HomeGenerationBox({
                 </button>
               </div>
 
-              <div className="flex min-w-0 items-center gap-2">
+              <div className="flex min-w-0 max-w-full items-center gap-2 max-[680px]:w-full">
                 <AgentSelect
                   agents={generationAgents}
                   value={agentId}
@@ -769,7 +769,7 @@ export function HomeGenerationBox({
                 />
                 <Button
                   type="button"
-                  className="h-8 gap-1.5 rounded-lg bg-[color:var(--theme)] hover:bg-[color:var(--theme-dark)] dark:hover:bg-[color:var(--theme)] px-4 text-xs font-bold text-white shadow-sm transition-all duration-200 active:scale-97 disabled:opacity-50 disabled:scale-100 disabled:pointer-events-none"
+                  className="h-8 shrink-0 gap-1.5 rounded-lg bg-[color:var(--theme)] hover:bg-[color:var(--theme-dark)] dark:hover:bg-[color:var(--theme)] px-4 text-xs font-bold text-white shadow-sm transition-all duration-200 active:scale-97 disabled:opacity-50 disabled:scale-100 disabled:pointer-events-none"
                   disabled={generating || !prompt.trim()}
                   onClick={() => void generate()}
                 >
