@@ -198,6 +198,7 @@ export function AgentList({
                   type="button"
                   variant="ghost"
                   size="icon"
+                  className="shrink-0"
                   title={t.deleteAgent}
                   aria-label={t.deleteAgent}
                   disabled={isBusy}

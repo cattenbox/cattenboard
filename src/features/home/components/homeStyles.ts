@@ -22,23 +22,32 @@ export const appShellClassName =
   `flex min-h-screen w-full overflow-x-hidden [min-height:100dvh] ${pageGridBackgroundClassName} max-[1050px]:flex-col`;
 
 export const sidebarClassName =
-  'z-50 flex h-screen w-[var(--sidebar-width,64px)] min-w-[var(--sidebar-width,64px)] max-w-[var(--sidebar-width,64px)] shrink-0 basis-[var(--sidebar-width,64px)] overflow-y-auto overflow-x-hidden flex-col items-center gap-2 rounded-none border-0 border-r border-[color:var(--line)] bg-[color:var(--glass-bg-strong)] bg-[image:var(--glass-sheen)] px-2.5 py-3 text-sidebar-foreground shadow-none backdrop-blur-[var(--glass-blur)] backdrop-saturate-[var(--glass-saturate)] max-[1050px]:h-auto max-[1050px]:min-h-0 max-[1050px]:w-full max-[1050px]:min-w-0 max-[1050px]:max-w-none max-[1050px]:basis-auto max-[1050px]:overflow-visible max-[1050px]:flex-row max-[1050px]:border-r-0 max-[1050px]:border-b max-[1050px]:px-3 max-[1050px]:py-2';
+  'z-50 flex h-screen w-[var(--sidebar-width,64px)] min-w-[var(--sidebar-width,64px)] max-w-[var(--sidebar-width,64px)] shrink-0 basis-[var(--sidebar-width,64px)] overflow-y-auto overflow-x-hidden flex-col items-center gap-2 rounded-none border-0 border-r border-[color:var(--line)] bg-[color:var(--glass-bg-strong)] bg-[image:var(--glass-sheen)] px-2.5 py-3 text-sidebar-foreground shadow-none backdrop-blur-[var(--glass-blur)] backdrop-saturate-[var(--glass-saturate)] max-[1050px]:h-auto max-[1050px]:min-h-0 max-[1050px]:w-full max-[1050px]:min-w-0 max-[1050px]:max-w-none max-[1050px]:basis-auto max-[1050px]:overflow-x-hidden max-[1050px]:overflow-y-visible max-[1050px]:flex-row max-[1050px]:justify-between max-[1050px]:border-r-0 max-[1050px]:border-b max-[1050px]:px-3 max-[1050px]:py-2';
 
-export const sidebarContentClassName = 'w-full items-center p-0';
+export const sidebarContentClassName =
+  'w-full items-center p-0 max-[1050px]:w-auto max-[1050px]:min-w-0 max-[1050px]:flex-row max-[1050px]:gap-2 max-[1050px]:overflow-visible';
 
-export const railBrandClassName = 'grid size-10 place-items-center';
+export const sidebarFooterClassName =
+  'w-full items-center p-0 max-[1050px]:w-auto max-[1050px]:shrink-0 max-[1050px]:flex-row max-[1050px]:gap-1.5';
 
-export const railNavClassName = 'grid w-full place-items-center gap-4 max-[1050px]:flex max-[1050px]:w-auto';
+export const sidebarFooterMenuClassName =
+  'max-[1050px]:w-auto max-[1050px]:flex-row max-[1050px]:items-center max-[1050px]:gap-1.5';
 
-export const railNavExpandedClassName = 'grid w-full gap-3 max-[1050px]:flex max-[1050px]:w-auto';
+export const railBrandClassName = 'grid size-10 shrink-0 place-items-center max-[680px]:size-9';
 
-export const railSpacerClassName = 'flex-1';
+export const railNavClassName =
+  'grid w-full place-items-center gap-4 max-[1050px]:mt-0 max-[1050px]:flex max-[1050px]:w-auto max-[1050px]:flex-row max-[1050px]:items-center max-[1050px]:gap-1.5';
+
+export const railNavExpandedClassName =
+  'grid w-full gap-3 max-[1050px]:mt-0 max-[1050px]:flex max-[1050px]:w-auto max-[1050px]:flex-row max-[1050px]:items-center max-[1050px]:gap-1.5';
+
+export const railSpacerClassName = 'flex-1 max-[1050px]:hidden';
 
 export const railButtonClassName =
-  'grid size-10 shrink-0 place-items-center rounded-lg p-0 transition-colors [&>span]:sr-only';
+  'grid size-10 shrink-0 place-items-center rounded-lg p-0 transition-colors [&>span]:sr-only max-[680px]:size-9';
 
 export const railButtonExpandedClassName =
-  'h-10 min-w-0 justify-start rounded-lg px-2 transition-colors [&>span]:min-w-0 [&>span]:truncate max-[1050px]:grid max-[1050px]:size-10 max-[1050px]:place-items-center max-[1050px]:p-0 max-[1050px]:[&>span]:sr-only';
+  'h-10 min-w-0 justify-start rounded-lg px-2 transition-colors [&>span]:min-w-0 [&>span]:truncate max-[1050px]:grid max-[1050px]:size-10 max-[1050px]:shrink-0 max-[1050px]:place-items-center max-[1050px]:p-0 max-[1050px]:[&>span]:sr-only max-[680px]:size-9';
 
 export function getRailNavClassName(labelsVisible: boolean) {
   return labelsVisible ? railNavExpandedClassName : railNavClassName;
@@ -53,79 +62,79 @@ export const brandMarkClassName =
   'h-[30px] w-[30px] overflow-hidden rounded-lg border border-[color:var(--line)] bg-white bg-[url(/assets/cattenbox-icon.png)] bg-cover bg-center shadow-sm';
 
 export const mainClassName =
-  'min-w-0 flex-1 overflow-y-auto px-[clamp(24px,5vw,72px)] pb-14 pt-10 max-[1050px]:px-4 max-[1050px]:py-6';
+  'min-w-0 flex-1 overflow-y-auto overflow-x-hidden [container-type:inline-size] px-[clamp(24px,5vw,72px)] pb-14 pt-10 max-[1050px]:px-4 max-[1050px]:py-6';
 
-export const contentClassName = 'mx-auto grid w-full max-w-[1480px] gap-6';
+export const contentClassName = 'mx-auto grid w-full min-w-0 max-w-[1480px] grid-cols-1 gap-6';
 
-export const subpageContentClassName = 'mx-0 grid w-full max-w-none gap-6';
+export const subpageContentClassName = 'mx-0 grid w-full min-w-0 max-w-none grid-cols-1 gap-6';
 
 export const homeHeaderClassName =
-  'relative z-[90] mx-auto mb-4 flex min-h-14 w-full max-w-[1480px] items-center justify-between gap-5 rounded-none border-0 bg-transparent px-3 py-2.5 shadow-none backdrop-blur-none max-[680px]:flex-col max-[680px]:items-start';
+  'relative z-[90] mx-auto mb-4 flex min-h-14 w-full min-w-0 max-w-[1480px] items-center justify-between gap-5 rounded-none border-0 bg-transparent px-3 py-2.5 shadow-none backdrop-blur-none max-[680px]:flex-col max-[680px]:items-start';
 
 export const homeSearchSlotClassName =
-  'relative z-[95] flex min-w-[280px] flex-1 justify-center max-[680px]:order-3 max-[680px]:w-full max-[680px]:min-w-0 max-[680px]:justify-start';
+  'relative z-[95] flex min-w-0 flex-1 justify-center max-[680px]:order-3 max-[680px]:w-full max-[680px]:min-w-0 max-[680px]:justify-start';
 
 export const subpageHeaderClassName =
-  'relative z-[90] mx-0 mb-6 flex min-h-14 w-full max-w-none items-start justify-between gap-5 rounded-none border-0 bg-transparent px-3 py-2.5 shadow-none backdrop-blur-none max-[680px]:flex-col';
+  'relative z-[90] mx-0 mb-6 flex min-h-14 w-full min-w-0 max-w-none items-start justify-between gap-5 rounded-none border-0 bg-transparent px-3 py-2.5 shadow-none backdrop-blur-none max-[680px]:flex-col';
 
-export const brandClassName = 'flex items-center gap-2';
+export const brandClassName = 'flex min-w-0 items-center gap-2';
 
-export const headerActionsClassName = 'flex items-center justify-end gap-2 max-[680px]:w-full max-[680px]:flex-wrap max-[680px]:justify-start';
+export const headerActionsClassName = 'flex shrink-0 items-center justify-end gap-2 max-[680px]:w-full max-[680px]:flex-wrap max-[680px]:justify-start';
 
 export const eyebrowClassName = 'text-xs font-semibold text-slate-500';
 
 export const pageTitleClassName = 'm-0 text-[28px] font-black leading-tight text-slate-950';
 
-export const sectionClassName = `${panelClassName} w-full max-w-none p-4`;
+export const sectionClassName = `${panelClassName} w-full min-w-0 max-w-none p-4`;
 
 export const sectionFillClassName = `${sectionClassName} flex min-h-[calc(100vh-172px)] flex-col`;
 
 export const sectionHeaderClassName =
-  'mb-4 flex items-center justify-between gap-3 max-[680px]:flex-col max-[680px]:items-start';
+  'mb-4 flex min-w-0 items-center justify-between gap-3 max-[680px]:flex-col max-[680px]:items-start';
 
 export const sectionTitleClassName = 'm-0 text-base font-extrabold text-slate-950';
 
-export const sectionActionsClassName = 'flex items-center justify-end gap-2 max-[680px]:w-full max-[680px]:flex-wrap max-[680px]:justify-start';
+export const sectionActionsClassName = 'flex flex-wrap items-center justify-end gap-2 max-[680px]:w-full max-[680px]:justify-start';
 
-export const generationPageClassName = 'grid w-full gap-7';
+export const generationPageClassName = 'grid w-full min-w-0 grid-cols-1 gap-7';
 
-export const generationResultsSectionClassName = `${sectionClassName} grid gap-4`;
+export const generationResultsSectionClassName = `${sectionClassName} grid grid-cols-1 gap-4`;
 
 export const generationResultsGridClassName =
-  'grid auto-rows-max content-start gap-3 grid-cols-[repeat(auto-fill,minmax(260px,1fr))] items-start';
+  'grid auto-rows-max content-start gap-3 grid-cols-[repeat(auto-fill,minmax(min(260px,100%),1fr))] items-start';
 
 export const generationResultsEmptyClassName = 'grid-cols-1 place-items-center content-center py-8';
 
-export const quickActionsSectionClassName = 'grid gap-4';
+export const quickActionsSectionClassName = 'grid min-w-0 grid-cols-1 gap-4';
 
-export const quickActionGridClassName = 'grid grid-cols-[repeat(auto-fit,minmax(230px,1fr))] gap-3';
+export const quickActionGridClassName = 'grid grid-cols-[repeat(auto-fit,minmax(min(230px,100%),1fr))] gap-3';
 
 export const cardShellClassName =
   'cursor-pointer rounded-xl border border-slate-200/70 dark:border-slate-800/80 bg-white dark:bg-slate-900/90 shadow-sm transition-all duration-300 hover:-translate-y-1.5 hover:shadow-xl hover:shadow-slate-100/50 dark:hover:shadow-black/30';
 
-export const quickActionCardClassName = `${cardShellClassName} grid gap-4 overflow-hidden p-4`;
+export const quickActionCardClassName = `${cardShellClassName} grid min-w-0 gap-4 overflow-hidden p-4`;
 
-export const quickActionCopyClassName = 'grid gap-2 text-left';
+export const quickActionCopyClassName = 'grid min-w-0 grid-cols-1 gap-2 text-left';
 
-export const cardTitleClassName = 'm-0 text-[15px] font-bold leading-5 text-slate-850 dark:text-slate-200';
+export const cardTitleClassName = 'm-0 min-w-0 break-words [overflow-wrap:anywhere] text-[15px] font-bold leading-5 text-slate-850 dark:text-slate-200';
 
-export const cardDescriptionClassName = 'm-0 text-[13px] font-normal leading-5 text-slate-600 dark:text-slate-400';
+export const cardDescriptionClassName = 'm-0 min-w-0 break-words [overflow-wrap:anywhere] text-[13px] font-normal leading-5 text-slate-600 dark:text-slate-400';
 
-export const listGridClassName = 'grid flex-1 auto-rows-max content-start gap-3';
+export const listGridClassName = 'grid min-w-0 flex-1 grid-cols-1 auto-rows-max content-start gap-3';
 
-export const cardsGridClassName = `${listGridClassName} grid-cols-[repeat(auto-fill,minmax(260px,1fr))] items-start`;
+export const cardsGridClassName = `${listGridClassName} grid-cols-[repeat(auto-fill,minmax(min(260px,100%),1fr))] items-start`;
 
 export const emptyGridClassName = 'min-h-[360px] grid-cols-1 place-items-center content-center';
 
-export const cardClassName = `${cardShellClassName} flex items-center justify-between gap-4 p-3 text-left`;
+export const cardClassName = `${cardShellClassName} flex min-w-0 max-w-full items-center justify-between gap-4 p-3 text-left`;
 
 export const cardAsTileClassName = `${cardClassName} min-h-[238px] flex-col items-center spotlight-card`;
 
-export const cardContentClassName = 'grid w-full min-w-0 flex-1 gap-1 text-left';
+export const cardContentClassName = 'grid w-full min-w-0 flex-1 grid-cols-1 gap-1 text-left';
 
-export const cardStrongClassName = 'truncate text-[15px] font-bold leading-5 text-slate-850 dark:text-slate-200';
+export const cardStrongClassName = 'min-w-0 truncate text-[15px] font-bold leading-5 text-slate-850 dark:text-slate-200';
 
-export const cardMetaClassName = 'm-0 text-[12px] font-medium leading-5 text-slate-550 dark:text-slate-450';
+export const cardMetaClassName = 'm-0 min-w-0 break-words [overflow-wrap:anywhere] text-[12px] font-medium leading-5 text-slate-550 dark:text-slate-450';
 
 export const cardActionsClassName = 'flex w-full max-w-[360px] items-center justify-between gap-2';
 
@@ -142,7 +151,7 @@ export const articlePreviewClassName =
 
 export const agentPreviewClassName = `${boardPreviewClassName} place-items-center text-slate-600 dark:text-slate-400`;
 
-export const assetGridClassName = 'grid flex-1 grid-cols-[repeat(auto-fill,minmax(240px,280px))] items-start justify-start gap-4';
+export const assetGridClassName = 'grid min-w-0 flex-1 grid-cols-[repeat(auto-fill,minmax(min(240px,100%),280px))] items-start justify-start gap-4';
 
 export const assetCardClassName = `${cardShellClassName} group relative grid min-w-0 overflow-hidden`;
 

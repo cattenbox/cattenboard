@@ -116,10 +116,22 @@ export function GooeyInput({
   const iconLayoutId = `gooey-input-icon-${safeId}`;
   const inputLayoutId = `gooey-input-field-${safeId}`;
 
+  const rootRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const prevExpandedRef = useRef(false);
   const [isExpanded, setIsExpanded] = useState(false);
+  const [containerWidth, setContainerWidth] = useState<number | null>(null);
   const [uncontrolledValue, setUncontrolledValue] = useState(defaultValue);
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const updateWidth = () => setContainerWidth(el.clientWidth);
+    updateWidth();
+    const observer = new ResizeObserver(updateWidth);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const isControlled = valueProp !== undefined;
   const searchText = isControlled ? valueProp : uncontrolledValue;
@@ -151,12 +163,21 @@ export function GooeyInput({
     prevExpandedRef.current = isExpanded;
   }, [isExpanded, setSearchText]);
 
+  const effectiveExpandedWidth =
+    containerWidth && containerWidth > 0
+      ? Math.min(expandedWidth, Math.max(0, containerWidth - expandedOffset))
+      : expandedWidth;
+  const effectiveCollapsedWidth =
+    containerWidth && containerWidth > 0
+      ? Math.min(collapsedWidth, containerWidth)
+      : collapsedWidth;
+
   const buttonVariants = useMemo(
     () => ({
-      collapsed: { width: collapsedWidth, marginLeft: 0 },
-      expanded: { width: expandedWidth, marginLeft: expandedOffset },
+      collapsed: { width: effectiveCollapsedWidth, marginLeft: 0 },
+      expanded: { width: effectiveExpandedWidth, marginLeft: expandedOffset },
     }),
-    [collapsedWidth, expandedWidth, expandedOffset],
+    [effectiveCollapsedWidth, effectiveExpandedWidth, expandedOffset],
   );
 
   const handleExpand = useCallback(() => {
@@ -179,8 +200,9 @@ export function GooeyInput({
 
   return (
     <div
+      ref={rootRef}
       className={cn(
-        "relative flex items-center justify-center",
+        "relative flex max-w-full items-center justify-center",
         className,
         classNames?.root,
       )}
@@ -189,7 +211,7 @@ export function GooeyInput({
 
       <div
         className={cn(
-          "relative flex h-10 items-center justify-center",
+          "relative flex h-10 max-w-full items-center justify-center",
           classNames?.filterWrap,
         )}
         style={{ filter: `url(#${filterId})` }}

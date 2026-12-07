@@ -37,7 +37,7 @@ export function AgentSelect({
   const isDisabled = disabled || agents.length === 0;
   const fallbackLabel = agents.length > 0 ? (placeholder || 'Select...') : emptyLabel;
   const fieldClassName =
-    'inline-flex h-9 w-[min(340px,44vw)] min-w-[260px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-3';
+    'inline-flex h-9 w-[min(340px,44vw)] min-w-[min(260px,100%)] max-w-full items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 max-[680px]:w-full max-[680px]:min-w-0 max-[680px]:flex-1';
 
   return (
     <div className={[fieldClassName, className].filter(Boolean).join(' ')}>
