@@ -7,6 +7,7 @@ import {
 import { logger } from '../logger';
 import { billingService, aiUsageRefund } from './services';
 import { getAuthScope, type AuthScope } from './auth';
+import { trackAttributionMilestoneSafely } from './attribution';
 import {
   buildNeonAiChatCompletionsUrl,
   getNeonAiGatewayBaseUrl,
@@ -67,7 +68,10 @@ export async function enforceAiUsageLimit(
   const isPremium = resolveCallerPremiumStatus(scope, userId);
   const usage = await billingService.checkAndIncrementAiUsage(userId, isPremium);
   if (usage.charged) aiUsageRefund.markCharged(context, userId);
-  if (usage.allowed) return undefined;
+  if (usage.allowed) {
+    trackAttributionMilestoneSafely(scope?.actorUserId || userId, 'first_ai');
+    return undefined;
+  }
 
   return context.json({ error: 'usage_limit_exceeded' }, 403);
 }

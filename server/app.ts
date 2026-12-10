@@ -45,6 +45,7 @@ import { boardCommentsRoutes } from './routes/boardComments';
 import { boardDraftsRoutes } from './routes/boardDrafts';
 import { collaborationRoutes } from './routes/collaboration';
 import { aiJobsRoutes } from './routes/aiJobs';
+import { attributionRoutes } from './routes/attribution';
 import { createInternalAiJobsRoutes, internalAiJobsRoutes } from './routes/internalAiJobs';
 
 // Block automated scanner probes before they hit CORS, rate-limit, or auth.
@@ -65,6 +66,7 @@ const API_ONLY_PREFIXES = [
   '/share-links/',
   '/billing/',
   '/links/',
+  '/attribution/',
 ];
 
 const API_ONLY_EXACT = new Set([
@@ -446,6 +448,7 @@ export function createApp(options: CreateAppOptions = {}) {
   apiRoutes.route('/', boardCommentsRoutes);
   apiRoutes.route('/', boardDraftsRoutes);
   apiRoutes.route('/', aiJobsRoutes);
+  apiRoutes.route('/', attributionRoutes);
   apiRoutes.route('/', internalAiJobsRoutes);
 
   // Canonical same-origin prefix for single-service Railway deployments (zero path overlap with SPA routes).

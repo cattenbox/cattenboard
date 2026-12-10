@@ -5,6 +5,7 @@ import { defaultBoardAccessService } from '../boardAccess';
 import { logger } from '../logger';
 import { defaultApiTokenService, type ApiTokenService } from '../lib/apiTokens';
 import { getAuthScope, resolveScopeDefaultBoardRole } from '../lib/auth';
+import { trackAttributionMilestoneSafely } from '../lib/attribution';
 
 export type ApiTokensRoutesDeps = {
   service?: ApiTokenService;
@@ -96,6 +97,8 @@ export function createApiTokensRoutes(deps: ApiTokensRoutesDeps = {}) {
         expiresInDays,
         allowDirectWrite: body.allowDirectWrite === true,
       });
+
+      trackAttributionMilestoneSafely(auth.scope.actorUserId, 'first_api_token');
 
       return context.json(created);
     } catch (error) {

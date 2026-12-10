@@ -11,9 +11,15 @@ import {
   ClerkAppAuthProvider,
   readDevE2EAuthBridge,
   StaticAppAuthProvider,
+  useAppAuth,
   type AppAuth,
   type DevE2EAuthBridge,
 } from './lib/appAuth';
+import {
+  captureAttributionFromLocation,
+  identifyAttributedUserOnce,
+  reportBrowserVisitOnce,
+} from './lib/attribution';
 import { applyThemeColor, getInitialThemeColor } from './components/ThemeToggle';
 import { getInitialLanguage } from './i18n';
 import { messages } from './i18n';
@@ -38,6 +44,32 @@ function resolveDefaultApiEndpoint(override?: string) {
   return configuredApiEndpoint?.trim() || `${window.location.origin}/api`;
 }
 
+// Capture ?ref= / ?utm_* immediately on initial script load before any client-side redirects.
+if (typeof window !== 'undefined') {
+  captureAttributionFromLocation({
+    search: window.location.search,
+    pathname: window.location.pathname,
+    host: window.location.host,
+    referrer: document.referrer || '',
+    storage: window.localStorage,
+  });
+}
+
+function AttributionTracker({ apiEndpoint }: { apiEndpoint: string }) {
+  const { isSignedIn, userId, getToken } = useAppAuth();
+
+  useEffect(() => {
+    void reportBrowserVisitOnce(apiEndpoint);
+  }, [apiEndpoint]);
+
+  useEffect(() => {
+    if (!isSignedIn || !userId) return;
+    void identifyAttributedUserOnce({ apiEndpoint, userId, getToken });
+  }, [apiEndpoint, getToken, isSignedIn, userId]);
+
+  return null;
+}
+
 function AuthenticatedRouter({ language, onLanguageChange }: {
   language: Language;
   onLanguageChange: (lang: Language) => void;
@@ -51,17 +83,20 @@ function AuthenticatedRouter({ language, onLanguageChange }: {
   }, [language]);
 
   return (
-    <RouterProvider
-      router={router}
-      context={{
-        authEnabled,
-        apiEndpoint,
-        language,
-        t,
-        isSignedIn,
-        onLanguageChange,
-      }}
-    />
+    <>
+      <AttributionTracker apiEndpoint={apiEndpoint} />
+      <RouterProvider
+        router={router}
+        context={{
+          authEnabled,
+          apiEndpoint,
+          language,
+          t,
+          isSignedIn,
+          onLanguageChange,
+        }}
+      />
+    </>
   );
 }
 
@@ -96,6 +131,7 @@ function DevBridgeRouter({
 
   return (
     <StaticAppAuthProvider value={authValue}>
+      <AttributionTracker apiEndpoint={apiEndpoint} />
       <RouterProvider
         router={router}
         context={{

@@ -2,7 +2,7 @@
   "lockfileVersion": 1,
   "workspaces": {
     "": {
-      "name": "infinite-whiteboard",
+      "name": "cattenboard",
       "dependencies": {
         "@aws-sdk/client-s3": "^3.1181.0",
         "@clerk/backend": "^3.33.1",
