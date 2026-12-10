@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Infinite Whiteboard (Cattenbox) — a full-stack real-time collaborative canvas app with rich text editing, 4-tier RBAC, AI generation, isolated AI/MCP Drafts with Visual Diff merge, and a 14-tool MCP AI Harness. React 19 frontend + Hono/Bun backend + Bun native WebSockets (Yjs CRDT) + PostgreSQL.
+Cattenbox (`cattenbox/cattenboard`) — a full-stack real-time collaborative infinite canvas and long-form writing workspace with 4-tier permissions, built-in AI generation (Neon AI Gateway), isolated AI/MCP Drafts with Visual Diff merge, and a 14-tool MCP server. React 19 frontend + Hono/Bun backend + Bun native WebSockets (Yjs CRDT) + PostgreSQL.
 
 ## Commands
 
