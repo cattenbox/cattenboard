@@ -1,8 +1,17 @@
+export const DEFAULT_OG_IMAGE_PATH = '/assets/cattenbox-og.png';
+
 export function siteUrl(): string {
+  const railwayOrigin = process.env.RAILWAY_PUBLIC_DOMAIN?.trim()
+    ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN.trim()}`
+    : '';
+  const defaultFallback =
+    process.env.NODE_ENV === 'production' ? 'https://cattenbox.com' : 'http://localhost:5173';
   const raw =
     process.env.PUBLIC_SITE_URL ||
+    process.env.PUBLIC_APP_URL ||
+    railwayOrigin ||
     process.env.OPENROUTER_SITE_URL ||
-    'http://localhost:5173';
+    defaultFallback;
   return raw.replace(/\/+$/, '');
 }
 
@@ -14,20 +23,46 @@ export function escapeHtml(str: string): string {
     .replace(/>/g, '&gt;');
 }
 
+function stripExistingSeoTags(html: string): string {
+  return html
+    .replace(/\s*<meta\s+name=["']description["'][^>]*\/?>/gi, '')
+    .replace(/\s*<link\s+rel=["']canonical["'][^>]*\/?>/gi, '')
+    .replace(
+      /\s*<meta\s+property=["']og:(?:title|description|type|url|image|image:width|image:height)["'][^>]*\/?>/gi,
+      '',
+    )
+    .replace(/\s*<meta\s+name=["']twitter:(?:card|title|description|image)["'][^>]*\/?>/gi, '');
+}
+
+export function sanitizeServerArticleHtml(html: string): string {
+  return html
+    .replace(/<(script|style|iframe|object|embed|form|meta|link|base)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(script|style|iframe|object|embed|form|meta|link|base)\b[^>]*\/?>/gi, '')
+    .replace(/\s+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/\s+srcdoc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(
+      /(\s+(?:href|src|xlink:href)\s*=\s*["'])\s*(?:javascript:|vbscript:|data:text\/html)[^"']*(["'])/gi,
+      '$1#$2',
+    );
+}
+
 export type SeoMeta = {
   title: string;
   description: string;
   canonical: string;
   ogType?: string;
   ogImage?: string;
+  pageTitle?: string;
 };
 
 export function injectMeta(html: string, meta: SeoMeta): string {
   const title = escapeHtml(meta.title);
+  const pageTitle = escapeHtml(meta.pageTitle ?? meta.title);
   const description = escapeHtml(meta.description);
   const canonical = escapeHtml(meta.canonical);
   const ogType = escapeHtml(meta.ogType ?? 'website');
   const image = meta.ogImage ? escapeHtml(meta.ogImage) : '';
+  const isWideOgCard = Boolean(meta.ogImage && meta.ogImage.endsWith(DEFAULT_OG_IMAGE_PATH));
   const twitterCard = image ? 'summary_large_image' : 'summary';
 
   const tags = [
@@ -38,6 +73,8 @@ export function injectMeta(html: string, meta: SeoMeta): string {
     `<meta property="og:type" content="${ogType}" />`,
     `<meta property="og:url" content="${canonical}" />`,
     image ? `<meta property="og:image" content="${image}" />` : '',
+    isWideOgCard ? `<meta property="og:image:width" content="1200" />` : '',
+    isWideOgCard ? `<meta property="og:image:height" content="630" />` : '',
     `<meta name="twitter:card" content="${twitterCard}" />`,
     `<meta name="twitter:title" content="${title}" />`,
     `<meta name="twitter:description" content="${description}" />`,
@@ -46,8 +83,8 @@ export function injectMeta(html: string, meta: SeoMeta): string {
     .filter(Boolean)
     .join('\n    ');
 
-  return html
-    .replace(/<title>.*?<\/title>/s, `<title>${title}</title>`)
+  return stripExistingSeoTags(html)
+    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${pageTitle}</title>`)
     .replace('</head>', `    ${tags}\n  </head>`);
 }
 
@@ -55,45 +92,41 @@ export function renderPublicArticleHtml(
   baseHtml: string,
   article: { title: string; excerpt: string; publicShareId: string },
 ): string {
-  const safeTitle = escapeHtml(article.title || 'Untitled article');
-  const safeExcerpt = escapeHtml(article.excerpt || '');
-  const ogTags = `
-    <meta property="og:title" content="${safeTitle}" />
-    <meta property="og:description" content="${safeExcerpt}" />
-    <meta property="og:type" content="article" />
-    <meta name="twitter:card" content="summary" />
-    <meta name="twitter:title" content="${safeTitle}" />
-    <meta name="twitter:description" content="${safeExcerpt}" />
-  `;
-  return injectTitleAndMeta(baseHtml, `${safeTitle} — Cattenbox`, ogTags);
+  const rawTitle = article.title || 'Untitled article';
+  const base = siteUrl();
+  return injectMeta(baseHtml, {
+    title: rawTitle,
+    pageTitle: `${rawTitle} — Cattenbox`,
+    description: article.excerpt || '',
+    canonical: `${base}/public/articles/${article.publicShareId}`,
+    ogType: 'article',
+    ogImage: `${base}${DEFAULT_OG_IMAGE_PATH}`,
+  });
 }
 
 export function renderPublicBoardHtml(
   baseHtml: string,
   board: { name: string; publicShareId: string },
 ): string {
-  const safeTitle = escapeHtml(board.name || 'Shared Whiteboard');
-  const ogTags = `
-    <meta property="og:title" content="${safeTitle}" />
-    <meta property="og:type" content="website" />
-    <meta name="twitter:card" content="summary" />
-    <meta name="twitter:title" content="${safeTitle}" />
-  `;
-  return injectTitleAndMeta(baseHtml, `${safeTitle} — Cattenbox`, ogTags);
-}
-
-function injectTitleAndMeta(baseHtml: string, pageTitle: string, ogTags: string): string {
-  const withTitle = baseHtml.replace(/<title>[^<]*<\/title>/i, `<title>${pageTitle}</title>`);
-  return withTitle.replace('</head>', `${ogTags}</head>`);
+  const rawTitle = board.name || 'Shared Whiteboard';
+  const base = siteUrl();
+  return injectMeta(baseHtml, {
+    title: rawTitle,
+    pageTitle: `${rawTitle} — Cattenbox`,
+    description: LANDING_DESCRIPTION,
+    canonical: `${base}/public/boards/${board.publicShareId}`,
+    ogType: 'website',
+    ogImage: `${base}${DEFAULT_OG_IMAGE_PATH}`,
+  });
 }
 
 export type PublicArticle = {
   title: string;
   excerpt: string;
-  html: string;
+  html?: string;
   publicShareId: string;
-  publishedAt: Date | null;
-  updatedAt: Date | null;
+  publishedAt?: Date | null;
+  updatedAt?: Date | null;
 };
 
 function jsonLdScript(data: Record<string, unknown>): string {
@@ -102,18 +135,18 @@ function jsonLdScript(data: Record<string, unknown>): string {
   return `<script type="application/ld+json">${json}</script>`;
 }
 
-const LANDING_TITLE = 'Cattenbox — Infinite Whiteboard for Creative Thinking';
-const LANDING_DESCRIPTION =
-  'Infinite whiteboard for creative thinking, AI-powered content generation, and rich text editing.';
+export const LANDING_TITLE = 'Cattenbox — Infinite Whiteboard for Creative Thinking';
+export const LANDING_DESCRIPTION =
+  'Open-source infinite canvas where boards and long-form docs link both ways — with real-time collaboration, built-in AI, and draft-reviewed MCP agent drawing.';
 
 export function renderLandingMeta(html: string): string {
   const url = siteUrl();
-  let out = injectMeta(html, {
+  const out = injectMeta(html, {
     title: LANDING_TITLE,
     description: LANDING_DESCRIPTION,
     canonical: url,
     ogType: 'website',
-    ogImage: `${url}/assets/cattenbox-icon.png`,
+    ogImage: `${url}${DEFAULT_OG_IMAGE_PATH}`,
   });
 
   const ld = {
@@ -130,15 +163,19 @@ export function renderLandingMeta(html: string): string {
 }
 
 export function injectArticleContent(html: string, article: PublicArticle): string {
-  const canonical = `${siteUrl()}/public/articles/${article.publicShareId}`;
+  const base = siteUrl();
+  const canonical = `${base}/public/articles/${article.publicShareId}`;
+  const rawTitle = article.title || 'Untitled article';
   let out = injectMeta(html, {
-    title: article.title,
-    description: article.excerpt,
+    title: rawTitle,
+    description: article.excerpt || '',
     canonical,
     ogType: 'article',
+    ogImage: `${base}${DEFAULT_OG_IMAGE_PATH}`,
   });
 
-  const body = article.html || escapeHtml(article.excerpt);
+  const sanitizedHtml = article.html ? sanitizeServerArticleHtml(article.html) : '';
+  const body = sanitizedHtml || escapeHtml(article.excerpt || '');
   out = out.replace(
     '<div id="root"></div>',
     `<div id="root"><article>${body}</article></div>`,
@@ -147,8 +184,8 @@ export function injectArticleContent(html: string, article: PublicArticle): stri
   const ld: Record<string, unknown> = {
     '@context': 'https://schema.org',
     '@type': 'Article',
-    headline: article.title,
-    description: article.excerpt,
+    headline: rawTitle,
+    description: article.excerpt || '',
     mainEntityOfPage: canonical,
   };
   if (article.publishedAt) ld.datePublished = article.publishedAt.toISOString();
@@ -172,7 +209,7 @@ export function buildSitemap(articles: SitemapArticle[]): string {
 }
 
 export function buildRobots(): string {
-  const disallow = ['/sign-in', '/sign-up', '/board', '/agents', '/assets', '/articles'];
+  const disallow = ['/sign-in', '/sign-up', '/app', '/board', '/boards', '/agents', '/assets', '/articles'];
   const lines = [
     'User-agent: *',
     'Allow: /',
