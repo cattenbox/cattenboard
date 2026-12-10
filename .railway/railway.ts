@@ -5,7 +5,7 @@ import { defineRailway, github, project, service } from "railway/iac";
 export const partial = "whiteboard-api";
 export default defineRailway(() => {
   const whiteboardApi = service("whiteboard-api", {
-    source: github("cattenbox/whiteboard", { branch: "main", checkSuites: true }),
+    source: github("cattenbox/cattenboard", { branch: "main", checkSuites: true }),
     build: { buildEnvironment: "V3", builder: "DOCKERFILE", dockerfilePath: "Dockerfile" },
     start: "sh scripts/start.sh",
     healthcheck: "/health",

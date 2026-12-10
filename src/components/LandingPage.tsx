@@ -28,6 +28,10 @@ const fadeIn = {
 const navLinkClassName =
   'rounded-md px-2 py-1 text-sm font-bold text-slate-700 no-underline transition-colors duration-150 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgba(var(--theme-rgb),0.24)] max-[480px]:text-xs';
 
+const GITHUB_REPO_URL = 'https://github.com/cattenbox/cattenboard';
+const rawDiscordInviteUrl = (import.meta.env.VITE_DISCORD_INVITE_URL as string | undefined)?.trim() ?? '';
+const DISCORD_INVITE_URL = rawDiscordInviteUrl.startsWith('https://') ? rawDiscordInviteUrl : '';
+
 export function LandingPage({ authEnabled, isSignedIn, language, t, onLanguageChange }: LandingPageProps) {
   const primaryTo = authEnabled && !isSignedIn ? '/sign-up' : '/app';
   const primaryLabel = isSignedIn ? t.landingOpenApp : t.landingPrimaryCta;
@@ -67,6 +71,14 @@ export function LandingPage({ authEnabled, isSignedIn, language, t, onLanguageCh
             </a>
             <a className={navLinkClassName} href="#pricing">
               {t.landingNavPricing}
+            </a>
+            <a
+              className={navLinkClassName}
+              href={GITHUB_REPO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {t.landingNavGithub}
             </a>
             <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
             <ThemeToggle t={t} />
@@ -287,12 +299,30 @@ export function LandingPage({ authEnabled, isSignedIn, language, t, onLanguageCh
             <img className="size-6 rounded-md" src="/assets/cattenbox-icon.png" alt="Cattenbox" />
             <span className="text-sm font-semibold text-slate-500">{t.landingFooterTagline}</span>
           </div>
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center justify-center gap-4">
+            <a
+              href={GITHUB_REPO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-xs text-slate-400 hover:text-slate-600"
+            >
+              {t.landingNavGithub}
+            </a>
+            {DISCORD_INVITE_URL ? (
+              <a
+                href={DISCORD_INVITE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-xs text-slate-400 hover:text-slate-600"
+              >
+                {t.landingDiscord}
+              </a>
+            ) : null}
             <a href="/terms.html" className="text-xs text-slate-400 hover:text-slate-600">{t.landingTerms}</a>
             <a href="/privacy.html" className="text-xs text-slate-400 hover:text-slate-600">{t.landingPrivacy}</a>
             <a href="/aup.html" className="text-xs text-slate-400 hover:text-slate-600">{t.landingAup}</a>
             <a href="mailto:support@cattenbox.com" className="text-xs text-slate-400 hover:text-slate-600">{t.landingContact}</a>
-            <span className="text-xs text-slate-400">&copy; {new Date().getFullYear()} Cattenbox</span>
+            <span className="text-xs text-slate-400">{t.landingFooterCopyright}</span>
           </div>
         </div>
       </footer>

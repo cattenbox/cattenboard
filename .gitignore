@@ -6,16 +6,22 @@ dist/
 vite.config.js
 vite.config.d.ts
 
-
 .DS_Store
 
-.codex/
+# Personal agent / IDE tool directories (kept locally, excluded from public repo)
+.antigravitycli/
+.claude/
 .codegraph/
+.codex/
+.impeccable/
+output/
+
+# Local draft marketing docs
+docs/marketing/
 
 backups/
 
 .playwright-cli/
 playwright-report/
 test-results/
-output/playwright/*.log
 .trigger/

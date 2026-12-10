@@ -11,6 +11,10 @@ output
 test-results
 .playwright-cli
 .antigravitycli
+.claude
+.codegraph
+.codex
+.impeccable
 .railway
 e2e
 tests

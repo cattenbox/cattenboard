@@ -433,3 +433,49 @@ export const aiJobs = pgTable(
       .where(sql`${table.triggerRunId} IS NOT NULL`),
   }),
 );
+
+// ── Channel Attribution & Cold-Start Funnel Tracking ──
+
+export const attributionVisits = pgTable(
+  'attribution_visits',
+  {
+    visitId: text('visit_id').primaryKey(),
+    visitorId: text('visitor_id').notNull(),
+    ref: text('ref').notNull().default('direct'),
+    utmSource: text('utm_source'),
+    utmMedium: text('utm_medium'),
+    utmCampaign: text('utm_campaign'),
+    landingPath: text('landing_path').notNull().default('/'),
+    referrerHost: text('referrer_host'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    refCreatedIdx: index('attribution_visits_ref_created_idx').on(table.ref, table.createdAt),
+    visitorRefIdx: index('attribution_visits_visitor_ref_idx').on(table.visitorId, table.ref),
+  }),
+);
+
+export const userAttributions = pgTable(
+  'user_attributions',
+  {
+    userId: text('user_id').primaryKey(),
+    visitorId: text('visitor_id'),
+    ref: text('ref').notNull().default('direct'),
+    lastRef: text('last_ref'),
+    utmSource: text('utm_source'),
+    utmMedium: text('utm_medium'),
+    utmCampaign: text('utm_campaign'),
+    landingPath: text('landing_path').notNull().default('/'),
+    referrerHost: text('referrer_host'),
+    firstTouchAt: timestamp('first_touch_at', { withTimezone: true }),
+    signedUpAt: timestamp('signed_up_at', { withTimezone: true }).notNull().defaultNow(),
+    firstBoardAt: timestamp('first_board_at', { withTimezone: true }),
+    firstAiAt: timestamp('first_ai_at', { withTimezone: true }),
+    firstCollabAt: timestamp('first_collab_at', { withTimezone: true }),
+    firstApiTokenAt: timestamp('first_api_token_at', { withTimezone: true }),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    refSignedUpIdx: index('user_attributions_ref_signed_up_idx').on(table.ref, table.signedUpAt),
+  }),
+);

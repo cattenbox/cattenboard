@@ -30,6 +30,7 @@ import {
   type CollaborationRoomManager,
 } from '../collaboration/roomManager';
 import { getAuthScope, type AuthScope } from '../lib/auth';
+import { trackAttributionMilestoneSafely } from '../lib/attribution';
 import {
   dispatchNotificationSafely,
   isResendConfigured,
@@ -432,6 +433,10 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
         );
       }
 
+      if (!isSelfInvite) {
+        trackAttributionMilestoneSafely(auth.scope.actorUserId, 'first_collab');
+      }
+
       return context.json(
         {
           collaborator: serializeBoardMember(saved),
@@ -801,6 +806,8 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
         actorUserId: auth.scope.actorUserId,
         timestamp: now,
       });
+
+      trackAttributionMilestoneSafely(auth.scope.actorUserId, 'first_collab');
 
       return context.json({ shareLink: serializeBoardShareLink(saved, now) });
     } catch (error) {

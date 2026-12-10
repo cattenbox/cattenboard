@@ -31,6 +31,7 @@ import { buildRlsContextFromAuth, type DbRlsContext } from '../db/rls';
 import { agents, articles, assets, boards } from '../db/schema';
 import { articleContentToHtml, textToArticleContent } from '../lib/articleContent';
 import { getAuthScope, resolveScopeDefaultBoardRole, type AuthScope } from '../lib/auth';
+import { trackAttributionMilestoneSafely } from '../lib/attribution';
 import type { BoardLayoutCheckReport } from '../../shared/boardLayout';
 import { checkBoardLayout, LayoutTargetNotFoundError } from '../lib/boardLayoutCheck';
 import {
@@ -2080,6 +2081,8 @@ async function executeMcpTool(
       if (!saved.ok) {
         return toolError('Failed to save newly created diagram board');
       }
+
+      trackAttributionMilestoneSafely(scope.actorUserId, 'first_board');
 
       return toolSuccess({
         boardId,

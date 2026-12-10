@@ -69,6 +69,7 @@ import {
   respondWithGatewayUpstreamError,
 } from '../lib/aiUsage';
 import { enqueueAsyncAiJob, isAsyncAiRequest } from './aiJobs';
+import { trackAttributionMilestoneSafely } from '../lib/attribution';
 
 export type BoardsRoutesDeps = {
   authenticate?: typeof getAuthScope;
@@ -410,6 +411,8 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
           409,
         );
       }
+
+      trackAttributionMilestoneSafely(auth.scope.actorUserId, 'first_board');
 
       try {
         await syncSavedSnapshot({

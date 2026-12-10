@@ -30,6 +30,7 @@ import { buildRlsContextFromAuth, type DbRlsContext } from '../db/rls';
 import type { JobDispatcher } from '../jobs/dispatcher';
 import { resolveCallerPremiumStatus } from '../lib/aiUsage';
 import { getAuthScope, resolveScopeDefaultBoardRole, type AuthScope } from '../lib/auth';
+import { trackAttributionMilestoneSafely } from '../lib/attribution';
 import { aiJobService as defaultAiJobService, jobDispatcher as defaultJobDispatcher } from '../lib/services';
 import { normalizeBoardId } from '../lib/validation';
 import { logger } from '../logger';
@@ -202,6 +203,8 @@ export async function enqueueAsyncAiJob<TTaskType extends AiJobTaskType>(
         triggerRunId: dispatched.runId,
         queueName: dispatched.queueName,
       };
+
+    trackAttributionMilestoneSafely(input.scope.actorUserId, 'first_ai');
 
     return input.context.json(
       {

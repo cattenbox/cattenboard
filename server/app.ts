@@ -6,7 +6,15 @@ import { serveStatic } from 'hono/bun';
 import { cors } from 'hono/cors';
 import { db } from './db/client';
 import { articles, boards } from './db/schema';
-import { renderPublicArticleHtml, renderPublicBoardHtml } from './seo';
+import {
+  buildRobots,
+  buildSitemap,
+  injectArticleContent,
+  renderLandingMeta,
+  renderPublicBoardHtml,
+  type PublicArticle,
+  type SitemapArticle,
+} from './seo';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { logger } from './logger';
@@ -37,6 +45,7 @@ import { boardCommentsRoutes } from './routes/boardComments';
 import { boardDraftsRoutes } from './routes/boardDrafts';
 import { collaborationRoutes } from './routes/collaboration';
 import { aiJobsRoutes } from './routes/aiJobs';
+import { attributionRoutes } from './routes/attribution';
 import { createInternalAiJobsRoutes, internalAiJobsRoutes } from './routes/internalAiJobs';
 
 // Block automated scanner probes before they hit CORS, rate-limit, or auth.
@@ -57,6 +66,7 @@ const API_ONLY_PREFIXES = [
   '/share-links/',
   '/billing/',
   '/links/',
+  '/attribution/',
 ];
 
 const API_ONLY_EXACT = new Set([
@@ -68,6 +78,8 @@ const API_ONLY_EXACT = new Set([
   '/workspaces',
   '/projects',
   '/api-tokens',
+  '/sitemap.xml',
+  '/robots.txt',
 ]);
 
 function isInternalApiPath(path: string): boolean {
@@ -182,8 +194,9 @@ export function isAllowedWsOrigin(
 
 export type CreateAppOptions = {
   distDir?: string;
-  findPublicArticle?: (shareId: string) => Promise<{ title: string; excerpt: string; publicShareId: string } | null>;
+  findPublicArticle?: (shareId: string) => Promise<PublicArticle | null>;
   findPublicBoard?: (shareId: string) => Promise<{ name: string; publicShareId: string } | null>;
+  listSitemapArticles?: () => Promise<SitemapArticle[]>;
 };
 
 let defaultLocalRunnersWired = false;
@@ -225,12 +238,38 @@ export function createApp(options: CreateAppOptions = {}) {
     options.findPublicArticle ??
     (async (shareId: string) => {
       const row = await db.query.articles.findFirst({
-        where: eq(articles.publicShareId, shareId),
-        columns: { title: true, excerpt: true, publicShareId: true },
+        where: and(eq(articles.publicShareId, shareId), isNotNull(articles.publishedAt)),
+        columns: {
+          title: true,
+          excerpt: true,
+          html: true,
+          publicShareId: true,
+          publishedAt: true,
+          updatedAt: true,
+        },
       });
       return row && row.publicShareId
-        ? { title: row.title, excerpt: row.excerpt, publicShareId: row.publicShareId }
+        ? {
+            title: row.title,
+            excerpt: row.excerpt,
+            html: row.html,
+            publicShareId: row.publicShareId,
+            publishedAt: row.publishedAt,
+            updatedAt: row.updatedAt,
+          }
         : null;
+    });
+
+  const listSitemapArticles =
+    options.listSitemapArticles ??
+    (async () => {
+      const rows = await db
+        .select({ publicShareId: articles.publicShareId, updatedAt: articles.updatedAt })
+        .from(articles)
+        .where(and(isNotNull(articles.publishedAt), isNotNull(articles.publicShareId)));
+      return rows
+        .filter((r): r is { publicShareId: string; updatedAt: Date | null } => Boolean(r.publicShareId))
+        .map((r) => ({ publicShareId: r.publicShareId, updatedAt: r.updatedAt }));
     });
 
   const findPublicBoard =
@@ -379,6 +418,19 @@ export function createApp(options: CreateAppOptions = {}) {
   app.get('/health', (context) => context.json({ ok: true }));
   app.get('/api/health', (context) => context.json({ ok: true }));
 
+  app.get('/sitemap.xml', async (context) => {
+    const publishedArticles = await listSitemapArticles();
+    return context.body(buildSitemap(publishedArticles), 200, {
+      'Content-Type': 'application/xml; charset=utf-8',
+    });
+  });
+
+  app.get('/robots.txt', (context) => {
+    return context.body(buildRobots(), 200, {
+      'Content-Type': 'text/plain; charset=utf-8',
+    });
+  });
+
   const apiRoutes = new Hono();
   apiRoutes.route('/', billingRoutes);
   apiRoutes.route('/', workspacesRoutes);
@@ -396,6 +448,7 @@ export function createApp(options: CreateAppOptions = {}) {
   apiRoutes.route('/', boardCommentsRoutes);
   apiRoutes.route('/', boardDraftsRoutes);
   apiRoutes.route('/', aiJobsRoutes);
+  apiRoutes.route('/', attributionRoutes);
   apiRoutes.route('/', internalAiJobsRoutes);
 
   // Canonical same-origin prefix for single-service Railway deployments (zero path overlap with SPA routes).
@@ -421,14 +474,20 @@ export function createApp(options: CreateAppOptions = {}) {
     app.get('/privacy.html', serveStatic({ path: join(distDir, 'privacy.html') }));
     app.get('/aup.html', serveStatic({ path: join(distDir, 'aup.html') }));
 
-    // Dynamic Open Graph tags for public shared articles & boards (replaces Cloudflare Pages Functions).
+    // Dedicated landing page SEO meta + SoftwareApplication JSON-LD.
+    app.get('/', (context) => {
+      context.header('Cache-Control', 'no-cache');
+      return context.html(renderLandingMeta(indexHtml));
+    });
+
+    // Dynamic SEO (SSR article body + Open Graph + JSON-LD) for public shared articles & boards.
     app.get('/public/articles/:shareId', async (context) => {
       context.header('Cache-Control', 'no-cache');
       try {
         const shareId = decodeURIComponent(context.req.param('shareId'));
         const article = await findPublicArticle(shareId);
         if (article) {
-          return context.html(renderPublicArticleHtml(indexHtml, article));
+          return context.html(injectArticleContent(indexHtml, article));
         }
       } catch {
         // Fall through to default SPA shell
