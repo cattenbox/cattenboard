@@ -1,4 +1,5 @@
 import { dismissLoadingToast } from '@/lib/notifications';
+import { scheduleRevokeObjectUrl } from '@/features/board/pngExport';
 import { useAppAuth } from '@/lib/appAuth';
 import Collaboration from '@tiptap/extension-collaboration';
 import CollaborationCaret from '@tiptap/extension-collaboration-caret';
@@ -1378,7 +1379,7 @@ export function ArticleEditor({
     document.body.appendChild(link);
     link.click();
     link.remove();
-    URL.revokeObjectURL(url);
+    scheduleRevokeObjectUrl(url);
     onNotify?.(t.exported, 'success');
   };
 

@@ -199,7 +199,7 @@ export function DraftReviewDrawer({
       <aside
         aria-label={mode === 'version' ? t.versionDiffPreviewTitle : t.draftReviewModeTitle}
         data-slot="draft-review-drawer"
-        className="pointer-events-auto fixed bottom-20 left-4 top-[132px] z-[55] flex w-[min(352px,calc(100vw-32px))] flex-col overflow-hidden rounded-2xl glass-strong border border-[color:var(--line-strong)] shadow-[0_8px_32px_rgba(15,23,42,0.08)]"
+        className="pointer-events-auto fixed bottom-20 left-4 top-[132px] z-[110] flex w-[min(352px,calc(100vw-32px))] flex-col overflow-hidden rounded-2xl glass-strong border border-[color:var(--line-strong)] shadow-[0_8px_32px_rgba(15,23,42,0.08)]"
       >
         {/* Optional multi-draft switcher when > 1 active drafts exist */}
         {mode === 'draft' && drafts.length > 1 && onSelectDraft ? (
@@ -493,7 +493,7 @@ export function DraftReviewDrawer({
       {/* Bottom floating review action bar */}
       <div
         data-slot="draft-review-action-bar"
-        className="pointer-events-auto fixed bottom-4 left-1/2 z-[55] flex max-w-[calc(100vw-32px)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl glass-strong border border-[color:var(--line-strong)] px-3.5 py-2.5 shadow-[0_8px_32px_rgba(15,23,42,0.10)]"
+        className="pointer-events-auto fixed bottom-4 left-1/2 z-[110] flex max-w-[calc(100vw-32px)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl glass-strong border border-[color:var(--line-strong)] px-3.5 py-2.5 shadow-[0_8px_32px_rgba(15,23,42,0.10)]"
       >
         {mode === 'version' ? (
           <>

@@ -349,7 +349,7 @@ export function AiJobProgressCapsule({
         data-minimized="true"
         style={anchorStyle}
         className={cn(
-          'glass-strong pointer-events-auto fixed bottom-4 right-4 z-[58] flex max-w-[min(320px,calc(100vw-32px))] items-center gap-2 rounded-full border border-[color:var(--line-strong)] py-1.5 pl-2.5 pr-2 text-slate-900 shadow-[0_8px_32px_rgba(15,23,42,0.08)] transition-[transform,opacity] duration-200 dark:text-slate-100 motion-reduce:transition-none',
+          'glass-strong pointer-events-auto fixed bottom-4 right-4 z-[60] flex max-w-[min(320px,calc(100vw-32px))] items-center gap-2 rounded-full border border-[color:var(--line-strong)] py-1.5 pl-2.5 pr-2 text-slate-900 shadow-[0_8px_32px_rgba(15,23,42,0.08)] transition-[transform,opacity] duration-200 dark:text-slate-100 motion-reduce:transition-none',
           className,
         )}
       >
@@ -407,7 +407,7 @@ export function AiJobProgressCapsule({
       data-minimized="false"
       style={anchorStyle}
       className={cn(
-        'glass-strong pointer-events-auto fixed bottom-4 right-4 z-[58] flex w-[min(340px,calc(100vw-32px))] flex-col gap-2.5 rounded-2xl border border-[color:var(--line-strong)] p-3.5 text-slate-900 shadow-[0_8px_32px_rgba(15,23,42,0.08)] transition-[transform,opacity] duration-200 dark:text-slate-100 motion-reduce:transition-none',
+        'glass-strong pointer-events-auto fixed bottom-4 right-4 z-[60] flex w-[min(340px,calc(100vw-32px))] flex-col gap-2.5 rounded-2xl border border-[color:var(--line-strong)] p-3.5 text-slate-900 shadow-[0_8px_32px_rgba(15,23,42,0.08)] transition-[transform,opacity] duration-200 dark:text-slate-100 motion-reduce:transition-none',
         className,
       )}
     >

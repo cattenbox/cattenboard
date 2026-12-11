@@ -10,9 +10,24 @@ import type { CSSProperties } from 'react';
 import { flushSync } from 'react-dom';
 import { Circle, Group, Layer, Line, Rect, Stage, Transformer } from 'react-konva';
 import Konva from 'konva';
-import { Map as MapIcon, MousePointer2 } from 'lucide-react';
+import {
+  ArrowDownToLine,
+  ArrowUpToLine,
+  ClipboardPaste,
+  Copy,
+  CopyPlus,
+  Lock,
+  LockOpen,
+  Map as MapIcon,
+  Maximize2,
+  MousePointer2,
+  RotateCcw,
+  StickyNote,
+  Trash2,
+} from 'lucide-react';
+import { toast } from 'sonner';
 import { Textarea } from '@/components/ui/textarea';
-import { showToast } from '@/lib/notifications';
+import { useWorkspaceViewport } from '@/hooks/useWorkspaceViewport';
 import type { BoardShape, Point, Tool } from '@/types';
 import { GRID_SIZE, MAX_SCALE, createId, getFitViewport, getConnectorEndpointsForShapes, getPointer, getRenderedBounds, getShapeBounds, hasPosition, hasBounds, movePositionedShapeInShapes, translateConnectorPoints, getConnectorPointsForShapes, getShapeCenter, resolveConnectorStoredPoints } from '../canvasGeometry';
 import type { ConnectorShape } from '../canvasGeometry';
@@ -42,8 +57,21 @@ import { filterVisibleShapes, getBoardShapeRects, screenToWorldRect } from '../b
 import type { BoardShapeRectCache } from '../boardVisibility';
 import { CanvasMinimap } from './CanvasMinimap';
 import { loadBoardImage } from '../imageLoader';
-import { isCanvasTaintedError } from '../pngExport';
+import { ImageTextureLruCache } from '../imageTextureCache';
+import {
+  PNG_EXPORT_MAX_SIDE,
+  computeClampedPngExportPixelRatio,
+  isCanvasTaintedError,
+} from '../pngExport';
 import type { PngExportResult } from '../pngExport';
+import {
+  TOUCH_LONG_PRESS_MS,
+  computeInlineTextareaStyle,
+  computeKeyboardAvoidanceDeltaY,
+  isTouchDoubleTap,
+  shouldCancelLongPress,
+  type TouchTapSample,
+} from '../touchGestures';
 
 // Konva lets the middle button drag shapes by default; here it pans the canvas.
 Konva.dragButtons = [0];
@@ -92,16 +120,16 @@ const CANVAS_DOUBLE_CLICK_DISTANCE = 6;
 const DEFAULT_SHAPE_SIZE = { width: 220, height: 132 };
 const DEFAULT_FRAME_SIZE = { width: 480, height: 320 };
 const PNG_EXPORT_PADDING = 32;
-const PNG_EXPORT_MAX_SIDE = 8000;
 const CULLING_MIN_SHAPES = 80;
 const CULLING_OVERSCAN_PX = 200;
+const LOCKED_OUTLINE_COLOR = '#6b7280';
 
 // Shared by every board in this tab, so shapes can be copied from one board
 // and pasted into another.
 const shapeClipboard: { shapes: BoardShape[]; pasteCount: number } = { shapes: [], pasteCount: 0 };
 
 export const textEditorTextareaClassName =
-  'fixed z-30 resize-none rounded-none border-0 bg-transparent p-0 text-slate-700 shadow-none outline-none focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent';
+  'fixed z-[20] resize-none rounded-none border-0 bg-transparent p-0 text-slate-700 shadow-none outline-none focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent';
 
 export function shouldRenderEditableShapeText(shapeId: string, editor: Pick<TextEditorState, 'shapeId'> | null) {
   return editor?.shapeId !== shapeId;
@@ -112,19 +140,7 @@ export function shouldShowTransformerForShape(shapeId: string | undefined, shape
 }
 
 export function getTextEditorTextareaStyle(textEditor: Pick<TextEditorState, 'x' | 'y' | 'width' | 'height' | 'color' | 'fontFamily' | 'fontSize'>, scale: number): CSSProperties {
-  return {
-    left: textEditor.x,
-    top: textEditor.y,
-    width: textEditor.width,
-    height: textEditor.height,
-    color: textEditor.color,
-    fontFamily: textEditor.fontFamily,
-    fontSize: `${Math.max(14, textEditor.fontSize * scale)}px`,
-    backgroundColor: 'transparent',
-    border: 0,
-    borderRadius: 0,
-    boxShadow: 'none',
-  };
+  return computeInlineTextareaStyle(textEditor, scale);
 }
 
 export function getTextEditorSelectionEnd(value: string) {
@@ -172,9 +188,16 @@ export function CanvasBoard({
   onOpenPdfPage,
   onActiveGestureChange,
   onCursorWorldMove,
+  onRegisterQuickSticky,
+  compactBottomOffsetPx = 56,
   diffDimActive = false,
   diffHighlightedShapeIds,
 }: CanvasBoardProps) {
+  const viewport = useWorkspaceViewport();
+  const isTouch = viewport.isTouch;
+  const isTouchRef = useRef(isTouch);
+  isTouchRef.current = isTouch;
+  const isCompactWorkspace = viewport.isCompactWorkspace;
   const canvasInstructionsId = useId();
   const activeTool: Tool = readOnly ? 'hand' : activeToolProp;
   const canvasRegionRef = useRef<HTMLElement>(null);
@@ -184,10 +207,18 @@ export function CanvasBoard({
   const overlayGroupRef = useRef<Konva.Group>(null);
   const shapeRefs = useRef<Record<string, Konva.Node | null>>({});
   const shapeRectCacheRef = useRef<BoardShapeRectCache>(new WeakMap());
+  const textureCacheRef = useRef<ImageTextureLruCache<HTMLImageElement>>(new ImageTextureLruCache(48));
   const [loadedImages, setLoadedImages] = useState<Record<string, HTMLImageElement>>({});
   const [textEditor, setTextEditor] = useState<TextEditorState | null>(null);
   const [renderAllForExport, setRenderAllForExport] = useState(false);
-  const [minimapOpen, setMinimapOpen] = useState(true);
+  const [minimapOpen, setMinimapOpen] = useState(() => !viewport.isCompactWorkspace);
+  const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
+  const [touchContextMenu, setTouchContextMenu] = useState<{
+    x: number;
+    y: number;
+    worldPoint: Point;
+    shapeId?: string;
+  } | null>(null);
   const [spacePressed, setSpacePressed] = useState(false);
   const [shiftHeld, setShiftHeld] = useState(false);
   const [snapPreview, setSnapPreview] = useState<SnapPreview | null>(null);
@@ -242,11 +273,14 @@ export function CanvasBoard({
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
   const [stageSize, setStageSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
-  const [coarsePointer] = useState(() => window.matchMedia('(pointer: coarse)').matches);
   const textEditorElementRef = useRef<HTMLTextAreaElement | null>(null);
   const originalTextRef = useRef<string | null>(null);
   const originalHeightRef = useRef<number | null>(null);
   const pendingImagesRef = useRef<Set<string>>(new Set());
+  const lastTouchTapRef = useRef<TouchTapSample | null>(null);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressStartRef = useRef<{ screen: Point; world: Point; shapeId?: string } | null>(null);
+  const touchEmptyPanRef = useRef<{ startScreen: Point; moved: boolean; lockedShapeId?: string } | null>(null);
 
   // Gesture state lives in refs: drafts and per-frame previews must not depend
   // on React render timing.
@@ -505,17 +539,94 @@ export function CanvasBoard({
   const runViewCommandRef = useRef(runViewCommand);
   runViewCommandRef.current = runViewCommand;
 
+  const cancelLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
+  }, []);
+
   useEffect(() => () => {
     if (previewRafRef.current !== null) cancelAnimationFrame(previewRafRef.current);
     if (viewportRafRef.current !== null) cancelAnimationFrame(viewportRafRef.current);
     if (marqueeRafRef.current !== null) cancelAnimationFrame(marqueeRafRef.current);
-  }, []);
+    cancelLongPress();
+  }, [cancelLongPress]);
 
   useEffect(() => {
-    const handleResize = () => setStageSize({ width: window.innerWidth, height: window.innerHeight });
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
+    const syncSize = () => {
+      const container = canvasRegionRef.current;
+      if (container) {
+        const rect = container.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          setStageSize({ width: Math.round(rect.width), height: Math.round(rect.height) });
+          return;
+        }
+      }
+      setStageSize({ width: window.innerWidth, height: window.innerHeight });
+    };
+    syncSize();
+    const container = canvasRegionRef.current;
+    const ro =
+      typeof ResizeObserver !== 'undefined' && container
+        ? new ResizeObserver(() => syncSize())
+        : null;
+    if (ro && container) ro.observe(container);
+    window.addEventListener('resize', syncSize);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', syncSize);
+    };
   }, []);
+
+  // Collapse minimap by default when entering compact workspace (<1024px)
+  useEffect(() => {
+    if (isCompactWorkspace) {
+      setMinimapOpen(false);
+    }
+  }, [isCompactWorkspace]);
+
+  // Cap Konva Stage pixelRatio at <=2 on touch / <1280px devices to prevent WebKit Jetsam OOM on 3x Retina
+  useEffect(() => {
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const targetRatio = viewport.isTouch || viewport.width < 1280 ? Math.min(dpr, 2) : dpr;
+    Konva.pixelRatio = targetRatio;
+    const stage = stageRef.current;
+    if (stage) {
+      for (const layer of stage.getLayers()) {
+        layer.getCanvas().setPixelRatio(targetRatio);
+        layer.batchDraw();
+      }
+    }
+  }, [viewport.isTouch, viewport.width]);
+
+  // visualViewport keyboard avoidance: shift Stage y so active <textarea> stays >= 32px above soft keyboard
+  useEffect(() => {
+    if (!textEditor || typeof window === 'undefined') return undefined;
+    const adjustForKeyboard = () => {
+      const vv = window.visualViewport;
+      if (!vv) return;
+      const keyboardTop = vv.offsetTop + vv.height;
+      const regionRect = canvasRegionRef.current?.getBoundingClientRect();
+      const regionTop = regionRect?.top ?? 0;
+      const editorBottom = regionTop + textEditor.y + textEditor.height;
+      const deltaY = computeKeyboardAvoidanceDeltaY(editorBottom, keyboardTop, 32);
+      if (deltaY < 0) {
+        const nextPos = { x: position.x, y: position.y + deltaY };
+        onViewportChange({ position: nextPos });
+        setTextEditor((prev) => (prev ? { ...prev, y: prev.y + deltaY } : prev));
+      }
+    };
+    adjustForKeyboard();
+    const vv = window.visualViewport;
+    vv?.addEventListener?.('resize', adjustForKeyboard);
+    vv?.addEventListener?.('scroll', adjustForKeyboard);
+    return () => {
+      vv?.removeEventListener?.('resize', adjustForKeyboard);
+      vv?.removeEventListener?.('scroll', adjustForKeyboard);
+    };
+  }, [textEditor?.shapeId, viewport.visualViewportHeight, viewport.keyboardInset]);
 
   useEffect(() => {
     if (!textEditor) return;
@@ -535,10 +646,11 @@ export function CanvasBoard({
     const transformer = transformerRef.current;
     if (!transformer) return;
 
-    // Multi-select: show transformer around all selected nodes
+    // Multi-select: show transformer around all selected unlocked nodes
     const typeById = new Map(shapes.map((shape) => [shape.id, shape.type]));
     const nodes = effectiveSelectedIds
       .map((id) => {
+        if (lockedIds.has(id)) return null;
         const type = typeById.get(id);
         if (!type || !shouldShowTransformerForShape(id, type, textEditor)) return null;
         return shapeRefs.current[id];
@@ -555,14 +667,30 @@ export function CanvasBoard({
   }, [effectiveSelectedIds, shapes, textEditor]);
 
   useEffect(() => {
+    const cache = textureCacheRef.current;
     shapes.forEach((shape) => {
-      if (shape.type !== 'image' || loadedImages[shape.id] || pendingImagesRef.current.has(shape.id)) return;
+      if (shape.type !== 'image' || pendingImagesRef.current.has(shape.id)) return;
+      const cached = cache.get(shape.id);
+      if (cached) {
+        if (loadedImages[shape.id] !== cached) {
+          setLoadedImages((current) => ({ ...current, [shape.id]: cached }));
+        }
+        return;
+      }
+      if (loadedImages[shape.id]) return;
 
       pendingImagesRef.current.add(shape.id);
       loadBoardImage(shape.src)
         .then((image) => {
           pendingImagesRef.current.delete(shape.id);
-          setLoadedImages((current) => ({ ...current, [shape.id]: image }));
+          const evicted = cache.set(shape.id, image);
+          setLoadedImages((current) => {
+            const next = { ...current, [shape.id]: image };
+            for (const evictedId of evicted) {
+              delete next[evictedId];
+            }
+            return next;
+          });
         })
         .catch(() => {
           pendingImagesRef.current.delete(shape.id);
@@ -916,12 +1044,18 @@ export function CanvasBoard({
     const native = event.evt as Partial<PointerEvent> | undefined;
     const button = native?.button ?? 0;
 
+    if (touchContextMenu) {
+      setTouchContextMenu(null);
+    }
+
     if (native?.pointerType === 'touch') {
       touchPointsRef.current.set(native.pointerId ?? 0, { x: native.clientX ?? 0, y: native.clientY ?? 0 });
       if (pinchRef.current) return;
 
       if (touchPointsRef.current.size === 2 && !shapeDragActiveRef.current) {
         event.evt.preventDefault();
+        cancelLongPress();
+        touchEmptyPanRef.current = null;
         const draftId = draftIdRef.current;
         if (draftId) {
           cancelScheduledPreview();
@@ -948,12 +1082,47 @@ export function CanvasBoard({
           scale: current.scale,
           position: current.position,
         };
+        propsRef.current.onActiveGestureChange?.(true);
         return;
       }
 
       // Do not let a second finger start another draw/select gesture. A shape
       // already being dragged owns this touch sequence until all fingers lift.
       if (touchPointsRef.current.size > 1) return;
+
+      // Single-finger touch long-press (~450ms, <10px movement) opens touch context menu (z-120)
+      if (!readOnlyRef.current && (activeTool === 'select' || activeTool === 'hand')) {
+        const clientScreen = { x: native.clientX ?? 0, y: native.clientY ?? 0 };
+        const worldPt = getPointer(stage);
+        const pressedShapeId = findShapeIdForNode(event.target);
+        cancelLongPress();
+        longPressStartRef.current = { screen: clientScreen, world: worldPt, shapeId: pressedShapeId };
+        longPressTimerRef.current = setTimeout(() => {
+          const info = longPressStartRef.current;
+          longPressTimerRef.current = null;
+          longPressStartRef.current = null;
+          if (!info || shapeDragActiveRef.current || pinchRef.current) return;
+          stageRef.current?.stopDrag();
+          touchEmptyPanRef.current = null;
+          if (info.shapeId) {
+            if (!effectiveSelectedIdsRef.current.includes(info.shapeId)) {
+              if (lockedIdsRef.current.has(info.shapeId)) {
+                propsRef.current.onSelectionChange([info.shapeId]);
+              } else {
+                setSelection([info.shapeId]);
+              }
+            }
+          } else {
+            propsRef.current.onSelectionChange([]);
+          }
+          setTouchContextMenu({
+            x: info.screen.x,
+            y: info.screen.y,
+            worldPoint: info.world,
+            shapeId: info.shapeId,
+          });
+        }, TOUCH_LONG_PRESS_MS);
+      }
     }
 
     // Middle button pans from anywhere, whatever the tool.
@@ -969,9 +1138,33 @@ export function CanvasBoard({
     if (button !== 0) return;
 
     const additive = Boolean(native?.shiftKey || native?.metaKey || native?.ctrlKey);
-    // A locked shape is part of the background as far as pressing goes.
+    // A locked shape is part of the background as far as dragging goes, though tapping on touch selects it.
     const pressedId = findShapeIdForNode(event.target);
-    const clickedCanvas = event.target === stage || (pressedId !== undefined && lockedIds.has(pressedId));
+    const isLockedTarget = pressedId !== undefined && lockedIds.has(pressedId);
+    const clickedCanvas = event.target === stage || isLockedTarget;
+
+    // Explicit `marquee` (`框选`) tool performs rectangular multi-selection on both touch and mouse
+    if (activeTool === 'marquee' && !spacePressed && !isOverlayNode(event.target)) {
+      if (!additive) selectSingle(undefined);
+      const baseIds = additive ? effectiveSelectedIds : [];
+      const point = getPointer(stage);
+      const screen = stage.getPointerPosition() ?? { x: 0, y: 0 };
+      stage.draggable(false);
+      marqueeRef.current = { start: point, current: point, screen, baseIds, active: false, rects: [], appliedKey: baseIds.join('|') };
+      return;
+    }
+
+    // Browse/Select mode on touch: 1-finger drag on empty canvas pans Stage smoothly; tap selects locked shape or deselects
+    if (activeTool === 'select' && !spacePressed && clickedCanvas && native?.pointerType === 'touch') {
+      const startScreen = { x: native.clientX ?? 0, y: native.clientY ?? 0 };
+      touchEmptyPanRef.current = {
+        startScreen,
+        moved: false,
+        lockedShapeId: isLockedTarget ? pressedId : undefined,
+      };
+      stage.draggable(true);
+      return;
+    }
 
     if (activeTool === 'select' && !spacePressed && clickedCanvas) {
       // A plain press on empty canvas deselects right away; Shift/Cmd keeps
@@ -1010,7 +1203,7 @@ export function CanvasBoard({
     }
 
     // Drawing tools start anywhere, including on top of existing shapes.
-    if (activeTool !== 'select' && !isOverlayNode(event.target)) {
+    if (activeTool !== 'select' && activeTool !== 'marquee' && !isOverlayNode(event.target)) {
       addShape(getPointer(stage));
     }
   };
@@ -1045,7 +1238,16 @@ export function CanvasBoard({
     }
     const native = event.evt as Partial<PointerEvent> | undefined;
     if (native?.pointerType === 'touch') {
-      touchPointsRef.current.set(native.pointerId ?? 0, { x: native.clientX ?? 0, y: native.clientY ?? 0 });
+      const currentPt = { x: native.clientX ?? 0, y: native.clientY ?? 0 };
+      touchPointsRef.current.set(native.pointerId ?? 0, currentPt);
+      if (longPressStartRef.current && shouldCancelLongPress(longPressStartRef.current.screen, currentPt)) {
+        cancelLongPress();
+      }
+      if (touchEmptyPanRef.current && !touchEmptyPanRef.current.moved) {
+        if (Math.hypot(currentPt.x - touchEmptyPanRef.current.startScreen.x, currentPt.y - touchEmptyPanRef.current.startScreen.y) >= 6) {
+          touchEmptyPanRef.current.moved = true;
+        }
+      }
       const pinch = pinchRef.current;
       if (pinch) {
         event.evt.preventDefault();
@@ -1164,6 +1366,7 @@ export function CanvasBoard({
   const finishMarquee = () => {
     const pending = marqueeRef.current;
     if (!pending) return;
+    const wasExplicitMarquee = activeToolRef.current === 'marquee' && pending.active;
     // A press that never became a drag is a click; remember it for double-click.
     if (!pending.active) lastCanvasClickRef.current = { time: performance.now(), screen: pending.screen };
     if (marqueeRafRef.current !== null) {
@@ -1174,11 +1377,15 @@ export function CanvasBoard({
     applyMarquee();
     marqueeRef.current = null;
     setMarquee(null);
+    if (wasExplicitMarquee && !propsRef.current.toolLocked) {
+      propsRef.current.onToolChange?.('select');
+    }
   };
 
   const handlePointerUp = (event: { evt: PointerEvent }) => {
     const native = event.evt as Partial<PointerEvent> | undefined;
     if (native?.pointerType === 'touch') {
+      cancelLongPress();
       touchPointsRef.current.delete(native.pointerId ?? 0);
       if (pinchRef.current) {
         if (touchPointsRef.current.size === 0) {
@@ -1187,8 +1394,19 @@ export function CanvasBoard({
           if (pending) onViewportChange(pending);
           pinchRef.current = null;
           stageRef.current?.draggable(activeTool === 'hand' || spacePressed);
+          propsRef.current.onActiveGestureChange?.(false);
         }
         return;
+      }
+      const emptyPan = touchEmptyPanRef.current;
+      touchEmptyPanRef.current = null;
+      if (emptyPan && !emptyPan.moved) {
+        if (emptyPan.lockedShapeId) {
+          // Tapping a locked shape selects it so dashed outline + Unlock Bar render cleanly
+          onSelectionChange([emptyPan.lockedShapeId]);
+        } else {
+          selectSingle(undefined);
+        }
       }
       if (touchPointsRef.current.size > 0) return;
     }
@@ -1303,6 +1521,12 @@ export function CanvasBoard({
     });
   };
 
+  const handleStageDragStart = (event: Konva.KonvaEventObject<DragEvent>) => {
+    if (event.target !== stageRef.current) return;
+    cancelLongPress();
+    propsRef.current.onActiveGestureChange?.(true);
+  };
+
   const handleStageDragMove = (event: Konva.KonvaEventObject<DragEvent>) => {
     if (event.target !== stageRef.current) return;
     scheduleViewportUpdate({ scale, position: event.target.position() });
@@ -1312,6 +1536,7 @@ export function CanvasBoard({
     if (event.target !== stageRef.current) return;
     cancelScheduledViewportUpdate();
     onViewportChange({ position: event.target.position() });
+    propsRef.current.onActiveGestureChange?.(false);
   };
 
   const getCanvasPointFromClient = (clientX: number, clientY: number): Point => ({
@@ -1365,18 +1590,29 @@ export function CanvasBoard({
         : { x: shape.x, y: shape.y };
     const x = (origin.x + (shape.type === 'text' ? 0 : 14)) * scale + position.x;
     const y = (origin.y + (shape.type === 'text' ? 0 : 14)) * scale + position.y;
+    const nextValue = shape.text ?? '';
 
-    setTextEditor({
-      shapeId: shape.id,
-      value: shape.text ?? '',
-      x,
-      y,
-      width: width * scale,
-      height: height * scale,
-      color: 'textColor' in shape ? shape.textColor ?? ('fill' in shape ? shape.fill : '#334155') : '#334155',
-      fontFamily: 'fontFamily' in shape ? shape.fontFamily ?? 'Inter, ui-sans-serif, system-ui' : 'Inter, ui-sans-serif, system-ui',
-      fontSize: 'fontSize' in shape ? shape.fontSize ?? 18 : 18,
+    // Mount and focus synchronously inside the user tap/double-tap call stack so iOS Safari opens the soft keyboard reliably.
+    flushSync(() => {
+      setTextEditor({
+        shapeId: shape.id,
+        value: nextValue,
+        x,
+        y,
+        width: width * scale,
+        height: height * scale,
+        color: 'textColor' in shape ? shape.textColor ?? ('fill' in shape ? shape.fill : '#334155') : '#334155',
+        fontFamily: 'fontFamily' in shape ? shape.fontFamily ?? 'Inter, ui-sans-serif, system-ui' : 'Inter, ui-sans-serif, system-ui',
+        fontSize: 'fontSize' in shape ? shape.fontSize ?? 18 : 18,
+      });
     });
+    const el = textEditorElementRef.current;
+    if (el) {
+      const selectionEnd = getTextEditorSelectionEnd(nextValue);
+      el.focus();
+      el.setSelectionRange(selectPlaceholderRef.current ? 0 : selectionEnd, selectionEnd);
+      selectPlaceholderRef.current = false;
+    }
     onSelect(shape.id);
   };
 
@@ -1891,9 +2127,36 @@ export function CanvasBoard({
     },
     onSelectShape: (id, additive) => {
       // With a drawing tool a press on a shape starts a new one instead.
-      if (readOnlyRef.current || activeToolRef.current !== 'select' || lockedIdsRef.current.has(id)) return;
-      if (additive) toggleSelectionRef.current(id);
-      else selectSingleRef.current(id);
+      if (readOnlyRef.current || activeToolRef.current !== 'select') return;
+      if (lockedIdsRef.current.has(id)) {
+        // On touch, tapping a locked shape selects it so the dashed outline + Unlock Bar render cleanly
+        if (isTouchRef.current) {
+          propsRef.current.onSelectionChange([id]);
+        }
+        return;
+      }
+      if (additive) {
+        toggleSelectionRef.current(id);
+        return;
+      }
+      selectSingleRef.current(id);
+
+      // Touch double-tap tolerance (<=24px, <=320ms) enters inline text editing reliably
+      if (isTouchRef.current) {
+        const screen = stageRef.current?.getPointerPosition() ?? { x: 0, y: 0 };
+        const sample: TouchTapSample = { time: performance.now(), screen, targetId: id };
+        if (isTouchDoubleTap(lastTouchTapRef.current, sample)) {
+          lastTouchTapRef.current = null;
+          const shape = latestShapes().find((s) => s.id === id);
+          if (shape && isTextBearingShape(shape) && !shape.locked) {
+            openTextEditorRef.current(shape);
+          } else if (shape && shape.type === 'frame' && !shape.locked) {
+            openFrameTitleEditorRef.current(shape);
+          }
+        } else {
+          lastTouchTapRef.current = sample;
+        }
+      }
     },
     onShapeDragStart: handleShapeDragStart,
     onShapeDragMove: handleShapeDragMove,
@@ -1942,6 +2205,27 @@ export function CanvasBoard({
     if (renderAllForExport || shapes.length < CULLING_MIN_SHAPES) return shapes;
     return filterVisibleShapes(shapes, cullingViewport, alwaysIncludeIds, shapeRectsById);
   }, [alwaysIncludeIds, cullingViewport, renderAllForExport, shapeRectsById, shapes]);
+
+  // Pin currently visible image shapes in LRU cache and release evicted offscreen entries
+  useEffect(() => {
+    const visibleImageIds = visibleShapes
+      .filter((shape) => shape.type === 'image')
+      .map((shape) => shape.id);
+    const evicted = textureCacheRef.current.pin(visibleImageIds);
+    if (evicted.length > 0) {
+      setLoadedImages((current) => {
+        const next = { ...current };
+        let changed = false;
+        for (const id of evicted) {
+          if (id in next) {
+            delete next[id];
+            changed = true;
+          }
+        }
+        return changed ? next : current;
+      });
+    }
+  }, [visibleShapes]);
   const minimapItems = useMemo(() => shapes.flatMap((shape) => {
     const rect = shapeRectsById.get(shape.id);
     if (!rect) return [];
@@ -2265,7 +2549,15 @@ export function CanvasBoard({
           });
         commitShapes(remaining);
         onSelectionChange([]);
-        showToast(t.shapeDeleted, 'info');
+        toast(t.shapeDeleted, {
+          duration: 4000,
+          action: propsRef.current.onUndo
+            ? {
+                label: t.undo,
+                onClick: () => propsRef.current.onUndo?.(),
+              }
+            : undefined,
+        });
         return true;
       }
       case 'frameSelection': {
@@ -2345,6 +2637,37 @@ export function CanvasBoard({
   runCommandFromUiRef.current = runCommandFromUi;
 
   const viewCenter = (): Point => ({ x: (stageSize.width / 2 - position.x) / scale, y: (stageSize.height / 2 - position.y) / scale });
+
+  const createQuickStickyAtPoint = (worldPoint: Point) => {
+    if (readOnlyRef.current) return;
+    const id = createId('sticky');
+    const stickyShape: Extract<BoardShape, { type: 'sticky' }> = {
+      id,
+      type: 'sticky',
+      x: worldPoint.x - 89,
+      y: worldPoint.y - 60,
+      width: 178,
+      height: 120,
+      fill: '#fde68a',
+      text: t.newIdea,
+      textColor: style.textColor,
+      fontFamily: style.fontFamily,
+      fontSize: style.fontSize,
+      textAlign: style.textAlign,
+      verticalAlign: style.verticalAlign,
+    };
+    commitShapes([...latestShapes(), stickyShape]);
+    selectPlaceholderRef.current = true;
+    openTextEditorRef.current(stickyShape);
+  };
+  const createQuickStickyAtCenterRef = useRef<() => void>(() => {});
+  createQuickStickyAtCenterRef.current = () => createQuickStickyAtPoint(viewCenter());
+
+  useEffect(() => {
+    if (!onRegisterQuickSticky) return undefined;
+    onRegisterQuickSticky(() => createQuickStickyAtCenterRef.current());
+    return () => onRegisterQuickSticky(null);
+  }, [onRegisterQuickSticky]);
 
   /** Text copied from somewhere else becomes a bookmark, Mermaid diagram, or text shape in the middle of the view. */
   const pasteText = (text: string) => {
@@ -2469,6 +2792,68 @@ export function CanvasBoard({
       ));
   };
 
+  // Renders locked shape dashed outline + top-right 20px lock badge when a locked shape is selected (Spec §3.4)
+  const renderSelectedLockedOutlines = () => {
+    const lockedSelected = shapes.filter((shape) => selectionSet.has(shape.id) && shape.locked);
+    if (lockedSelected.length === 0) return null;
+    return lockedSelected.map((shape) => {
+      const rect = shapeRectsById.get(shape.id);
+      if (!rect) return null;
+      const badgeSize = 20 / scale;
+      const badgeX = rect.x + rect.width - badgeSize * 0.65;
+      const badgeY = rect.y - badgeSize * 0.35;
+      return (
+        <Group key={`${shape.id}-locked-outline`} listening={false}>
+          <Rect
+            x={rect.x - 3 / scale}
+            y={rect.y - 3 / scale}
+            width={rect.width + 6 / scale}
+            height={rect.height + 6 / scale}
+            stroke={LOCKED_OUTLINE_COLOR}
+            strokeWidth={1.5 / scale}
+            dash={[6 / scale, 4 / scale]}
+            cornerRadius={8 / scale}
+            fill="rgba(107, 114, 128, 0.04)"
+          />
+          <Rect
+            x={badgeX}
+            y={badgeY}
+            width={badgeSize}
+            height={badgeSize}
+            cornerRadius={badgeSize / 2}
+            fill="#1f2937"
+            stroke="#ffffff"
+            strokeWidth={1.5 / scale}
+          />
+          <Rect
+            x={badgeX + badgeSize * 0.28}
+            y={badgeY + badgeSize * 0.46}
+            width={badgeSize * 0.44}
+            height={badgeSize * 0.34}
+            cornerRadius={1.5 / scale}
+            fill="#ffffff"
+          />
+          <Line
+            points={[
+              badgeX + badgeSize * 0.36,
+              badgeY + badgeSize * 0.46,
+              badgeX + badgeSize * 0.36,
+              badgeY + badgeSize * 0.3,
+              badgeX + badgeSize * 0.64,
+              badgeY + badgeSize * 0.3,
+              badgeX + badgeSize * 0.64,
+              badgeY + badgeSize * 0.46,
+            ]}
+            stroke="#ffffff"
+            strokeWidth={1.6 / scale}
+            lineCap="round"
+            lineJoin="round"
+          />
+        </Group>
+      );
+    });
+  };
+
   // A light outline on the shape under the pointer, so it is clear what a
   // click or drag will act on.
   const hoverCandidate = activeTool === 'select' && hoveredId ? shapes.find((shape) => shape.id === hoveredId) : undefined;
@@ -2523,8 +2908,8 @@ export function CanvasBoard({
       const y = Math.min(...rects.map((rect) => rect.y)) - padding;
       const width = Math.max(...rects.map((rect) => rect.x + rect.width)) + padding - x;
       const height = Math.max(...rects.map((rect) => rect.y + rect.height)) + padding - y;
-      // 2x of the board's natural size, capped so huge boards stay exportable.
-      const pixelRatio = Math.min(2 / scale, PNG_EXPORT_MAX_SIDE / Math.max(width, height));
+      // 2x of the board's natural size, capped at 4096px max edge so iOS/WebKit stays OOM-safe.
+      const pixelRatio = computeClampedPngExportPixelRatio(width, height, scale, PNG_EXPORT_MAX_SIDE);
       const content = layer.toCanvas({ x, y, width, height, pixelRatio });
       const output = document.createElement('canvas');
       output.width = content.width;
@@ -2568,7 +2953,7 @@ export function CanvasBoard({
     <CanvasContextMenu disabled={readOnly} state={contextMenuState} t={t} onCommand={(command) => runCommandFromUiRef.current(command)}>
     <main
       ref={canvasRegionRef}
-      className={`absolute inset-0 touch-none outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-600 ${panning ? 'cursor-grab active:cursor-grabbing' : ''}`}
+      className={`touch-callout-none absolute inset-0 touch-none outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-600 ${panning ? 'cursor-grab active:cursor-grabbing' : ''}`}
       style={{ ...gridStyle, cursor: canvasCursor }}
       role="region"
       aria-label={t.canvasRegion}
@@ -2604,6 +2989,7 @@ export function CanvasBoard({
         onPointerUp={handlePointerUp}
         onContextMenu={handleStageContextMenu}
         onWheel={handleWheel}
+        onDragStart={handleStageDragStart}
         onDragMove={handleStageDragMove}
         onDragEnd={handleStageDragEnd}
       >
@@ -2629,6 +3015,7 @@ export function CanvasBoard({
           <Group ref={overlayGroupRef}>
             {renderAlignmentGuides()}
             {renderHoverHighlight()}
+            {renderSelectedLockedOutlines()}
             {renderSelectedConnectors()}
             {marquee ? (
               <Rect
@@ -2644,7 +3031,25 @@ export function CanvasBoard({
             ) : null}
             {renderSnapPreview()}
             {renderConnectorHandles()}
-            {readOnly ? null : <Transformer ref={transformerRef} rotateEnabled={canRotate} rotationSnaps={shiftHeld ? ROTATION_SNAPS_SHIFT : ROTATION_SNAPS} rotationSnapTolerance={shiftHeld ? 7.5 : 3} rotateAnchorOffset={coarsePointer ? 40 : 28} keepRatio={keepRatio} resizeEnabled={editableSelectionCount === effectiveSelectedIds.length} borderStroke={CANVAS_HANDLE_ACCENT} anchorFill={CANVAS_HANDLE_FILL} anchorStroke={CANVAS_HANDLE_ACCENT} anchorSize={coarsePointer ? 16 : 9} />}
+            {readOnly ? null : (
+              <Transformer
+                ref={transformerRef}
+                rotateEnabled={canRotate}
+                rotationSnaps={shiftHeld ? ROTATION_SNAPS_SHIFT : ROTATION_SNAPS}
+                rotationSnapTolerance={shiftHeld ? 7.5 : 3}
+                rotateAnchorOffset={isTouch ? 44 : 28}
+                keepRatio={keepRatio}
+                resizeEnabled={editableSelectionCount === effectiveSelectedIds.length && editableSelectionCount > 0}
+                borderStroke={CANVAS_HANDLE_ACCENT}
+                anchorFill={CANVAS_HANDLE_FILL}
+                anchorStroke={CANVAS_HANDLE_ACCENT}
+                anchorSize={isTouch ? 18 : 9}
+                anchorCornerRadius={isTouch ? 4 : 1}
+                anchorStyleFunc={(anchor) => {
+                  anchor.hitStrokeWidth(isTouch ? 26 : 4);
+                }}
+              />
+            )}
           </Group>
         </Layer>
       </Stage>
@@ -2652,35 +3057,263 @@ export function CanvasBoard({
       <div className="sr-only" aria-live="polite" aria-atomic="true">
         {t.tools[activeTool]}. {effectiveSelectedIds.length === 0 ? t.noShapesSelected : `${effectiveSelectedIds.length} ${t.shapesSelected}`}
       </div>
-      <div className="absolute bottom-4 right-4 z-20 flex flex-col items-end gap-2">
-        {minimapOpen && shapes.length > 0 ? (
-          <CanvasMinimap
-            items={minimapItems}
-            viewport={worldViewport}
-            label={t.canvasMinimap}
-            navigationHint={t.minimapNavigationHint}
-            onNavigate={(center) => {
-              scheduleViewportUpdate({
-                scale,
-                position: {
-                  x: stageSize.width / 2 - center.x * scale,
-                  y: stageSize.height / 2 - center.y * scale,
-                },
-              });
-            }}
-          />
-        ) : null}
-        <button
-          type="button"
-          className="glass-panel flex size-9 items-center justify-center rounded-lg text-slate-600 transition-colors hover:text-[color:var(--theme)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-600 dark:text-slate-300"
-          aria-label={minimapOpen ? t.hideMinimap : t.showMinimap}
-          aria-pressed={minimapOpen}
-          title={minimapOpen ? t.hideMinimap : t.showMinimap}
-          onClick={() => setMinimapOpen((open) => !open)}
+
+      {/* Zoom Capsule + Collapsible Minimap (<1024px) vs Desktop Minimap (>=1024px) */}
+      {isCompactWorkspace ? (
+        <div
+          data-slot="compact-zoom-capsule-region"
+          className="fixed right-3 z-[50] flex flex-col items-end gap-2"
+          style={{
+            bottom: `calc(${compactBottomOffsetPx}px + max(8px, var(--safe-bottom)) + 12px)`,
+          }}
         >
-          <MapIcon size={17} />
-        </button>
-      </div>
+          {minimapOpen && shapes.length > 0 ? (
+            <CanvasMinimap
+              items={minimapItems}
+              viewport={worldViewport}
+              label={t.canvasMinimap}
+              navigationHint={t.minimapNavigationHint}
+              className="!w-[148px] glass-panel"
+              onNavigate={(center) => {
+                scheduleViewportUpdate({
+                  scale,
+                  position: {
+                    x: stageSize.width / 2 - center.x * scale,
+                    y: stageSize.height / 2 - center.y * scale,
+                  },
+                });
+              }}
+            />
+          ) : null}
+
+          {zoomMenuOpen ? (
+            <div
+              role="menu"
+              aria-label={t.zoomMenuLabel}
+              data-slot="compact-zoom-popover"
+              className="glass-strong z-[120] flex min-w-44 flex-col gap-0.5 rounded-[14px] border border-[color:var(--line-strong)] p-1.5"
+              onPointerDown={(event) => event.stopPropagation()}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  runViewCommand('zoomToFit');
+                  setZoomMenuOpen(false);
+                }}
+                className="flex min-h-11 items-center gap-2.5 rounded-[10px] px-3 text-left text-xs font-bold text-[color:var(--ink)] hover:bg-[color:var(--surface-hover)]"
+              >
+                <Maximize2 size={15} />
+                <span>{t.zoomFitScreen}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  runViewCommand('zoomReset');
+                  setZoomMenuOpen(false);
+                }}
+                className="flex min-h-11 items-center gap-2.5 rounded-[10px] px-3 text-left text-xs font-bold text-[color:var(--ink)] hover:bg-[color:var(--surface-hover)]"
+              >
+                <RotateCcw size={15} />
+                <span>{t.zoomReset100}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMinimapOpen((open) => !open);
+                  setZoomMenuOpen(false);
+                }}
+                className="flex min-h-11 items-center gap-2.5 rounded-[10px] px-3 text-left text-xs font-bold text-[color:var(--ink)] hover:bg-[color:var(--surface-hover)]"
+              >
+                <MapIcon size={15} />
+                <span>{minimapOpen ? t.hideMinimap : t.showMinimap}</span>
+              </button>
+            </div>
+          ) : null}
+
+          <button
+            type="button"
+            data-slot="compact-zoom-capsule"
+            aria-label={t.zoomMenuLabel}
+            aria-expanded={zoomMenuOpen}
+            onClick={() => setZoomMenuOpen((open) => !open)}
+            className="relative flex min-h-11 min-w-11 items-center justify-center"
+          >
+            <span className="glass-panel inline-flex h-9 items-center justify-center rounded-full border border-[color:var(--line)] px-3 text-xs font-bold text-[color:var(--ink)] transition-transform active:scale-95">
+              {Math.round(scale * 100)}%
+            </span>
+          </button>
+        </div>
+      ) : (
+        <div className="absolute bottom-4 right-4 z-[50] flex flex-col items-end gap-2">
+          {minimapOpen && shapes.length > 0 ? (
+            <CanvasMinimap
+              items={minimapItems}
+              viewport={worldViewport}
+              label={t.canvasMinimap}
+              navigationHint={t.minimapNavigationHint}
+              onNavigate={(center) => {
+                scheduleViewportUpdate({
+                  scale,
+                  position: {
+                    x: stageSize.width / 2 - center.x * scale,
+                    y: stageSize.height / 2 - center.y * scale,
+                  },
+                });
+              }}
+            />
+          ) : null}
+          <button
+            type="button"
+            className={`glass-panel flex items-center justify-center rounded-lg text-slate-600 transition-colors hover:text-[color:var(--theme)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-600 dark:text-slate-300 ${
+              isTouch ? 'size-11' : 'size-9'
+            }`}
+            aria-label={minimapOpen ? t.hideMinimap : t.showMinimap}
+            aria-pressed={minimapOpen}
+            title={minimapOpen ? t.hideMinimap : t.showMinimap}
+            onClick={() => setMinimapOpen((open) => !open)}
+          >
+            <MapIcon size={17} />
+          </button>
+        </div>
+      )}
+
+      {/* Touch Long-Press Context Menu (z-120, >=44px rows) */}
+      {touchContextMenu && !readOnly ? (() => {
+        const hasTargetShape = Boolean(touchContextMenu.shapeId);
+        const targetLocked = Boolean(touchContextMenu.shapeId && lockedIds.has(touchContextMenu.shapeId));
+        const menuW = 200;
+        const clampedLeft = Math.min(Math.max(12, touchContextMenu.x - menuW / 2), Math.max(12, window.innerWidth - menuW - 12));
+        const clampedTop = Math.min(Math.max(64, touchContextMenu.y - 24), Math.max(64, window.innerHeight - 280));
+        const rowClass =
+          'flex min-h-11 w-full items-center gap-2.5 rounded-[10px] px-3 text-left text-sm font-semibold text-[color:var(--ink)] hover:bg-[color:var(--surface-hover)]';
+
+        return (
+          <div
+            role="menu"
+            data-slot="touch-long-press-menu"
+            style={{ left: `${Math.round(clampedLeft)}px`, top: `${Math.round(clampedTop)}px`, width: `${menuW}px` }}
+            className="glass-strong fixed z-[120] flex flex-col gap-0.5 rounded-[14px] border border-[color:var(--line-strong)] p-1.5 animate-in fade-in-0 zoom-in-95 duration-150"
+            onPointerDown={(event) => event.stopPropagation()}
+          >
+            {hasTargetShape ? (
+              <>
+                {!targetLocked ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={rowClass}
+                    onClick={() => {
+                      runCommandFromUiRef.current('duplicate');
+                      setTouchContextMenu(null);
+                    }}
+                  >
+                    <CopyPlus size={16} />
+                    <span>{t.commandLabels.duplicate}</span>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={rowClass}
+                  onClick={() => {
+                    runCommandFromUiRef.current('copy');
+                    setTouchContextMenu(null);
+                  }}
+                >
+                  <Copy size={16} />
+                  <span>{t.commandLabels.copy}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={rowClass}
+                  onClick={() => {
+                    runCommandFromUiRef.current(targetLocked ? 'unlock' : 'lock');
+                    setTouchContextMenu(null);
+                  }}
+                >
+                  {targetLocked ? <LockOpen size={16} /> : <Lock size={16} />}
+                  <span>{targetLocked ? t.commandLabels.unlock : t.commandLabels.lock}</span>
+                </button>
+                {!targetLocked ? (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={rowClass}
+                      onClick={() => {
+                        runCommandFromUiRef.current('bringToFront');
+                        setTouchContextMenu(null);
+                      }}
+                    >
+                      <ArrowUpToLine size={16} />
+                      <span>{t.commandLabels.bringToFront}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={rowClass}
+                      onClick={() => {
+                        runCommandFromUiRef.current('sendToBack');
+                        setTouchContextMenu(null);
+                      }}
+                    >
+                      <ArrowDownToLine size={16} />
+                      <span>{t.commandLabels.sendToBack}</span>
+                    </button>
+                    <div className="my-0.5 h-px bg-[color:var(--line)]" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={`${rowClass} text-[color:var(--diff-removed)]`}
+                      onClick={() => {
+                        runCommandFromUiRef.current('delete');
+                        setTouchContextMenu(null);
+                      }}
+                    >
+                      <Trash2 size={16} />
+                      <span>{t.commandLabels.delete}</span>
+                    </button>
+                  </>
+                ) : null}
+              </>
+            ) : (
+              <>
+                {contextMenuState.canPaste ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={rowClass}
+                    onClick={() => {
+                      runCommandFromUiRef.current('paste');
+                      setTouchContextMenu(null);
+                    }}
+                  >
+                    <ClipboardPaste size={16} />
+                    <span>{t.commandLabels.paste}</span>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={rowClass}
+                  onClick={() => {
+                    const pt = touchContextMenu.worldPoint;
+                    setTouchContextMenu(null);
+                    createQuickStickyAtPoint(pt);
+                  }}
+                >
+                  <StickyNote size={16} />
+                  <span>{t.touchContextNewSticky}</span>
+                </button>
+              </>
+            )}
+          </div>
+        );
+      })() : null}
       {/* Empty canvas hint — shown when no shapes exist and no tool is active */}
       {shapes.length === 0 && activeTool === 'select' && !textEditor ? (
         <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
@@ -2708,8 +3341,7 @@ export function CanvasBoard({
         }
         const editingConnector = editingShape?.type === 'connector';
         const dynamicStyle = {
-          ...getTextEditorTextareaStyle(textEditor, scale),
-          height: dynamicHeight,
+          ...getTextEditorTextareaStyle({ ...textEditor, height: dynamicHeight }, scale),
           ...(editingConnector ? { textAlign: 'center' as const, backgroundColor: '#f7f8fa', borderRadius: 6, padding: 6 } : {}),
         };
         return (

@@ -246,6 +246,8 @@ export class BunWebSocketProvider implements BoardSyncProvider {
   ) => void;
   private boundOnline: (() => void) | null = null;
   private boundOffline: (() => void) | null = null;
+  private boundVisibilityChange: (() => void) | null = null;
+  private boundPageShow: (() => void) | null = null;
 
   private readonly articleChannels = new Map<string, ArticleChannel>();
   private readonly localArticleCarets: Record<string, ArticleCaretPayload> = {};
@@ -301,12 +303,17 @@ export class BunWebSocketProvider implements BoardSyncProvider {
     };
     this.awareness.on('update', this.boundAwarenessUpdate);
 
+    const triggerImmediateReconnect = () => {
+      if (this.destroyed || !this.shouldReconnect) return;
+      if (this.isSocketOpen()) return;
+      this.clearReconnectTimer();
+      this.reconnectAttempts = 0;
+      void this.openConnection();
+    };
+
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       this.boundOnline = () => {
-        if (this.destroyed || !this.shouldReconnect) return;
-        this.clearReconnectTimer();
-        this.reconnectAttempts = 0;
-        void this.openConnection();
+        triggerImmediateReconnect();
       };
       this.boundOffline = () => {
         if (this.destroyed) return;
@@ -314,8 +321,21 @@ export class BunWebSocketProvider implements BoardSyncProvider {
         this.closeActiveSocket(1000, 'browser_offline');
         this.updateState({ status: 'offline', showSyncedFlash: false });
       };
+      this.boundPageShow = () => {
+        triggerImmediateReconnect();
+      };
       window.addEventListener('online', this.boundOnline);
       window.addEventListener('offline', this.boundOffline);
+      window.addEventListener('pageshow', this.boundPageShow);
+    }
+
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      this.boundVisibilityChange = () => {
+        if (document.visibilityState === 'visible') {
+          triggerImmediateReconnect();
+        }
+      };
+      document.addEventListener('visibilitychange', this.boundVisibilityChange);
     }
   }
 
@@ -390,6 +410,12 @@ export class BunWebSocketProvider implements BoardSyncProvider {
     if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       if (this.boundOnline) window.removeEventListener('online', this.boundOnline);
       if (this.boundOffline) window.removeEventListener('offline', this.boundOffline);
+      if (this.boundPageShow) window.removeEventListener('pageshow', this.boundPageShow);
+    }
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      if (this.boundVisibilityChange) {
+        document.removeEventListener('visibilitychange', this.boundVisibilityChange);
+      }
     }
 
     for (const channel of Array.from(this.articleChannels.values())) {

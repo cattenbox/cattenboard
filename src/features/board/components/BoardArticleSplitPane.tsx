@@ -46,6 +46,8 @@ export type BoardArticleSplitPaneProps = {
   collabProvider?: BunWebSocketProvider | null;
   collabReadOnly?: boolean;
   collabUser?: { name: string; color: string };
+  /** Render fullscreen inside Slot 3 on compact viewports (<1024px) instead of fixed right split-pane. */
+  fullscreenInCompact?: boolean;
   activeArticleDiff?: {
     entry: ArticleDraftDiffEntry;
     accepted: boolean;
@@ -97,6 +99,7 @@ export function BoardArticleSplitPane({
   collabProvider = null,
   collabReadOnly = false,
   collabUser,
+  fullscreenInCompact = false,
   activeArticleDiff = null,
 }: BoardArticleSplitPaneProps) {
   const [dragging, setDragging] = useState(false);
@@ -145,21 +148,27 @@ export function BoardArticleSplitPane({
   return (
     <aside
       aria-label={t.splitArticlePane}
-      style={{ width: `${width}px` }}
-      className="fixed bottom-4 right-4 top-[72px] z-[55] flex max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl glass-panel"
+      style={fullscreenInCompact ? undefined : { width: `${width}px` }}
+      className={
+        fullscreenInCompact
+          ? 'relative z-[50] flex h-full w-full flex-col overflow-hidden bg-[color:var(--surface)]'
+          : 'fixed bottom-4 right-4 top-[72px] z-[50] flex max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl glass-panel'
+      }
     >
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        onPointerDown={(e) => {
-          e.preventDefault();
-          dragStartRef.current = { startX: e.clientX, startWidth: width };
-          setDragging(true);
-        }}
-        className="absolute inset-y-0 left-0 z-10 flex w-2.5 cursor-col-resize items-center justify-center opacity-0 transition-opacity hover:opacity-100"
-      >
-        <GripVertical size={12} className="text-slate-400" />
-      </div>
+      {!fullscreenInCompact ? (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            dragStartRef.current = { startX: e.clientX, startWidth: width };
+            setDragging(true);
+          }}
+          className="absolute inset-y-0 left-0 z-10 flex w-2.5 cursor-col-resize items-center justify-center opacity-0 transition-opacity hover:opacity-100"
+        >
+          <GripVertical size={12} className="text-slate-400" />
+        </div>
+      ) : null}
 
       <header className="flex items-center justify-between gap-2 border-b border-slate-200/70 px-3.5 py-2.5 dark:border-slate-800">
         {activeArticleDiff ? (

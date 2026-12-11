@@ -20,6 +20,8 @@ export type ViewportFollowBannerProps = {
   /** Called when user clicks the exit capsule or presses Escape. */
   onStopFollowing: () => void;
   t: Messages;
+  /** Render inside Slot 2 in-flow bar on compact viewports (<1024px) instead of fixed pill. */
+  inFlow?: boolean;
   className?: string;
 };
 
@@ -27,6 +29,7 @@ export function ViewportFollowBanner({
   followedCollaborator,
   onStopFollowing,
   t,
+  inFlow = false,
   className,
 }: ViewportFollowBannerProps) {
   useEffect(() => {
@@ -52,6 +55,38 @@ export function ViewportFollowBanner({
   );
   const isAgent = followedCollaborator.actorType === 'mcp_agent';
 
+  if (inFlow) {
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        data-slot="viewport-follow-banner"
+        data-in-flow="true"
+        className={cn(
+          'relative z-[50] flex min-h-9 w-full shrink-0 items-center justify-between gap-2 border-b border-[color:var(--line)] px-3 py-1 text-xs font-semibold text-slate-900 dark:text-slate-100',
+          className,
+        )}
+        style={{ backgroundColor: hexToRgba(color, 0.1) }}
+      >
+        <span className="flex min-w-0 items-center gap-1.5">
+          <Eye size={13} style={{ color }} className="shrink-0" />
+          <span className="truncate font-bold">
+            {t.collabFollowingBanner(followedCollaborator.displayName)}
+          </span>
+        </span>
+        <button
+          type="button"
+          onClick={onStopFollowing}
+          aria-label={`${t.collabFollowingBanner(followedCollaborator.displayName)} · ${t.collabClickOrEscToExit}`}
+          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-[color:var(--line-strong)] bg-white/85 px-2.5 text-[11px] font-bold text-slate-700 dark:bg-slate-900/85 dark:text-slate-200"
+        >
+          <span>{t.collabStopFollowing}</span>
+          <X size={12} />
+        </button>
+      </div>
+    );
+  }
+
   return (
     <>
       {/* Gentle non-blocking viewport perimeter highlight */}
@@ -70,7 +105,7 @@ export function ViewportFollowBanner({
         aria-live="polite"
         data-slot="viewport-follow-banner"
         className={cn(
-          'pointer-events-none fixed left-1/2 top-[72px] z-[60] -translate-x-1/2',
+          'pointer-events-none fixed left-1/2 top-[72px] z-[50] -translate-x-1/2',
           className,
         )}
       >

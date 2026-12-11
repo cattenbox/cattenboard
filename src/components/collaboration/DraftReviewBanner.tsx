@@ -29,6 +29,8 @@ export type DraftReviewBannerProps = {
   subtitle?: string;
   t: Messages;
   onExit: () => void;
+  /** Render compact full-width in-flow bar for Slot 2 (<1024px) instead of fixed overlay. */
+  inFlow?: boolean;
   className?: string;
 };
 
@@ -89,9 +91,44 @@ export function DraftReviewBanner({
   subtitle,
   t,
   onExit,
+  inFlow = false,
   className,
 }: DraftReviewBannerProps) {
   const layoutBadge = parseLayoutReportBadge(layoutReport);
+
+  if (inFlow) {
+    return (
+      <div
+        role="region"
+        aria-label={mode === 'version' ? t.versionDiffPreviewTitle : t.draftReviewModeTitle}
+        data-slot="draft-review-banner"
+        data-in-flow="true"
+        className={cn(
+          'relative z-[50] flex min-h-9 w-full shrink-0 items-center justify-between gap-2 border-b border-[color:var(--line)] bg-[color:var(--theme-soft)] px-3 py-1 text-xs font-semibold text-slate-900 dark:text-slate-100',
+          className,
+        )}
+      >
+        <div className="flex min-w-0 items-center gap-1.5">
+          <GitPullRequest size={13} className="shrink-0 text-[color:var(--theme)]" />
+          <span className="truncate font-bold text-[color:var(--theme)]">
+            {title || (mode === 'version' ? t.versionDiffPreviewTitle : t.draftReviewModeTitle)}
+          </span>
+          <span className="shrink-0 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+            · +{summary.added}/~{summary.modified}/-{summary.deleted}
+          </span>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          className="h-7 shrink-0 rounded-full border-[rgba(var(--theme-rgb),0.3)] bg-white/80 px-2.5 text-[11px] font-bold text-[color:var(--theme)] dark:bg-slate-900/80"
+          onClick={onExit}
+        >
+          {t.draftReviewModeExit}
+        </Button>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -99,7 +136,7 @@ export function DraftReviewBanner({
       aria-label={mode === 'version' ? t.versionDiffPreviewTitle : t.draftReviewModeTitle}
       data-slot="draft-review-banner"
       className={cn(
-        'pointer-events-auto fixed left-1/2 top-[72px] z-[58] flex max-w-[calc(100vw-32px)] -translate-x-1/2 flex-wrap items-center gap-2.5 rounded-xl glass-strong border border-[color:var(--line-strong)] px-3.5 py-2 shadow-[0_8px_32px_rgba(15,23,42,0.08)]',
+        'pointer-events-auto fixed left-1/2 top-[72px] z-[50] flex max-w-[calc(100vw-32px)] -translate-x-1/2 flex-wrap items-center gap-2.5 rounded-xl glass-strong border border-[color:var(--line-strong)] px-3.5 py-2 shadow-[0_8px_32px_rgba(15,23,42,0.08)]',
         className,
       )}
     >

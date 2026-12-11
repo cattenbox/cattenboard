@@ -134,7 +134,7 @@ export function Inspector({ selectedShapes, style: defaultStyle, t, shapeCount, 
   );
 
   return (
-    <aside aria-labelledby="board-inspector-heading" className="fixed right-4 top-[104px] z-50 grid max-h-[calc(100vh-130px)] w-[290px] gap-4.5 overflow-auto rounded-xl p-4 max-[1050px]:hidden glass-panel">
+    <aside aria-labelledby="board-inspector-heading" className="fixed right-4 top-[104px] z-[50] grid max-h-[calc(100vh-130px)] w-[290px] gap-4.5 overflow-auto rounded-xl p-4 max-[1279px]:hidden glass-panel">
       
       {/* Header Info */}
       <div className="flex items-center justify-between border-b border-slate-150 dark:border-slate-800/60 pb-3">

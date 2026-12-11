@@ -21,6 +21,7 @@ import {
   reportBrowserVisitOnce,
 } from './lib/attribution';
 import { applyThemeColor, getInitialThemeColor } from './components/ThemeToggle';
+import { WorkspaceViewportProvider } from './hooks/useWorkspaceViewport';
 import { getInitialLanguage } from './i18n';
 import { messages } from './i18n';
 import './tailwind.css';
@@ -217,7 +218,9 @@ createRoot(document.getElementById('root')!, {
 }).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <Root />
+      <WorkspaceViewportProvider>
+        <Root />
+      </WorkspaceViewportProvider>
     </QueryClientProvider>
   </StrictMode>,
 );
