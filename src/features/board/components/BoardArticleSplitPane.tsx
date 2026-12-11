@@ -9,6 +9,7 @@ import type {
   ArticleCollaborationHandle,
   BunWebSocketProvider,
 } from '@/features/collaboration';
+import { useWorkspaceViewport } from '@/hooks/useWorkspaceViewport';
 import type { Messages } from '@/i18n';
 import type { ToastKind } from '@/lib/notifications';
 import type { Language } from '@/types';
@@ -102,6 +103,8 @@ export function BoardArticleSplitPane({
   fullscreenInCompact = false,
   activeArticleDiff = null,
 }: BoardArticleSplitPaneProps) {
+  const viewport = useWorkspaceViewport();
+  const touchTargets = viewport.isTouch || viewport.isCompactWorkspace;
   const [dragging, setDragging] = useState(false);
   const dragStartRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const [collabHandle, setCollabHandle] = useState<ArticleCollaborationHandle | null>(null);
@@ -183,7 +186,9 @@ export function BoardArticleSplitPane({
             aria-label={t.articles}
             value={articleId}
             onChange={(e) => onSelectArticle(e.target.value)}
-            className="h-8 min-w-0 flex-1 truncate rounded-lg border border-slate-200/80 bg-white/80 px-2 text-xs font-bold text-slate-800 outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
+            className={`${
+              touchTargets ? 'h-11 text-base' : 'h-8 text-xs'
+            } min-w-0 flex-1 truncate rounded-lg border border-slate-200/80 bg-white/80 px-2 font-bold text-slate-800 outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100`}
           >
             {options.map((opt) => (
               <option key={opt.articleId} value={opt.articleId}>
@@ -199,6 +204,7 @@ export function BoardArticleSplitPane({
               type="button"
               variant="ghost"
               size="icon-sm"
+              className={touchTargets ? 'size-11' : undefined}
               title={t.newArticle}
               aria-label={t.newArticle}
               onClick={() => onSelectArticle(createArticleId())}
@@ -211,6 +217,7 @@ export function BoardArticleSplitPane({
               type="button"
               variant="ghost"
               size="icon-sm"
+              className={touchTargets ? 'size-11' : undefined}
               title={t.openInFullPage}
               aria-label={t.openInFullPage}
               onClick={() => onOpenFullPage(articleId)}
@@ -222,6 +229,7 @@ export function BoardArticleSplitPane({
             type="button"
             variant="ghost"
             size="icon-sm"
+            className={touchTargets ? 'size-11' : undefined}
             title={t.close}
             aria-label={t.close}
             onClick={activeArticleDiff ? activeArticleDiff.onCloseDiff : onClose}

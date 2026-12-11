@@ -10,7 +10,7 @@ export const publicArticleUsesTracingBeam = true;
 export const publicArticlePageClassName = 'h-screen overflow-y-auto bg-[#f7f8fa] px-5 py-10 text-slate-950';
 
 export const publicArticleSurfaceClassName = [
-  'text-base leading-7 text-slate-800',
+  'public-article-surface text-base leading-7 text-slate-800',
   '[&_h1]:mb-3 [&_h1]:mt-6 [&_h1]:text-3xl [&_h1]:font-black [&_h1]:text-slate-950',
   '[&_h2]:mb-3 [&_h2]:mt-6 [&_h2]:text-2xl [&_h2]:font-black [&_h2]:text-slate-950',
   '[&_h3]:mb-3 [&_h3]:mt-6 [&_h3]:text-xl [&_h3]:font-black [&_h3]:text-slate-950',
@@ -40,8 +40,8 @@ export const publicArticleSurfaceClassName = [
   '[&_.article-toggle]:my-4 [&_.article-toggle]:rounded-xl [&_.article-toggle]:border [&_.article-toggle]:border-slate-200 [&_.article-toggle]:bg-slate-50/70 [&_.article-toggle]:p-3',
   '[&_.article-toggle-summary]:cursor-pointer [&_.article-toggle-summary]:text-sm [&_.article-toggle-summary]:font-bold [&_.article-toggle-summary]:text-slate-900',
   '[&_.article-toggle-body]:mt-2 [&_.article-toggle-body]:border-l-2 [&_.article-toggle-body]:border-slate-200 [&_.article-toggle-body]:pl-4',
-  '[&_.article-columns]:my-5 [&_.article-columns]:grid [&_.article-columns]:grid-cols-2 [&_.article-columns]:gap-4 max-[680px]:[&_.article-columns]:grid-cols-1',
-  '[&_.article-columns[data-col-count="3"]]:grid-cols-3 [&_.article-columns[data-col-count="4"]]:grid-cols-4',
+  '[&_.article-columns]:my-5 [&_.article-columns]:grid [&_.article-columns]:grid-cols-2 [&_.article-columns]:gap-4 max-[680px]:[&_.article-columns]:!grid-cols-1',
+  '[&_.article-columns[data-col-count="2"]]:grid-cols-2 [&_.article-columns[data-col-count="3"]]:grid-cols-3 [&_.article-columns[data-col-count="4"]]:grid-cols-4 max-[680px]:[&_.article-columns[data-col-count="2"]]:!grid-cols-1 max-[680px]:[&_.article-columns[data-col-count="3"]]:!grid-cols-1 max-[680px]:[&_.article-columns[data-col-count="4"]]:!grid-cols-1',
   '[&_.article-column]:min-w-0 [&_.article-column]:rounded-xl [&_.article-column]:border [&_.article-column]:border-slate-200/80 [&_.article-column]:bg-slate-50/40 [&_.article-column]:p-3',
   '[&_.article-board-embed]:my-4 [&_.article-board-embed]:grid [&_.article-board-embed]:grid-cols-[120px_minmax(0,1fr)] [&_.article-board-embed]:gap-4 [&_.article-board-embed]:rounded-lg [&_.article-board-embed]:border [&_.article-board-embed]:border-slate-200 [&_.article-board-embed]:bg-white [&_.article-board-embed]:p-3 [&_.article-board-embed]:shadow-sm',
   '[&_.article-board-embed-preview]:h-20 [&_.article-board-embed-preview]:rounded-lg [&_.article-board-embed-preview]:bg-slate-100 [&_.article-board-embed-content]:grid [&_.article-board-embed-content]:content-center [&_.article-board-embed-content]:gap-1',
@@ -108,7 +108,7 @@ export function PublicArticleView({ apiEndpoint, shareId, t }: PublicArticleView
 
   return (
     <main ref={scrollContainerRef} className={publicArticlePageClassName}>
-      <article className="mx-auto w-[min(860px,100%)] rounded-lg border border-slate-200 bg-white p-6 shadow-sm md:p-10">
+      <article className="mx-auto w-[min(860px,100%)] overflow-x-hidden rounded-lg border border-slate-200 bg-white p-6 shadow-sm md:p-10">
         <div className="mb-8 flex items-center justify-between gap-4 border-b border-slate-200 pb-4">
           <span className="text-xs font-black uppercase tracking-[0.18em] text-slate-500">Cattenbox</span>
           <div className="flex items-center gap-3 text-xs font-semibold text-slate-500">

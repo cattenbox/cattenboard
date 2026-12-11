@@ -21,7 +21,7 @@ import { TableRow } from '@tiptap/extension-table-row';
 import { TextStyle } from '@tiptap/extension-text-style';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import { Check, CheckSquare, ChevronRight, ClipboardCopy, Code2, Columns2, Copy, Download, FolderOpen, Heading1, Heading2, Heading3, ImagePlus, List as ListIcon, ListOrdered, Maximize2, MessageSquare, Minimize2, Minus, Pilcrow, Quote, Save, Search, Share2, Sparkles, Table2, X } from 'lucide-react';
+import { Check, CheckSquare, ChevronRight, ClipboardCopy, Code2, Columns2, Copy, Download, FolderOpen, Heading1, Heading2, Heading3, ImagePlus, List as ListIcon, ListOrdered, ListTree, Maximize2, MessageSquare, Minimize2, Minus, Pilcrow, Quote, Save, Search, Share2, Sparkles, Table2, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Extension, type JSONContent } from '@tiptap/core';
 import { Plugin } from '@tiptap/pm/state';
@@ -42,14 +42,20 @@ import { canApplyRewrite, countArticleWords, estimateReadingMinutes, mapRewriteR
 import { filterSlashCommands, nextSlashIndex, slashMenuKeyAction } from '../slashCommands';
 import type { ArticleLibraryProps } from '../types';
 import { useDismiss } from '../useDismiss';
-import { ArticleBlockHandle } from './ArticleBlockHandle';
+import { useWorkspaceViewport } from '@/hooks/useWorkspaceViewport';
+import { ArticleBlockHandle, resolveFocusedTopLevelBlockIndex, resolveTopLevelBlockAtIndex } from './ArticleBlockHandle';
 import { ArticleBubbleMenu } from './ArticleBubbleMenu';
 import { ArticleFindReplaceBar } from './ArticleFindReplaceBar';
 import { ArticleLinkPopover, articleLinkPopoverWidth } from './ArticleLinkPopover';
-import { ArticleOutlinePanel } from './ArticleOutlinePanel';
+import { ArticleOutlineDrawer, ArticleOutlinePanel } from './ArticleOutlinePanel';
 import { ArticleRewritePreview, articleRewritePreviewMaxHeight, articleRewritePreviewWidth } from './ArticleRewritePreview';
 import { ArticleEditorSkeleton } from './ArticleSkeletons';
 import { ArticleTableToolbar } from './ArticleTableToolbar';
+import {
+  ArticleTouchKeyboardBar,
+  computeKeyboardAvoidingCardStyle,
+  shouldUseTouchArticleWriting,
+} from './ArticleTouchKeyboardBar';
 
 const articleEditorSurfaceClassName = [
   'min-h-[420px] text-base leading-7 text-slate-800 outline-none',
@@ -154,6 +160,10 @@ export function ArticleEditor({
 }: Pick<ArticleLibraryProps, 'articleId' | 'authEnabled' | 'apiEndpoint' | 'language' | 'onNotify' | 't' | 'onOpenBoard' | 'onUsageLimitExceeded'> & ArticleEditorExtraProps) {
   const { getToken, isSignedIn, orgId } = useAppAuth();
   const { workspaceId: globalWorkspaceId, registerArticleImageInserter } = useAppContext();
+  const viewport = useWorkspaceViewport();
+  const isTouchWriting = shouldUseTouchArticleWriting(viewport);
+  const [editorFocused, setEditorFocused] = useState(false);
+  const [outlineDrawerOpen, setOutlineDrawerOpen] = useState(false);
   const isCollabMode = Boolean(collabHandle);
   const titleInputRef = useRef<HTMLTextAreaElement>(null);
   const seededDraftKeyRef = useRef<string | null>(null);
@@ -321,6 +331,12 @@ export function ArticleEditor({
     onSelectionUpdate: ({ editor: currentEditor }) => {
       updateSlashMenu(currentEditor);
     },
+    onFocus: () => {
+      setEditorFocused(true);
+    },
+    onBlur: () => {
+      setEditorFocused(false);
+    },
   });
 
   const updateSlashMenu = (currentEditor = editor) => {
@@ -360,11 +376,43 @@ export function ArticleEditor({
     });
   };
 
+  const openSlashMenuFromToolbar = () => {
+    if (!editor) return;
+    if (slashMenu.open) {
+      setSlashMenu(closedSlashMenu);
+      return;
+    }
+    const { from } = editor.state.selection;
+    let nextX = 12;
+    let nextY = 80;
+    try {
+      const coords = editor.view.coordsAtPos(from);
+      const margin = 12;
+      nextX = Math.min(Math.max(coords.left, margin), window.innerWidth - slashMenuWidth - margin);
+      const opensUp = coords.bottom + margin + slashMenuMaxHeight > window.innerHeight;
+      nextY = opensUp
+        ? Math.max(margin, coords.top - slashMenuMaxHeight - 8)
+        : Math.min(coords.bottom + 8, window.innerHeight - margin);
+    } catch {
+      // Fallback to default coordinates
+    }
+    setSlashMenu({
+      open: true,
+      from,
+      query: '',
+      x: nextX,
+      y: nextY,
+    });
+  };
+
   const runSlashCommand = (command: SlashCommand) => {
     if (!editor || !slashMenu.open) return;
 
     const to = editor.state.selection.from;
-    let chain = editor.chain().focus().deleteRange({ from: slashMenu.from, to });
+    let chain = editor.chain().focus();
+    if (slashMenu.from < to) {
+      chain = chain.deleteRange({ from: slashMenu.from, to });
+    }
 
     if (command === 'ai') {
       chain.run();
@@ -968,16 +1016,33 @@ export function ArticleEditor({
     return editor.state.doc.textBetween(from, to, '\n');
   };
 
-  const optimizeSelection = async () => {
+  const optimizeSelection = async (explicitRange?: { from: number; to: number }) => {
     if (!endpoint || !editor) {
       onNotify?.(t.noDatabase, 'error');
       return;
     }
 
-    const { from, to, empty } = editor.state.selection;
-    const selectedText = editor.state.doc.textBetween(from, to, '\n').trim();
+    let from = explicitRange?.from ?? editor.state.selection.from;
+    let to = explicitRange?.to ?? editor.state.selection.to;
+    let selectedText = editor.state.doc.textBetween(from, to, '\n').trim();
 
-    if (empty || !selectedText) {
+    // In touch writing mode, allow rewriting the focused paragraph block with zero manual drag-selection
+    if ((!selectedText || from === to) && !explicitRange && isTouchWriting) {
+      const blockIdx = resolveFocusedTopLevelBlockIndex(editor);
+      const blockRange = blockIdx >= 0 ? resolveTopLevelBlockAtIndex(editor, blockIdx) : null;
+      if (blockRange && blockRange.nodeSize >= 2) {
+        const blockFrom = blockRange.pos + 1;
+        const blockTo = blockRange.pos + blockRange.nodeSize - 1;
+        const blockText = editor.state.doc.textBetween(blockFrom, blockTo, '\n').trim();
+        if (blockText) {
+          from = blockFrom;
+          to = blockTo;
+          selectedText = blockText;
+        }
+      }
+    }
+
+    if (from >= to || !selectedText) {
       onNotify?.(t.noTextSelection, 'warning');
       return;
     }
@@ -1037,6 +1102,16 @@ export function ArticleEditor({
     }
   };
 
+  const handleAiRewriteBlock = (blockIndex: number) => {
+    if (!editor) return;
+    const blockRange = resolveTopLevelBlockAtIndex(editor, blockIndex);
+    if (!blockRange || blockRange.nodeSize < 2) return;
+    void optimizeSelection({
+      from: blockRange.pos + 1,
+      to: blockRange.pos + blockRange.nodeSize - 1,
+    });
+  };
+
   const acceptRewrite = () => {
     if (!editor || !rewritePreview) return;
 
@@ -1052,10 +1127,45 @@ export function ArticleEditor({
     onNotify?.(t.textOptimized, 'success');
   };
 
+  const insertRewriteBelow = () => {
+    if (!editor || !rewritePreview) return;
+    const { text } = rewritePreview;
+    const range = rewriteRangeRef.current;
+    rewriteRangeRef.current = null;
+    setRewritePreview(null);
+    const insertPos = range ? Math.min(range.to + 1, editor.state.doc.content.size) : editor.state.doc.content.size;
+    editor
+      .chain()
+      .focus()
+      .insertContentAt(
+        insertPos,
+        text.includes('\n')
+          ? textToArticleBlocks(text)
+          : { type: 'paragraph', content: [{ type: 'text', text }] },
+      )
+      .run();
+    onNotify?.(t.textOptimized, 'success');
+  };
+
+  const regenerateRewrite = () => {
+    const range = rewriteRangeRef.current;
+    if (!range) return;
+    void optimizeSelection(range);
+  };
+
   const discardRewrite = () => {
     rewriteRangeRef.current = null;
     setRewritePreview(null);
     editor?.commands.focus();
+  };
+
+  const dismissTouchKeyboard = () => {
+    setSlashMenu(closedSlashMenu);
+    setLinkPopover(null);
+    rewriteRangeRef.current = null;
+    setRewritePreview(null);
+    editor?.commands.blur();
+    setEditorFocused(false);
   };
 
   useEffect(() => {
@@ -1407,22 +1517,52 @@ export function ArticleEditor({
     onConvertSelectionToDiagram(plainText);
   };
 
+  const keyboardAvoidingPopovers =
+    viewport.isCompactWorkspace || (viewport.isTouch && (viewport.isKeyboardOpen || editorFocused));
+  const showTouchKeyboardBar = Boolean(
+    editor && !articleLoading && isTouchWriting && editorFocused && !collabReadOnly,
+  );
+  const slashMenuStyle = computeKeyboardAvoidingCardStyle(keyboardAvoidingPopovers, {
+    x: slashMenu.x,
+    y: slashMenu.y,
+    width: 280,
+    maxHeight: 360,
+  });
+
   const fullPageGridClass = widePage
     ? 'grid min-h-[calc(100vh-150px)] w-full grid-cols-[auto_minmax(0,1180px)_192px] items-start justify-center gap-4 p-0 max-[1280px]:grid-cols-[minmax(0,1180px)_192px] max-[1100px]:grid-cols-1'
     : 'grid min-h-[calc(100vh-150px)] w-full grid-cols-[auto_minmax(0,860px)_192px] items-start justify-center gap-4 p-0 max-[1280px]:grid-cols-[minmax(0,860px)_192px] max-[1100px]:grid-cols-1';
 
   return (
-    <section className={compactMode ? 'flex flex-col gap-3 p-0' : fullPageGridClass}>
+    <section
+      className={compactMode ? 'flex flex-col gap-3 p-0' : fullPageGridClass}
+      style={
+        showTouchKeyboardBar
+          ? { paddingBottom: 'calc(var(--keyboard-inset, 0px) + var(--kb-accessory-h, 44px) + 28px)' }
+          : undefined
+      }
+    >
       {!compactMode ? (
         <ArticleOutlinePanel
           headings={headings}
           wordCount={wordCount}
           open={outlineOpen}
+          drawerOpen={outlineDrawerOpen}
           onToggleOpen={toggleOutlineOpen}
+          onDrawerOpenChange={setOutlineDrawerOpen}
           onSelectHeading={scrollToEditorHeading}
           t={t}
         />
-      ) : null}
+      ) : (
+        <ArticleOutlineDrawer
+          headings={headings}
+          wordCount={wordCount}
+          open={outlineDrawerOpen}
+          onClose={() => setOutlineDrawerOpen(false)}
+          onSelectHeading={scrollToEditorHeading}
+          t={t}
+        />
+      )}
 
       <div
         className={
@@ -1433,7 +1573,14 @@ export function ArticleEditor({
         aria-busy={articleLoading}
       >
         {articleLoading ? <ArticleEditorSkeleton /> : null}
-        <div ref={surfaceWrapperRef} className={articleLoading ? 'hidden' : `relative ${compactMode ? '' : 'min-[681px]:pl-12'}`}>
+        <div
+          ref={surfaceWrapperRef}
+          className={
+            articleLoading
+              ? 'hidden'
+              : `relative ${isTouchWriting ? 'pl-9' : compactMode ? '' : 'min-[681px]:pl-12'}`
+          }
+        >
           {editor && findReplaceOpen && !articleLoading ? (
             <ArticleFindReplaceBar
               editor={editor}
@@ -1472,17 +1619,18 @@ export function ArticleEditor({
               }
             }}
           />
-          {editor && !compactMode && !articleLoading ? (
+          {editor && (!compactMode || isTouchWriting) && !articleLoading ? (
             <ArticleBlockHandle
               editor={editor}
               surfaceWrapperRef={surfaceWrapperRef}
               disabled={toolbarDisabled}
+              onAiRewriteBlock={handleAiRewriteBlock}
               t={t}
             />
           ) : null}
           {editor ? <EditorContent editor={editor} /> : null}
         </div>
-        {editor && !articleLoading ? (
+        {editor && !articleLoading && !isTouchWriting ? (
           <ArticleBubbleMenu
             activeHighlightColor={activeHighlightColor}
             activeTextColor={activeTextColor}
@@ -1490,12 +1638,25 @@ export function ArticleEditor({
             editor={editor}
             t={t}
             toolbarDisabled={toolbarDisabled}
-            onOptimizeSelection={optimizeSelection}
+            onOptimizeSelection={() => void optimizeSelection()}
             onSetSelectedLink={setSelectedLink}
             onSendSelectionToCanvas={onSendSelectionToCanvas ? handleSendSelectionToCanvas : undefined}
             onConvertSelectionToDiagram={onConvertSelectionToDiagram ? handleConvertSelectionToDiagram : undefined}
             setColorMenuOpen={setColorMenuOpen}
             setImageInsertOpen={setImageInsertOpen}
+          />
+        ) : null}
+        {editor && showTouchKeyboardBar ? (
+          <ArticleTouchKeyboardBar
+            editor={editor}
+            visible={showTouchKeyboardBar}
+            disabled={toolbarDisabled}
+            t={t}
+            onOpenSlashMenu={openSlashMenuFromToolbar}
+            onAiRewrite={() => void optimizeSelection()}
+            onOpenImageInsert={() => setImageInsertOpen(true)}
+            onOpenLinkPopover={setSelectedLink}
+            onDismissKeyboard={dismissTouchKeyboard}
           />
         ) : null}
         {linkPopover && !articleLoading ? (
@@ -1504,6 +1665,7 @@ export function ArticleEditor({
             hasLink={linkPopover.hasLink}
             x={linkPopover.x}
             y={linkPopover.y}
+            keyboardAvoiding={keyboardAvoidingPopovers}
             t={t}
             onApply={applySelectedLink}
             onRemove={removeSelectedLink}
@@ -1520,21 +1682,26 @@ export function ArticleEditor({
             suggestion={rewritePreview.text}
             x={rewritePreview.x}
             y={rewritePreview.y}
+            keyboardAvoiding={keyboardAvoidingPopovers}
+            regenerating={optimizing}
             t={t}
             onAccept={acceptRewrite}
+            onInsertBelow={insertRewriteBelow}
+            onRegenerate={regenerateRewrite}
             onDiscard={discardRewrite}
           />
         ) : null}
         {aiPromptOpen && !articleLoading ? (
-          <div ref={aiPromptRef} className="fixed left-1/2 top-28 z-[130] grid w-[min(520px,calc(100vw-40px))] -translate-x-1/2 gap-2 rounded-lg border border-slate-200 bg-white p-4 shadow-xl" role="dialog" aria-label={t.commandAiWrite}>
-            <div>
-              <Sparkles size={16} />
+          <div ref={aiPromptRef} className="fixed left-1/2 top-28 z-[120] grid w-[min(520px,calc(100vw-24px))] -translate-x-1/2 gap-2 rounded-xl border border-[color:var(--line-strong)] bg-[color:var(--surface)] p-4 shadow-xl" role="dialog" aria-label={t.commandAiWrite}>
+            <div className="flex items-center gap-2 text-sm font-extrabold text-[color:var(--ink)]">
+              <Sparkles size={16} className="text-[color:var(--theme)]" />
               <strong>{t.commandAiWrite}</strong>
             </div>
             <Textarea
               value={aiInstruction}
               placeholder={t.aiInstructionPlaceholder}
               autoFocus
+              className="text-base"
               onChange={(event) => setAiInstruction(event.target.value)}
               onKeyDown={(event) => {
                 if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
@@ -1543,11 +1710,11 @@ export function ArticleEditor({
                 }
               }}
             />
-            <div className="flex items-center gap-2">
-              <Button type="button" variant="outline" disabled={generatingContent} onClick={() => setAiPromptOpen(false)}>
+            <div className="flex items-center justify-end gap-2">
+              <Button type="button" variant="outline" className={isTouchWriting ? 'min-h-11 min-w-11' : undefined} disabled={generatingContent} onClick={() => setAiPromptOpen(false)}>
                 {t.close}
               </Button>
-              <Button type="button" disabled={generatingContent} onClick={() => void generateContent()}>
+              <Button type="button" className={isTouchWriting ? 'min-h-11 min-w-11' : undefined} disabled={generatingContent} onClick={() => void generateContent()}>
                 <Sparkles size={16} />
                 {generatingContent ? t.generatingContent : t.generateContent}
               </Button>
@@ -1559,11 +1726,11 @@ export function ArticleEditor({
             ref={boardPickerRef}
             role="dialog"
             aria-label={t.insertBoard}
-            className="fixed left-1/2 top-28 z-[130] grid w-[min(520px,calc(100vw-40px))] -translate-x-1/2 gap-2 rounded-lg border border-slate-200 bg-white p-2 shadow-xl"
+            className="fixed left-1/2 top-28 z-[120] grid w-[min(520px,calc(100vw-24px))] -translate-x-1/2 gap-2 rounded-xl border border-[color:var(--line-strong)] bg-[color:var(--surface)] p-2 shadow-xl"
           >
             <div className="flex items-center justify-between gap-2 px-2 pt-1">
-              <strong className="text-sm font-semibold text-slate-900">{t.insertBoard}</strong>
-              <Button type="button" variant="ghost" size="icon-sm" aria-label={t.close} title={t.close} onClick={() => setBoardPickerOpen(false)}>
+              <strong className="text-sm font-semibold text-slate-900 dark:text-slate-100">{t.insertBoard}</strong>
+              <Button type="button" variant="ghost" size="icon-sm" className={isTouchWriting ? 'size-11' : undefined} aria-label={t.close} title={t.close} onClick={() => setBoardPickerOpen(false)}>
                 <X size={14} />
               </Button>
             </div>
@@ -1582,13 +1749,15 @@ export function ArticleEditor({
         {slashMenu.open && !articleLoading ? (
           <div
             ref={slashMenuRef}
-            className="fixed z-[130] grid max-h-[360px] w-[280px] gap-2 overflow-auto rounded-lg border border-slate-200 bg-white p-2 shadow-xl"
-            style={{ left: slashMenu.x, top: slashMenu.y }}
+            data-slot="article-slash-menu"
+            data-keyboard-avoiding={keyboardAvoidingPopovers ? 'true' : 'false'}
+            className="fixed z-[120] grid gap-1.5 overflow-y-auto rounded-[14px] glass-strong border border-[color:var(--line-strong)] p-2 shadow-[0_8px_28px_rgba(15,23,42,0.12)]"
+            style={slashMenuStyle}
             role="listbox"
             aria-label={t.slashCommands}
           >
-            <div className="text-xs font-semibold text-slate-500">{t.slashCommands}</div>
-            {visibleSlashCommands.length === 0 ? <div className="px-2 py-3 text-sm text-slate-500">{t.slashNoResults}</div> : null}
+            <div className="px-2 pt-0.5 text-xs font-semibold text-[color:var(--muted-soft)]">{t.slashCommands}</div>
+            {visibleSlashCommands.length === 0 ? <div className="px-2 py-3 text-sm text-[color:var(--muted-soft)]">{t.slashNoResults}</div> : null}
             {visibleSlashCommands.map((command, index) => {
               const Icon = command.icon;
               const active = index === activeSlashIndex;
@@ -1599,7 +1768,7 @@ export function ArticleEditor({
                   variant="ghost"
                   role="option"
                   aria-selected={active}
-                  className={active ? `${articleCommandItemClassName} bg-slate-100` : articleCommandItemClassName}
+                  className={active ? `${articleCommandItemClassName} min-h-11 bg-[color:var(--theme-soft)]` : `${articleCommandItemClassName} min-h-11`}
                   onMouseDown={(event) => event.preventDefault()}
                   onMouseEnter={() => setSlashActiveIndex(index)}
                   onClick={() => runSlashCommand(command.id)}
@@ -1631,19 +1800,34 @@ export function ArticleEditor({
         className={
           compactMode
             ? 'order-first flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/70 bg-slate-50/80 px-3 py-2 dark:border-slate-800 dark:bg-slate-900/70'
-            : 'sticky top-6 z-20 grid w-48 grid-cols-1 gap-3 rounded-lg glass-subtle p-3 max-[1100px]:static max-[1100px]:order-first max-[1100px]:mx-auto max-[1100px]:w-[min(860px,100%)] max-[1100px]:grid-cols-[auto_auto_minmax(0,1fr)] max-[680px]:grid-cols-1'
+            : 'sticky top-6 z-[20] grid w-48 grid-cols-1 gap-3 rounded-lg glass-subtle p-3 max-[1100px]:static max-[1100px]:order-first max-[1100px]:mx-auto max-[1100px]:w-[min(860px,100%)] max-[1100px]:grid-cols-[auto_auto_minmax(0,1fr)] max-[680px]:grid-cols-1'
         }
         aria-label={t.articleActions}
       >
-        <div className="grid gap-1 max-[1100px]:col-span-3 max-[680px]:col-span-1">
-          <span className="text-xs font-black uppercase tracking-[0.16em] text-slate-500">{t.articleActions}</span>
-          <span className="min-h-4 text-xs font-semibold text-slate-500" aria-live="polite">
-            {saveStatusLabel}
-          </span>
-          {!articleLoading ? (
-            <span className="text-xs text-slate-500">
-              {t.wordCount(wordCount)} · {t.readingMinutes(readingMinutes)}
+        <div className="flex items-start justify-between gap-2 max-[1100px]:col-span-3 max-[680px]:col-span-1">
+          <div className="grid gap-1">
+            <span className="text-xs font-black uppercase tracking-[0.16em] text-slate-500">{t.articleActions}</span>
+            <span className="min-h-4 text-xs font-semibold text-slate-500" aria-live="polite">
+              {saveStatusLabel}
             </span>
+            {!articleLoading ? (
+              <span className="text-xs text-slate-500">
+                {t.wordCount(wordCount)} · {t.readingMinutes(readingMinutes)}
+              </span>
+            ) : null}
+          </div>
+          {!viewport.isDesktop || compactMode ? (
+            <button
+              type="button"
+              data-slot="article-outline-drawer-trigger"
+              title={t.articleOutlineDrawer}
+              aria-label={t.articleOutlineDrawer}
+              aria-expanded={outlineDrawerOpen}
+              onClick={() => setOutlineDrawerOpen((prev) => !prev)}
+              className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-[10px] border border-[color:var(--line)] bg-[color:var(--surface)] text-[color:var(--ink)] transition-transform active:scale-95 hover:border-[color:var(--theme)] hover:text-[color:var(--theme)]"
+            >
+              <ListTree size={18} />
+            </button>
           ) : null}
         </div>
         {!isCollabMode ? (
@@ -1699,7 +1883,7 @@ export function ArticleEditor({
       </aside>
 
       {shareConfirmOpen ? (
-        <div className="fixed inset-0 z-[150] grid place-items-center bg-slate-950/40 p-5" role="presentation" onMouseDown={() => !sharing && setShareConfirmOpen(false)}>
+        <div className="fixed inset-0 z-[140] grid place-items-center bg-slate-950/40 p-5" role="presentation" onMouseDown={() => !sharing && setShareConfirmOpen(false)}>
           <div className="grid w-[min(420px,100%)] gap-4 rounded-lg border border-slate-200 bg-white p-5 shadow-xl" role="dialog" aria-modal="true" aria-labelledby="share-article-title" onMouseDown={(event) => event.stopPropagation()}>
             <div className="grid gap-2">
               <div className="grid size-10 place-items-center rounded-full bg-[rgba(var(--theme-rgb),0.12)] text-[color:var(--theme)]">

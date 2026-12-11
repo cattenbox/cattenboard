@@ -1,13 +1,57 @@
 import { Check, MessageSquarePlus, Send, Trash2, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Textarea } from '@/components/ui/textarea';
+import { useWorkspaceViewport } from '@/hooks/useWorkspaceViewport';
 import type { Messages } from '@/i18n';
 import { useAppAuth } from '@/lib/appAuth';
 import { showToast } from '@/lib/notifications';
 import type { BoardCommentItem, BoardShape, Point } from '@/types';
 import type { BoardRole, CommentControlEvent } from '@/types/collaboration';
 import { getShapeBounds, hasBounds } from '../canvasGeometry';
+
+export const COMMENT_POPOVER_WIDTH = 304;
+const COMMENT_POPOVER_EST_HEIGHT = 320;
+
+export function computeClampedCommentPopoverPosition(params: {
+  pinScreenX: number;
+  pinScreenY: number;
+  popoverWidth?: number;
+  popoverHeight?: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  safeMargin?: number;
+  topInset?: number;
+  bottomInset?: number;
+}): { left: number; top: number; placedAbove: boolean } {
+  const width = params.popoverWidth ?? COMMENT_POPOVER_WIDTH;
+  const height = params.popoverHeight ?? COMMENT_POPOVER_EST_HEIGHT;
+  const margin = params.safeMargin ?? 12;
+  const topInset = params.topInset ?? 64;
+  const bottomInset = params.bottomInset ?? 72;
+  const gap = 10;
+
+  // Prefer placing to the right of pin, flip to left if overflowing right edge, then clamp strictly inside [margin, viewportWidth - width - margin]
+  const fitsRight = params.pinScreenX + 20 + width <= params.viewportWidth - margin;
+  const preferredLeft = fitsRight
+    ? params.pinScreenX + 16
+    : params.pinScreenX - width - 16;
+  const maxLeft = Math.max(margin, params.viewportWidth - width - margin);
+  const left = Math.round(Math.min(maxLeft, Math.max(margin, preferredLeft)));
+
+  const spaceBelow = params.viewportHeight - bottomInset - (params.pinScreenY + gap);
+  const spaceAbove = params.pinScreenY - gap - topInset;
+  const placedAbove = spaceBelow < height && spaceAbove >= spaceBelow;
+
+  const rawTop = placedAbove
+    ? params.pinScreenY - height - gap
+    : params.pinScreenY + gap;
+  const maxTop = Math.max(topInset, params.viewportHeight - height - bottomInset);
+  const top = Math.round(Math.min(maxTop, Math.max(topInset, rawTop)));
+
+  return { left, top, placedAbove };
+}
 
 export type CommentPinsLayerProps = {
   apiEndpoint?: string;
@@ -27,6 +71,12 @@ export type CommentPinsLayerProps = {
   visible?: boolean;
   placingComment?: boolean;
   onPlacingCommentChange?: (placing: boolean) => void;
+  /** Controlled toggle for showing resolved comments (managed via Topbar / Overflow Sheet, zero floating corner button). */
+  showResolved?: boolean;
+  onResolvedCountChange?: (count: number) => void;
+  /** Optional initial seed data for deterministic tests & previews. */
+  initialComments?: readonly BoardCommentItem[];
+  initialActiveCommentId?: string | null;
 };
 
 /**
@@ -85,7 +135,6 @@ type DraftPin = {
 };
 
 function findHitShapeId(shapes: readonly BoardShape[], worldPoint: Point): string | null {
-  // Search topmost non-frame shapes first, then frames
   for (let i = shapes.length - 1; i >= 0; i -= 1) {
     const shape = shapes[i];
     if (shape.type === 'frame' || !hasBounds(shape)) continue;
@@ -140,8 +189,13 @@ export function CommentPinsLayer({
   visible = true,
   placingComment = false,
   onPlacingCommentChange,
+  showResolved = false,
+  onResolvedCountChange,
+  initialComments,
+  initialActiveCommentId = null,
 }: CommentPinsLayerProps) {
   const { getToken, isSignedIn, userId, orgId } = useAppAuth();
+  const viewport = useWorkspaceViewport();
   const endpoint = apiEndpoint?.replace(/\/$/, '');
   const effectiveCanComment = canComment ?? Boolean(isSignedIn && boardId && !shareId);
   const effectiveCanDeleteAny =
@@ -177,15 +231,15 @@ export function CommentPinsLayer({
     return serialized ? `?${serialized}` : '';
   }, [boardOwnerId, safeCallerWorkspaceId, shareId, shareToken]);
 
-  const [comments, setComments] = useState<BoardCommentItem[]>([]);
-  const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
-  const [showResolved, setShowResolved] = useState(false);
+  const [comments, setComments] = useState<BoardCommentItem[]>(() =>
+    initialComments ? [...initialComments] : [],
+  );
+  const [activeCommentId, setActiveCommentId] = useState<string | null>(initialActiveCommentId);
   const [draftPin, setDraftPin] = useState<DraftPin | null>(null);
   const [draftBody, setDraftBody] = useState('');
   const [replyBody, setReplyBody] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  // Preserve relative offset between a comment pin and its target shape so live dragging moves the pin smoothly
   const shapeAnchorOffsetsRef = useRef<Map<string, { dx: number; dy: number }>>(new Map());
   const liveEventEpochRef = useRef(0);
   const deletedCommentIdsRef = useRef<Set<string>>(new Set());
@@ -338,12 +392,26 @@ export function CommentPinsLayer({
     }));
   }, [comments]);
 
+  const resolvedCount = useMemo(
+    () => rootThreads.filter((thread) => Boolean(thread.root.resolvedAt)).length,
+    [rootThreads],
+  );
+
+  useEffect(() => {
+    onResolvedCountChange?.(resolvedCount);
+  }, [onResolvedCountChange, resolvedCount]);
+
   const visibleThreads = useMemo(
     () =>
       showResolved
         ? rootThreads
         : rootThreads.filter((thread) => !thread.root.resolvedAt),
     [rootThreads, showResolved],
+  );
+
+  const activeThread = useMemo(
+    () => visibleThreads.find((thread) => thread.root.commentId === activeCommentId) ?? null,
+    [activeCommentId, visibleThreads],
   );
 
   const handleOverlayClick = (event: React.MouseEvent<HTMLDivElement>) => {
@@ -524,313 +592,477 @@ export function CommentPinsLayer({
     return null;
   }
 
-  const hasResolvedCount = rootThreads.some((thread) => Boolean(thread.root.resolvedAt));
+  const isTouchMode = viewport.isTouch || viewport.isCompactWorkspace;
 
-  return (
-    <div
-      className={`fixed inset-0 z-40 overflow-hidden ${
-        placingComment ? 'pointer-events-auto cursor-crosshair' : 'pointer-events-none'
-      }`}
-      onClick={handleOverlayClick}
-    >
-      {placingComment ? (
-        <div
-          className="pointer-events-auto fixed left-1/2 top-16 flex -translate-x-1/2 items-center gap-2 rounded-full glass-strong px-3.5 py-1.5 text-xs font-bold text-slate-800 dark:text-slate-100"
-          onClick={(event) => event.stopPropagation()}
-        >
-          <MessageSquarePlus size={14} className="text-[color:var(--theme)]" />
-          <span>{t.addCommentHint}</span>
-          {onPlacingCommentChange ? (
+  const renderThreadDetails = (
+    thread: { number: number; root: BoardCommentItem; replies: BoardCommentItem[] },
+    inBottomSheet: boolean,
+  ) => {
+    const { root, replies } = thread;
+    const canMutatePin = Boolean(isSignedIn && effectiveCanComment);
+    const canDeleteRoot = canDeleteCommentItem({
+      isSignedIn,
+      canComment: effectiveCanComment,
+      canDeleteAnyComment: effectiveCanDeleteAny,
+      userId,
+      authorUserId: root.authorUserId,
+    });
+    const iconBtnClass = inBottomSheet || isTouchMode ? 'size-11' : undefined;
+
+    return (
+      <>
+        <div className="flex shrink-0 items-start justify-between gap-2 border-b border-[color:var(--line)] pb-2">
+          <div className="grid min-w-0">
+            <span className="truncate text-sm font-extrabold">{root.authorName}</span>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              {new Date(root.createdAt).toLocaleString()}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-0.5">
+            {canMutatePin ? (
+              <Button
+                type="button"
+                variant={root.resolvedAt ? 'secondary' : 'ghost'}
+                size={inBottomSheet || isTouchMode ? 'icon' : 'icon-xs'}
+                className={iconBtnClass}
+                title={t.resolveComment}
+                aria-label={t.resolveComment}
+                onClick={() => void handlePatchComment(root, { resolved: !root.resolvedAt })}
+              >
+                <Check size={15} />
+              </Button>
+            ) : null}
+            {canDeleteRoot ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size={inBottomSheet || isTouchMode ? 'icon' : 'icon-xs'}
+                className={iconBtnClass}
+                aria-label={t.commandLabels.delete}
+                onClick={() => void handleDeleteComment(root.commentId)}
+              >
+                <Trash2 size={15} />
+              </Button>
+            ) : null}
             <Button
               type="button"
               variant="ghost"
-              size="icon-xs"
-              aria-label={t.cancel}
-              onClick={() => {
-                setDraftPin(null);
-                onPlacingCommentChange(false);
-              }}
+              size={inBottomSheet || isTouchMode ? 'icon' : 'icon-xs'}
+              className={iconBtnClass}
+              aria-label={t.close}
+              onClick={() => setActiveCommentId(null)}
             >
-              <X size={12} />
+              <X size={15} />
             </Button>
-          ) : null}
+          </div>
         </div>
-      ) : null}
 
-      {hasResolvedCount ? (
-        <div
-          className="pointer-events-auto fixed bottom-5 right-5 flex items-center gap-1.5"
-          onClick={(event) => event.stopPropagation()}
-        >
-          <button
-            type="button"
-            onClick={() => setShowResolved((prev) => !prev)}
-            className={`cursor-pointer rounded-full px-3 py-1.5 text-xs font-bold transition-colors glass-panel ${
-              showResolved ? 'text-[color:var(--theme)]' : 'text-slate-600 dark:text-slate-300'
-            }`}
-          >
-            {t.resolvedComments}
-          </button>
-        </div>
-      ) : null}
+        <div className={inBottomSheet ? 'min-h-0 flex-1 overflow-y-auto py-2' : ''}>
+          <p className="m-0 py-2 text-sm leading-relaxed whitespace-pre-wrap">{root.body}</p>
 
-      {visibleThreads.map(({ number, root, replies }) => {
-        const worldPos = resolveCommentWorldPosition(root);
-        const screenX = worldPos.x * scale + position.x;
-        const screenY = worldPos.y * scale + position.y;
-        const isOpen = activeCommentId === root.commentId;
-        const canMutatePin = Boolean(isSignedIn && effectiveCanComment);
-        const canDeleteRoot = canDeleteCommentItem({
-          isSignedIn,
-          canComment: effectiveCanComment,
-          canDeleteAnyComment: effectiveCanDeleteAny,
-          userId,
-          authorUserId: root.authorUserId,
-        });
+          <div className="flex items-center gap-1 pb-2">
+            {REACTIONS.map((emoji) => {
+              const active = root.reaction === emoji;
+              return (
+                <button
+                  key={emoji}
+                  type="button"
+                  disabled={!canMutatePin}
+                  onClick={() =>
+                    void handlePatchComment(root, {
+                      reaction: active ? null : emoji,
+                    })
+                  }
+                  className={`cursor-pointer rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                    inBottomSheet || isTouchMode
+                      ? 'flex min-h-11 min-w-11 items-center justify-center text-sm'
+                      : 'px-2 py-0.5 text-xs'
+                  } ${
+                    active
+                      ? 'bg-[rgba(var(--theme-rgb),0.16)] ring-1 ring-[color:var(--theme)]'
+                      : 'bg-slate-900/5 hover:bg-slate-900/10 dark:bg-white/10'
+                  }`}
+                >
+                  {emoji}
+                </button>
+              );
+            })}
+          </div>
 
-        return (
-          <div
-            key={root.commentId}
-            className="pointer-events-auto absolute"
-            style={{ transform: `translate3d(${screenX}px, ${screenY}px, 0)` }}
-            onClick={(event) => event.stopPropagation()}
-          >
-            <button
-              type="button"
-              onClick={() => {
-                setDraftPin(null);
-                setReplyBody('');
-                setActiveCommentId(isOpen ? null : root.commentId);
-              }}
-              aria-label={`${t.comments} #${number}`}
-              className={`group flex h-8 min-w-8 -translate-x-1/2 -translate-y-full cursor-pointer items-center justify-center gap-1 rounded-full rounded-bl-xs px-2 text-xs font-black transition-transform hover:scale-105 ${
-                root.resolvedAt
-                  ? 'glass-panel text-emerald-700 dark:text-emerald-300'
-                  : 'bg-[color:var(--theme)] text-white shadow-[0_8px_20px_rgba(var(--theme-rgb),0.28)]'
+          {replies.length > 0 ? (
+            <div
+              className={`grid gap-2 border-t border-[color:var(--line)] py-2 ${
+                inBottomSheet ? '' : 'max-h-40 overflow-y-auto'
               }`}
             >
-              <span>{number}</span>
-              <span className="text-[10px] font-bold opacity-85">
-                {getInitials(root.authorName)}
-              </span>
-              {root.reaction ? <span>{root.reaction}</span> : null}
-            </button>
-
-            {isOpen ? (
-              <div className="mt-2 w-76 rounded-xl glass-strong p-3.5 text-slate-900 dark:text-slate-100">
-                <div className="flex items-start justify-between gap-2 border-b border-[color:var(--line)] pb-2">
-                  <div className="grid min-w-0">
-                    <span className="truncate text-xs font-extrabold">{root.authorName}</span>
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {new Date(root.createdAt).toLocaleString()}
-                    </span>
+              {replies.map((reply) => {
+                const canDeleteReply = canDeleteCommentItem({
+                  isSignedIn,
+                  canComment: effectiveCanComment,
+                  canDeleteAnyComment: effectiveCanDeleteAny,
+                  userId,
+                  authorUserId: reply.authorUserId,
+                });
+                return (
+                  <div
+                    key={reply.commentId}
+                    className="rounded-lg bg-slate-900/4 p-2.5 text-xs dark:bg-white/6"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold">{reply.authorName}</span>
+                      {canDeleteReply ? (
+                        <button
+                          type="button"
+                          aria-label={t.commandLabels.delete}
+                          onClick={() => void handleDeleteComment(reply.commentId)}
+                          className={`flex cursor-pointer items-center justify-center text-slate-400 hover:text-rose-600 ${
+                            inBottomSheet || isTouchMode ? 'size-11 -mr-2' : 'size-6'
+                          }`}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      ) : null}
+                    </div>
+                    <p className="m-0 mt-1 leading-snug whitespace-pre-wrap">{reply.body}</p>
                   </div>
-                  <div className="flex items-center gap-1">
-                    {canMutatePin ? (
-                      <Button
-                        type="button"
-                        variant={root.resolvedAt ? 'secondary' : 'ghost'}
-                        size="icon-xs"
-                        title={t.resolveComment}
-                        aria-label={t.resolveComment}
-                        onClick={() =>
-                          void handlePatchComment(root, { resolved: !root.resolvedAt })
-                        }
-                      >
-                        <Check size={13} />
-                      </Button>
-                    ) : null}
-                    {canDeleteRoot ? (
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+
+        <div
+          className="shrink-0 border-t border-[color:var(--line)] pt-2.5"
+          style={
+            inBottomSheet
+              ? { paddingBottom: 'max(8px, var(--keyboard-inset, 0px), var(--safe-bottom, 0px))' }
+              : undefined
+          }
+        >
+          {!isSignedIn ? (
+            <p className="m-0 text-xs font-semibold text-slate-500 dark:text-slate-400">
+              {t.signInToComment}
+            </p>
+          ) : !effectiveCanComment ? (
+            <p className="m-0 text-xs font-semibold text-slate-500 dark:text-slate-400">
+              {t.collabRoleViewerNotice}
+            </p>
+          ) : (
+            <div className="flex items-end gap-1.5">
+              <Textarea
+                rows={2}
+                data-slot="comment-reply-textarea"
+                value={replyBody}
+                onChange={(event) => setReplyBody(event.target.value)}
+                placeholder={t.commentPlaceholder}
+                className={
+                  inBottomSheet || isTouchMode ? 'min-h-14 text-base' : 'min-h-14 text-xs'
+                }
+              />
+              <Button
+                type="button"
+                size={inBottomSheet || isTouchMode ? 'icon' : 'icon-sm'}
+                className={inBottomSheet || isTouchMode ? 'size-11 shrink-0' : undefined}
+                aria-label={t.postComment}
+                disabled={!replyBody.trim() || submitting}
+                onClick={() => void handleCreateComment(root)}
+              >
+                <Send size={15} />
+              </Button>
+            </div>
+          )}
+        </div>
+      </>
+    );
+  };
+
+  return (
+    <>
+      <div
+        data-slot="comment-pins-layer"
+        className={`fixed inset-0 z-[20] overflow-hidden ${
+          placingComment ? 'pointer-events-auto cursor-crosshair' : 'pointer-events-none'
+        }`}
+        onClick={handleOverlayClick}
+      >
+        {placingComment ? (
+          <div
+            className="pointer-events-auto fixed left-1/2 top-16 z-[60] flex -translate-x-1/2 items-center gap-2 rounded-full glass-strong px-3.5 py-1.5 text-xs font-bold text-slate-800 dark:text-slate-100"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <MessageSquarePlus size={14} className="text-[color:var(--theme)]" />
+            <span>{t.addCommentHint}</span>
+            {onPlacingCommentChange ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size={isTouchMode ? 'icon' : 'icon-xs'}
+                className={isTouchMode ? 'size-11 -mr-2' : undefined}
+                aria-label={t.cancel}
+                onClick={() => {
+                  setDraftPin(null);
+                  onPlacingCommentChange(false);
+                }}
+              >
+                <X size={14} />
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* Resolved comments filtering lives in Topbar / ⋯ Overflow Sheet (Spec §4.4). */}
+
+        {visibleThreads.map(({ number, root }) => {
+          const worldPos = resolveCommentWorldPosition(root);
+          const screenX = worldPos.x * scale + position.x;
+          const screenY = worldPos.y * scale + position.y;
+          const isOpen = activeCommentId === root.commentId;
+
+          return (
+            <div
+              key={root.commentId}
+              className="pointer-events-auto absolute"
+              style={{ transform: `translate3d(${screenX}px, ${screenY}px, 0)` }}
+              onClick={(event) => event.stopPropagation()}
+            >
+              <button
+                type="button"
+                data-slot="comment-pin-button"
+                data-comment-id={root.commentId}
+                onClick={() => {
+                  setDraftPin(null);
+                  setReplyBody('');
+                  setActiveCommentId(isOpen ? null : root.commentId);
+                }}
+                aria-label={`${t.comments} #${number}`}
+                className="group flex min-h-11 min-w-11 -translate-x-1/2 -translate-y-full cursor-pointer items-end justify-center pb-0.5 transition-transform hover:scale-105 active:scale-95"
+              >
+                <span
+                  className={`flex h-8 min-w-8 items-center justify-center gap-1 rounded-full rounded-bl-xs px-2 text-xs font-black ${
+                    root.resolvedAt
+                      ? 'glass-panel text-emerald-700 dark:text-emerald-300'
+                      : 'bg-[color:var(--theme)] text-white shadow-[0_8px_20px_rgba(var(--theme-rgb),0.28)]'
+                  }`}
+                >
+                  <span>{number}</span>
+                  <span className="text-[10px] font-bold opacity-85">
+                    {getInitials(root.authorName)}
+                  </span>
+                  {root.reaction ? <span>{root.reaction}</span> : null}
+                </span>
+              </button>
+            </div>
+          );
+        })}
+
+        {/* Draft pin marker on canvas */}
+        {draftPin ? (
+          <div
+            className="pointer-events-auto absolute"
+            style={{
+              transform: `translate3d(${draftPin.worldX * scale + position.x}px, ${
+                draftPin.worldY * scale + position.y
+              }px, 0)`,
+            }}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex size-7 -translate-x-1/2 -translate-y-full items-center justify-center rounded-full rounded-bl-xs bg-[color:var(--theme)] text-xs font-black text-white shadow-[0_8px_20px_rgba(var(--theme-rgb),0.28)]">
+              +
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      {/* Phone (<640px): 65dvh Comment Thread Bottom Sheet (z-120) */}
+      {viewport.isPhone && activeThread ? (
+        <Sheet open onOpenChange={(open) => { if (!open) setActiveCommentId(null); }}>
+          <SheetContent
+            side="bottom"
+            data-slot="comment-thread-sheet"
+            className="z-[120] flex h-[65dvh] flex-col overflow-hidden rounded-t-[22px] border-t border-[color:var(--line-strong)] bg-[color:var(--surface)] px-4 pt-3 text-[color:var(--ink)]"
+            overlayClassName="z-[120]"
+          >
+            <div className="mx-auto mb-2 h-1 w-9 shrink-0 rounded-full bg-slate-300 dark:bg-slate-700" />
+            <SheetHeader className="sr-only">
+              <SheetTitle>{t.commentThreadTitle(activeThread.number)}</SheetTitle>
+            </SheetHeader>
+            {renderThreadDetails(activeThread, true)}
+          </SheetContent>
+        </Sheet>
+      ) : null}
+
+      {/* Pad & Desktop (>=640px): 4-way viewport-clamped 304px Floating Popover (z-120) */}
+      {!viewport.isPhone && activeThread
+        ? (() => {
+            const worldPos = resolveCommentWorldPosition(activeThread.root);
+            const screenX = worldPos.x * scale + position.x;
+            const screenY = worldPos.y * scale + position.y;
+            const clamped = computeClampedCommentPopoverPosition({
+              pinScreenX: screenX,
+              pinScreenY: screenY,
+              popoverWidth: COMMENT_POPOVER_WIDTH,
+              popoverHeight: COMMENT_POPOVER_EST_HEIGHT,
+              viewportWidth: viewport.width || 1280,
+              viewportHeight: viewport.height || 800,
+            });
+            return (
+              <div
+                data-slot="comment-thread-popover"
+                data-clamped="true"
+                role="dialog"
+                aria-label={t.commentThreadTitle(activeThread.number)}
+                onClick={(event) => event.stopPropagation()}
+                style={{
+                  left: `${clamped.left}px`,
+                  top: `${clamped.top}px`,
+                  width: `${COMMENT_POPOVER_WIDTH}px`,
+                }}
+                className="pointer-events-auto fixed z-[120] rounded-xl glass-strong border border-[color:var(--line-strong)] p-3.5 text-slate-900 shadow-[0_8px_28px_rgba(15,23,42,0.12)] dark:text-slate-100"
+              >
+                {renderThreadDetails(activeThread, false)}
+              </div>
+            );
+          })()
+        : null}
+
+      {/* New Comment Composer (Phone Bottom Sheet z-120 / Pad & Desktop Clamped Popover z-120) */}
+      {draftPin ? (
+        viewport.isPhone ? (
+          <Sheet open onOpenChange={(open) => { if (!open) { setDraftPin(null); onPlacingCommentChange?.(false); } }}>
+            <SheetContent
+              side="bottom"
+              data-slot="comment-draft-sheet"
+              className="z-[120] rounded-t-[22px] border-t border-[color:var(--line-strong)] bg-[color:var(--surface)] px-4 pt-3"
+              overlayClassName="z-[120]"
+            >
+              <div className="mx-auto mb-2 h-1 w-9 rounded-full bg-slate-300 dark:bg-slate-700" />
+              <SheetHeader className="p-0 pb-2 text-left">
+                <SheetTitle className="text-sm font-extrabold">{t.placeCommentPin}</SheetTitle>
+              </SheetHeader>
+              <div
+                className="grid gap-2.5"
+                style={{ paddingBottom: 'max(16px, var(--keyboard-inset, 0px), var(--safe-bottom, 0px))' }}
+              >
+                {!isSignedIn ? (
+                  <p className="m-0 text-sm font-semibold text-slate-600 dark:text-slate-300">
+                    {t.signInToComment}
+                  </p>
+                ) : (
+                  <>
+                    <Textarea
+                      autoFocus
+                      rows={3}
+                      value={draftBody}
+                      onChange={(event) => setDraftBody(event.target.value)}
+                      placeholder={t.commentPlaceholder}
+                      className="text-base"
+                    />
+                    <div className="flex justify-end gap-2">
                       <Button
                         type="button"
                         variant="ghost"
-                        size="icon-xs"
-                        aria-label={t.commandLabels.delete}
-                        onClick={() => void handleDeleteComment(root.commentId)}
+                        className="min-h-11 min-w-11"
+                        onClick={() => {
+                          setDraftPin(null);
+                          onPlacingCommentChange?.(false);
+                        }}
                       >
-                        <Trash2 size={13} />
+                        {t.cancel}
                       </Button>
-                    ) : null}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label={t.close}
-                      onClick={() => setActiveCommentId(null)}
-                    >
-                      <X size={13} />
-                    </Button>
-                  </div>
-                </div>
-
-                <p className="m-0 py-2.5 text-sm leading-relaxed whitespace-pre-wrap">{root.body}</p>
-
-                <div className="flex items-center gap-1 pb-2">
-                  {REACTIONS.map((emoji) => {
-                    const active = root.reaction === emoji;
-                    return (
-                      <button
-                        key={emoji}
-                        type="button"
-                        disabled={!canMutatePin}
-                        onClick={() =>
-                          void handlePatchComment(root, {
-                            reaction: active ? null : emoji,
-                          })
-                        }
-                        className={`cursor-pointer rounded-full px-2 py-0.5 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                          active
-                            ? 'bg-[rgba(var(--theme-rgb),0.16)] ring-1 ring-[color:var(--theme)]'
-                            : 'bg-slate-900/5 hover:bg-slate-900/10 dark:bg-white/10'
-                        }`}
-                      >
-                        {emoji}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {replies.length > 0 ? (
-                  <div className="grid max-h-40 gap-2 overflow-y-auto border-t border-[color:var(--line)] py-2">
-                    {replies.map((reply) => {
-                      const canDeleteReply = canDeleteCommentItem({
-                        isSignedIn,
-                        canComment: effectiveCanComment,
-                        canDeleteAnyComment: effectiveCanDeleteAny,
-                        userId,
-                        authorUserId: reply.authorUserId,
-                      });
-                      return (
-                        <div
-                          key={reply.commentId}
-                          className="rounded-lg bg-slate-900/4 p-2 text-xs dark:bg-white/6"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold">{reply.authorName}</span>
-                            {canDeleteReply ? (
-                              <button
-                                type="button"
-                                aria-label={t.commandLabels.delete}
-                                onClick={() => void handleDeleteComment(reply.commentId)}
-                                className="cursor-pointer text-slate-400 hover:text-rose-600"
-                              >
-                                <Trash2 size={11} />
-                              </button>
-                            ) : null}
-                          </div>
-                          <p className="m-0 mt-1 leading-snug whitespace-pre-wrap">{reply.body}</p>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : null}
-
-                <div className="border-t border-[color:var(--line)] pt-2.5">
-                  {!isSignedIn ? (
-                    <p className="m-0 text-xs font-semibold text-slate-500 dark:text-slate-400">
-                      {t.signInToComment}
-                    </p>
-                  ) : !effectiveCanComment ? (
-                    <p className="m-0 text-xs font-semibold text-slate-500 dark:text-slate-400">
-                      {t.collabRoleViewerNotice}
-                    </p>
-                  ) : (
-                    <div className="flex items-end gap-1.5">
-                      <Textarea
-                        rows={2}
-                        value={replyBody}
-                        onChange={(event) => setReplyBody(event.target.value)}
-                        placeholder={t.commentPlaceholder}
-                        className="min-h-14 text-xs"
-                      />
                       <Button
                         type="button"
-                        size="icon-sm"
-                        aria-label={t.postComment}
-                        disabled={!replyBody.trim() || submitting}
-                        onClick={() => void handleCreateComment(root)}
+                        className="min-h-11 min-w-11"
+                        disabled={!draftBody.trim() || submitting}
+                        onClick={() => void handleCreateComment()}
                       >
-                        <Send size={13} />
+                        {t.postComment}
                       </Button>
                     </div>
-                  )}
-                </div>
+                  </>
+                )}
               </div>
-            ) : null}
-          </div>
-        );
-      })}
-
-      {draftPin ? (
-        <div
-          className="pointer-events-auto absolute"
-          style={{
-            transform: `translate3d(${draftPin.worldX * scale + position.x}px, ${
-              draftPin.worldY * scale + position.y
-            }px, 0)`,
-          }}
-          onClick={(event) => event.stopPropagation()}
-        >
-          <div className="flex size-7 -translate-x-1/2 -translate-y-full items-center justify-center rounded-full rounded-bl-xs bg-[color:var(--theme)] text-xs font-black text-white shadow-[0_8px_20px_rgba(var(--theme-rgb),0.28)]">
-            +
-          </div>
-          <div className="mt-2 w-72 rounded-xl glass-strong p-3.5">
-            {!isSignedIn ? (
-              <div className="grid gap-2">
-                <p className="m-0 text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  {t.signInToComment}
-                </p>
-                <div className="flex justify-end">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => {
-                      setDraftPin(null);
-                      onPlacingCommentChange?.(false);
-                    }}
-                  >
-                    {t.cancel}
-                  </Button>
-                </div>
+            </SheetContent>
+          </Sheet>
+        ) : (
+          (() => {
+            const clamped = computeClampedCommentPopoverPosition({
+              pinScreenX: draftPin.worldX * scale + position.x,
+              pinScreenY: draftPin.worldY * scale + position.y,
+              popoverWidth: 288,
+              popoverHeight: 180,
+              viewportWidth: viewport.width || 1280,
+              viewportHeight: viewport.height || 800,
+            });
+            return (
+              <div
+                data-slot="comment-draft-popover"
+                style={{
+                  left: `${clamped.left}px`,
+                  top: `${clamped.top}px`,
+                  width: '288px',
+                }}
+                onClick={(event) => event.stopPropagation()}
+                className="pointer-events-auto fixed z-[120] rounded-xl glass-strong border border-[color:var(--line-strong)] p-3.5 shadow-[0_8px_28px_rgba(15,23,42,0.12)]"
+              >
+                {!isSignedIn ? (
+                  <div className="grid gap-2">
+                    <p className="m-0 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      {t.signInToComment}
+                    </p>
+                    <div className="flex justify-end">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => {
+                          setDraftPin(null);
+                          onPlacingCommentChange?.(false);
+                        }}
+                      >
+                        {t.cancel}
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid gap-2">
+                    <Textarea
+                      autoFocus
+                      rows={3}
+                      value={draftBody}
+                      onChange={(event) => setDraftBody(event.target.value)}
+                      placeholder={t.commentPlaceholder}
+                      className={isTouchMode ? 'text-base' : 'text-xs'}
+                    />
+                    <div className="flex justify-end gap-1.5">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        className={isTouchMode ? 'min-h-11 min-w-11' : undefined}
+                        onClick={() => {
+                          setDraftPin(null);
+                          onPlacingCommentChange?.(false);
+                        }}
+                      >
+                        {t.cancel}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        className={isTouchMode ? 'min-h-11 min-w-11' : undefined}
+                        disabled={!draftBody.trim() || submitting}
+                        onClick={() => void handleCreateComment()}
+                      >
+                        {t.postComment}
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </div>
-            ) : (
-              <div className="grid gap-2">
-                <Textarea
-                  autoFocus
-                  rows={3}
-                  value={draftBody}
-                  onChange={(event) => setDraftBody(event.target.value)}
-                  placeholder={t.commentPlaceholder}
-                  className="text-sm"
-                />
-                <div className="flex items-center justify-end gap-1.5">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      setDraftPin(null);
-                      onPlacingCommentChange?.(false);
-                    }}
-                  >
-                    {t.cancel}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={!draftBody.trim() || submitting}
-                    onClick={() => void handleCreateComment()}
-                  >
-                    <Send size={13} />
-                    {t.postComment}
-                  </Button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
+            );
+          })()
+        )
       ) : null}
-    </div>
+    </>
   );
 }

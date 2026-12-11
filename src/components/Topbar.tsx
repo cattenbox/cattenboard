@@ -85,6 +85,9 @@ type TopbarProps = {
   onOpenVersionHistory?: () => void;
   onToggleComments?: () => void;
   commentsActive?: boolean;
+  showResolvedComments?: boolean;
+  resolvedCommentsCount?: number;
+  onToggleShowResolvedComments?: () => void;
   onOpenApiTokens?: () => void;
   parentBoardCrumb?: { boardId: string; name: string } | null;
   onNavigateParentBoard?: () => void;
@@ -139,6 +142,9 @@ export function Topbar({
   onOpenVersionHistory,
   onToggleComments,
   commentsActive = false,
+  showResolvedComments = false,
+  resolvedCommentsCount = 0,
+  onToggleShowResolvedComments,
   onOpenApiTokens,
   parentBoardCrumb,
   onNavigateParentBoard,
@@ -299,20 +305,40 @@ export function Topbar({
             ) : null}
           </div>
 
-          {onToggleComments ? (
+          {onToggleShowResolvedComments || onToggleComments ? (
             <button
               type="button"
+              data-slot="topbar-overflow-resolved-comments"
               onClick={() => {
-                onToggleComments();
+                if (onToggleShowResolvedComments) {
+                  onToggleShowResolvedComments();
+                } else {
+                  onToggleComments?.();
+                }
                 setOverflowSheetOpen(false);
               }}
               className="flex min-h-12 w-full items-center justify-between gap-3 px-3.5 text-left text-sm font-semibold text-[color:var(--ink)]"
             >
               <span className="flex items-center gap-2.5">
-                <MessageSquare size={18} className={commentsActive ? 'text-[color:var(--theme)]' : 'text-[color:var(--muted-soft)]'} />
-                <span>{t.mobileOverflowResolvedComments}</span>
+                <MessageSquare
+                  size={18}
+                  className={
+                    showResolvedComments || commentsActive
+                      ? 'text-[color:var(--theme)]'
+                      : 'text-[color:var(--muted-soft)]'
+                  }
+                />
+                <span>
+                  {onToggleShowResolvedComments
+                    ? t.showResolvedCommentsCount(resolvedCommentsCount)
+                    : t.mobileOverflowResolvedComments}
+                </span>
               </span>
-              <ChevronRight size={16} className="text-[color:var(--muted-soft)]" />
+              {showResolvedComments ? (
+                <Check size={16} className="text-[color:var(--theme)]" />
+              ) : (
+                <ChevronRight size={16} className="text-[color:var(--muted-soft)]" />
+              )}
             </button>
           ) : null}
 
@@ -694,6 +720,12 @@ export function Topbar({
                   {t.toggleComments}
                 </DropdownMenuItem>
               ) : null}
+              {onToggleShowResolvedComments ? (
+                <DropdownMenuItem className="min-h-10" onSelect={onToggleShowResolvedComments}>
+                  <Check size={15} className={showResolvedComments ? 'text-[color:var(--theme)]' : 'opacity-40'} />
+                  {t.showResolvedCommentsCount(resolvedCommentsCount)}
+                </DropdownMenuItem>
+              ) : null}
               {onOpenVersionHistory ? (
                 <DropdownMenuItem className="min-h-10" onSelect={onOpenVersionHistory}>
                   <History size={15} />
@@ -937,6 +969,12 @@ export function Topbar({
                 <DropdownMenuItem onSelect={onToggleComments}>
                   <MessageSquare size={15} className={commentsActive ? 'text-[color:var(--theme)]' : ''} />
                   {t.toggleComments}
+                </DropdownMenuItem>
+              ) : null}
+              {onToggleShowResolvedComments ? (
+                <DropdownMenuItem onSelect={onToggleShowResolvedComments}>
+                  <Check size={15} className={showResolvedComments ? 'text-[color:var(--theme)]' : 'opacity-40'} />
+                  {t.showResolvedCommentsCount(resolvedCommentsCount)}
                 </DropdownMenuItem>
               ) : null}
               {onOpenVersionHistory ? (

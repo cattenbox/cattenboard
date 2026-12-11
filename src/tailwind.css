@@ -487,5 +487,31 @@
     pointer-events: none;
     box-shadow: 0 4px 10px rgba(15, 23, 42, 0.18);
   }
+
+  /* Hide scrollbar while keeping touch momentum scrolling */
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* High-specificity mobile single-column collapse for public & embedded multi-column articles (Spec §4.4) */
+@media (max-width: 680px) {
+  .public-article-surface .article-columns,
+  .public-article-surface .article-columns[data-col-count="2"],
+  .public-article-surface .article-columns[data-col-count="3"],
+  .public-article-surface .article-columns[data-col-count="4"],
+  .public-article-surface [data-col-count="2"],
+  .public-article-surface [data-col-count="3"],
+  .public-article-surface [data-col-count="4"],
+  [data-col-count="2"].article-columns,
+  [data-col-count="3"].article-columns,
+  [data-col-count="4"].article-columns {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
 }
 

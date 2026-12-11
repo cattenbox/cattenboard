@@ -16,7 +16,9 @@ import {
   ReadonlySeatBanner,
   RemoteCursorsOverlay,
   ViewportFollowBanner,
+  type DraftDrawerSnap,
 } from '@/components/collaboration';
+import { ArticleDiffView } from '@/features/articles/components/ArticleDiffView';
 import { createArticleId } from '@/features/articles/articleContent';
 import { getFitViewport } from '@/features/board/canvasGeometry';
 import { getOrderedFrames } from '@/features/board/frames';
@@ -86,6 +88,9 @@ export function BoardWorkspacePage({
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
   const [phoneAiSheetOpen, setPhoneAiSheetOpen] = useState(false);
   const [compactViewMode, setCompactViewMode] = useState<CompactViewMode>('canvas');
+  const [draftDrawerSnap, setDraftDrawerSnap] = useState<DraftDrawerSnap>('peek');
+  const [showResolvedComments, setShowResolvedComments] = useState(false);
+  const [resolvedCommentsCount, setResolvedCommentsCount] = useState(0);
   const [desktopInspectorWidth, setDesktopInspectorWidth] = useState(0);
   const desktopInspectorContainerRef = useRef<HTMLDivElement>(null);
   const autoOpenedDraftRef = useRef<string | null>(null);
@@ -222,12 +227,19 @@ export function BoardWorkspacePage({
     [ctx, referencedArticles],
   );
 
-  // Sync compactViewMode when an article is opened from canvas on <1024px
+  // Sync compactViewMode when a regular article is opened from canvas on <1024px.
+  // Article diffs on <1024px open fullscreen ArticleDiffView (z-130) over canvas so returning lands back in DraftReviewDrawer half snap.
   useEffect(() => {
-    if (viewport.isCompactWorkspace && (ctx.splitArticleId || ctx.activeArticleDiff)) {
+    if (viewport.isCompactWorkspace && ctx.splitArticleId && !ctx.activeArticleDiff) {
       setCompactViewMode('article');
     }
   }, [viewport.isCompactWorkspace, ctx.splitArticleId, ctx.activeArticleDiff]);
+
+  useEffect(() => {
+    if (!ctx.draftReviewOpen) {
+      setDraftDrawerSnap('peek');
+    }
+  }, [ctx.draftReviewOpen]);
 
   const activeRightInset = useMemo(() => {
     if (viewport.isCompactWorkspace) return 0;
@@ -260,15 +272,59 @@ export function BoardWorkspacePage({
 
   const compactBottomOffsetPx = useMemo(() => {
     if (!viewport.isCompactWorkspace) return 0;
-    if (ctx.draftReviewOpen) return 72;
+    if (ctx.draftReviewOpen) return 68;
     if (viewport.isPhone) {
       if (phoneBottomSlot === 'locked-unlock-bar') return 56;
-      if (phoneBottomSlot === 'companion-dock' || phoneBottomSlot === 'selection-bar') return 60;
+      if (phoneBottomSlot === 'companion-dock' || phoneBottomSlot === 'selection-bar') return 64;
       return 12;
     }
     // pad-portrait
     return 66;
   }, [ctx.draftReviewOpen, phoneBottomSlot, viewport.isCompactWorkspace, viewport.isPhone]);
+
+  const hideCompactAiBar = Boolean(
+    viewport.isCompactWorkspace &&
+      (compactViewMode === 'article' ||
+        mobileInspectorOpen ||
+        phoneAiSheetOpen ||
+        Boolean(ctx.activeArticleDiff) ||
+        (ctx.draftReviewOpen && draftDrawerSnap !== 'peek')),
+  );
+
+  const handleToggleShowResolvedComments = useCallback(() => {
+    setShowResolvedComments((prev) => {
+      const next = !prev;
+      if (next && !ctx.commentsVisible) {
+        ctx.onToggleComments();
+      }
+      return next;
+    });
+  }, [ctx]);
+
+  const handleDiffKeepItem = useCallback(
+    (shapeId: string) => {
+      const match = ctx.activeDiffResult?.items.find((item) => item.shapeId === shapeId);
+      if (!ctx.selectedDiffShapeIds.has(shapeId)) {
+        ctx.onToggleDiffShapeIncluded(shapeId);
+      }
+      if (match?.kind === 'conflict') {
+        ctx.onResolveDiffConflict(shapeId, 'accept_draft');
+      }
+    },
+    [ctx],
+  );
+
+  const handleDiffRejectItem = useCallback(
+    (shapeId: string) => {
+      const match = ctx.activeDiffResult?.items.find((item) => item.shapeId === shapeId);
+      if (match?.kind === 'conflict') {
+        ctx.onResolveDiffConflict(shapeId, 'keep_main');
+      } else if (ctx.selectedDiffShapeIds.has(shapeId)) {
+        ctx.onToggleDiffShapeIncluded(shapeId);
+      }
+    },
+    [ctx],
+  );
 
   const handleTogglePlacingComment = useCallback(() => {
     if (!ctx.placingComment && !ctx.commentsVisible) {
@@ -386,6 +442,9 @@ export function BoardWorkspacePage({
       onOpenVersionHistory={ctx.onOpenVersionHistory}
       onToggleComments={ctx.onToggleComments}
       commentsActive={ctx.commentsVisible}
+      showResolvedComments={showResolvedComments}
+      resolvedCommentsCount={resolvedCommentsCount}
+      onToggleShowResolvedComments={handleToggleShowResolvedComments}
       onOpenApiTokens={ctx.onOpenApiTokens}
       parentBoardCrumb={ctx.parentBoardCrumb}
       onNavigateParentBoard={ctx.onNavigateParentBoard}
@@ -600,6 +659,8 @@ export function BoardWorkspacePage({
               visible={ctx.commentsVisible && !ctx.presenting}
               placingComment={ctx.placingComment && ctx.collabCanComment}
               onPlacingCommentChange={ctx.onPlacingCommentChange}
+              showResolved={showResolvedComments}
+              onResolvedCountChange={setResolvedCommentsCount}
             />
           </div>
         )}
@@ -705,11 +766,14 @@ export function BoardWorkspacePage({
             conflictResolutions={ctx.diffConflictResolutions}
             focusedShapeId={ctx.focusedDiffShapeId}
             viewport={{ x: ctx.position.x, y: ctx.position.y, scale: ctx.scale }}
+            canReview={ctx.canReviewDraft && !ctx.draftActionBusy}
             t={ctx.t}
             onSelectItem={(shapeId) => {
               const match = ctx.activeDiffResult?.items.find((item) => item.shapeId === shapeId);
               if (match) ctx.onFocusDiffShape(match);
             }}
+            onKeepItem={handleDiffKeepItem}
+            onRejectItem={handleDiffRejectItem}
           />
           <DraftReviewDrawer
             open={ctx.draftReviewOpen}
@@ -724,6 +788,9 @@ export function BoardWorkspacePage({
             focusedShapeId={ctx.focusedDiffShapeId}
             canReview={ctx.canReviewDraft}
             busy={ctx.draftActionBusy}
+            snap={draftDrawerSnap}
+            onSnapChange={setDraftDrawerSnap}
+            splitPaneOpen={Boolean(ctx.splitArticleId || ctx.activeArticleDiff)}
             t={ctx.t}
             onSelectDraft={(draftId) => ctx.onOpenDraftReview(draftId)}
             onToggleShapeIncluded={ctx.onToggleDiffShapeIncluded}
@@ -739,6 +806,31 @@ export function BoardWorkspacePage({
             onExit={ctx.onExitDraftReview}
           />
         </>
+      ) : null}
+
+      {/* <1024px Fullscreen ArticleDiffView (z-130) */}
+      {viewport.isCompactWorkspace && ctx.activeArticleDiff && !ctx.presenting ? (
+        <ArticleDiffView
+          fullscreen
+          entry={ctx.activeArticleDiff}
+          accepted={ctx.selectedDiffArticleIds.has(ctx.activeArticleDiff.articleId)}
+          canToggle={ctx.canReviewDraft && !ctx.draftActionBusy}
+          t={ctx.t}
+          onToggleAccepted={() =>
+            ctx.onToggleDiffArticleIncluded(ctx.activeArticleDiff!.articleId)
+          }
+          onAcceptAll={() => {
+            if (!ctx.selectedDiffArticleIds.has(ctx.activeArticleDiff!.articleId)) {
+              ctx.onToggleDiffArticleIncluded(ctx.activeArticleDiff!.articleId);
+            }
+            ctx.onCloseArticleDiff();
+            setDraftDrawerSnap('half');
+          }}
+          onBackToList={() => {
+            ctx.onCloseArticleDiff();
+            setDraftDrawerSnap('half');
+          }}
+        />
       ) : null}
 
       {/* Presentation OR SelectionFloatingBar / Locked Unlock Bar */}
@@ -838,18 +930,41 @@ export function BoardWorkspacePage({
       </Sheet>
 
       {!ctx.presenting ? (
-        <AiJobProgressCapsule
-          jobs={ctx.aiJobCapsuleItems}
-          t={ctx.t}
-          splitPaneOpen={Boolean(ctx.splitArticleId || ctx.activeArticleDiff)}
-          cancelingJobIds={ctx.aiJobCancelingIds}
-          onCancelJob={ctx.onCancelAiJob}
-          onReviewDraft={ctx.onReviewAiJobDraft}
-          onOpenResult={ctx.onOpenAiJobResult}
-          onUndoDirectResult={ctx.onUndoAiDirectResult}
-          onRetryJob={ctx.onRetryAiJob}
-          onDismissJob={ctx.onDismissAiJob}
-        />
+        viewport.isCompactWorkspace ? (
+          <AiJobProgressCapsule
+            jobs={ctx.aiJobCapsuleItems}
+            t={ctx.t}
+            compactBottomClearancePx={compactBottomOffsetPx}
+            hiddenOnCompact={hideCompactAiBar}
+            cancelingJobIds={ctx.aiJobCancelingIds}
+            onCancelJob={ctx.onCancelAiJob}
+            onReviewDraft={ctx.onReviewAiJobDraft}
+            onOpenResult={ctx.onOpenAiJobResult}
+            onUndoDirectResult={ctx.onUndoAiDirectResult}
+            onRetryJob={ctx.onRetryAiJob}
+            onDismissJob={ctx.onDismissAiJob}
+          />
+        ) : (
+          <div
+            data-slot="canvas-stage-ai-anchor"
+            style={{ right: activeRightInset > 16 ? `${activeRightInset}px` : '0px' }}
+            className="pointer-events-none fixed inset-y-0 left-0 z-[60]"
+          >
+            <AiJobProgressCapsule
+              containerAnchored
+              jobs={ctx.aiJobCapsuleItems}
+              t={ctx.t}
+              splitPaneOpen={Boolean(ctx.splitArticleId || ctx.activeArticleDiff)}
+              cancelingJobIds={ctx.aiJobCancelingIds}
+              onCancelJob={ctx.onCancelAiJob}
+              onReviewDraft={ctx.onReviewAiJobDraft}
+              onOpenResult={ctx.onOpenAiJobResult}
+              onUndoDirectResult={ctx.onUndoAiDirectResult}
+              onRetryJob={ctx.onRetryAiJob}
+              onDismissJob={ctx.onDismissAiJob}
+            />
+          </div>
+        )
       ) : null}
 
       {/* Bottom-left status pill (>=1024px only; <1024px uses Zoom Capsule & avoids dock collision) */}
