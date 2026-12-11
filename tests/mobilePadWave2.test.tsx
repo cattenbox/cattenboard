@@ -31,10 +31,15 @@ import {
 } from '../src/components/ai-jobs/AiJobProgressCapsule';
 import {
   CanvasDiffOverlay,
+  CollaboratorsAvatarStack,
   computeClampedDiffPopoverPosition,
   DraftReviewDrawer,
+  formatDiffItemSubtitle,
   resolveNextDraftSnap,
 } from '../src/components/collaboration';
+import { Topbar } from '../src/components/Topbar';
+import { SelectionFloatingBar } from '../src/features/board/components/SelectionFloatingBar';
+import { DEFAULT_BOARD_STYLE } from '../src/features/board/defaultStyle';
 import {
   CommentPinsLayer,
   computeClampedCommentPopoverPosition,
@@ -878,5 +883,302 @@ describe('Wave 2.5: Strict Z-Index Ladder Audit (Spec §2.3)', () => {
         ).toBe(true);
       }
     }
+  });
+});
+
+describe('Wave 4: UIDesigner Visual QA Polish Verification', () => {
+  test('formatDiffItemSubtitle produces human-readable localized zh/en summaries with zero raw camelCase keys', () => {
+    // Excluded item
+    expect(
+      formatDiffItemSubtitle(
+        { kind: 'modified', changedFields: ['text'], conflictingFields: [] },
+        false,
+        messages.zh,
+      ),
+    ).toBe(messages.zh.draftDiffExcludedHint);
+
+    // Removed shape
+    expect(
+      formatDiffItemSubtitle(
+        { kind: 'deleted', changedFields: ['deleted'], conflictingFields: [] },
+        true,
+        messages.zh,
+      ),
+    ).toBe('已移除图元');
+    expect(
+      formatDiffItemSubtitle(
+        { kind: 'deleted', changedFields: ['deleted'], conflictingFields: [] },
+        true,
+        messages.en,
+      ),
+    ).toBe('Shape removed');
+
+    // Added shape (even when changedFields contains raw attribute keys)
+    expect(
+      formatDiffItemSubtitle(
+        {
+          kind: 'added',
+          changedFields: ['fill', 'fontFamily', 'fontSize', 'height'],
+          conflictingFields: [],
+        },
+        true,
+        messages.zh,
+      ),
+    ).toBe('新增画布图元');
+    expect(
+      formatDiffItemSubtitle(
+        {
+          kind: 'added',
+          changedFields: ['fill', 'fontFamily', 'fontSize', 'height'],
+          conflictingFields: [],
+        },
+        true,
+        messages.en,
+      ),
+    ).toBe('New canvas shape');
+
+    // Modified single category: text
+    expect(
+      formatDiffItemSubtitle(
+        { kind: 'modified', changedFields: ['text'], conflictingFields: [] },
+        true,
+        messages.zh,
+      ),
+    ).toBe('文本内容变更');
+    expect(
+      formatDiffItemSubtitle(
+        { kind: 'modified', changedFields: ['text'], conflictingFields: [] },
+        true,
+        messages.en,
+      ),
+    ).toBe('Text content changed');
+
+    // Modified 3 semantic categories (deduplicated & ordered)
+    expect(
+      formatDiffItemSubtitle(
+        {
+          kind: 'modified',
+          changedFields: ['fill', 'fontFamily', 'fontSize', 'height'],
+          conflictingFields: [],
+        },
+        true,
+        messages.zh,
+      ),
+    ).toBe('外观样式、字体排版与尺寸变更');
+    expect(
+      formatDiffItemSubtitle(
+        {
+          kind: 'modified',
+          changedFields: ['fill', 'fontFamily', 'fontSize', 'height'],
+          conflictingFields: [],
+        },
+        true,
+        messages.en,
+      ),
+    ).toBe('Visual style, Typography & Size changed');
+
+    // Modified 2 semantic categories: position + lock (avoids duplicate conjunction)
+    expect(
+      formatDiffItemSubtitle(
+        {
+          kind: 'modified',
+          changedFields: ['x', 'y', 'locked'],
+          conflictingFields: [],
+        },
+        true,
+        messages.zh,
+      ),
+    ).toBe('位置与连线、锁定状态变更');
+    expect(
+      formatDiffItemSubtitle(
+        {
+          kind: 'modified',
+          changedFields: ['x', 'y', 'locked'],
+          conflictingFields: [],
+        },
+        true,
+        messages.en,
+      ),
+    ).toBe('Position & connector, Lock status changed');
+
+    // Conflict item
+    expect(
+      formatDiffItemSubtitle(
+        { kind: 'conflict', changedFields: ['text', 'x'], conflictingFields: ['text'] },
+        true,
+        messages.zh,
+      ),
+    ).toBe('文本内容冲突');
+    expect(
+      formatDiffItemSubtitle(
+        { kind: 'conflict', changedFields: ['text', 'x'], conflictingFields: ['text'] },
+        true,
+        messages.en,
+      ),
+    ).toBe('Text content conflict');
+
+    // Unmapped custom field never leaks raw camelCase identifier
+    const customZh = formatDiffItemSubtitle(
+      { kind: 'modified', changedFields: ['customInternalProp'], conflictingFields: [] },
+      true,
+      messages.zh,
+    );
+    expect(customZh).toBe('属性变更');
+    expect(customZh).not.toContain('customInternalProp');
+
+    const customEn = formatDiffItemSubtitle(
+      { kind: 'modified', changedFields: ['customInternalProp'], conflictingFields: [] },
+      true,
+      messages.en,
+    );
+    expect(customEn).toBe('Properties changed');
+    expect(customEn).not.toContain('customInternalProp');
+
+    // DraftReviewDrawer renders localized subtitles on compact sheet with zero raw field names
+    const halfHtml = renderWithViewport(
+      phoneTouchViewport,
+      React.createElement(DraftReviewDrawer, {
+        open: true,
+        snap: 'half',
+        activeDraft: sampleDraftDetail,
+        diffResult: {
+          currentMainRevision: 4,
+          items: sampleDiffItems,
+          summary: { added: 1, modified: 1, deleted: 1, conflicts: 0 },
+        },
+        selectedShapeIds: new Set(sampleDiffItems.map((i) => i.shapeId)),
+        conflictResolutions: {},
+        canReview: true,
+        t: messages.zh,
+        onToggleShapeIncluded: () => {},
+        onToggleAllShapes: () => {},
+        onResolveConflict: () => {},
+        onFocusShape: () => {},
+        onMerge: () => {},
+        onExit: () => {},
+      }),
+    );
+    expect(halfHtml).toContain('新增画布图元');
+    expect(halfHtml).toContain('文本内容、位置与连线变更');
+    expect(halfHtml).toContain('已移除图元');
+    expect(halfHtml).not.toContain('>deleted<');
+    expect(halfHtml).not.toContain('>text, x, y<');
+  });
+
+  test('SelectionFloatingBar renders semantic Rose #e11d48 Delete action without ink override and Konva touch anchors are 12px visual / 44px hit', () => {
+    const html = renderWithViewport(
+      phoneTouchViewport,
+      React.createElement(SelectionFloatingBar, {
+        selectedShapes: [makeRect({ id: 's-rose' })],
+        defaultStyle: DEFAULT_BOARD_STYLE,
+        scale: 0.5,
+        position: { x: 0, y: 0 },
+        t: messages.zh,
+        onStyleChange: () => {},
+        onCommand: () => {},
+        onDeselect: () => {},
+      }),
+    );
+
+    const deleteMatch = html.match(/<button[^>]*data-slot="phone-selection-delete"[^>]*>/);
+    expect(deleteMatch).not.toBeNull();
+    expect(deleteMatch![0]).toContain('text-[#e11d48]');
+    expect(deleteMatch![0]).toContain('dark:text-rose-400');
+    expect(deleteMatch![0]).toContain('hover:bg-rose-500/10');
+    expect(deleteMatch![0]).not.toContain('text-[color:var(--ink)]');
+
+    const canvasSource = readFileSync(
+      resolve(import.meta.dir, '../src/features/board/components/CanvasBoard.tsx'),
+      'utf-8',
+    );
+    expect(canvasSource).toContain('anchorSize={isTouch ? 12 : 9}');
+    expect(canvasSource).toContain('anchorStrokeWidth={isTouch ? 1.5 : 1}');
+    expect(canvasSource).toContain('anchor.hitStrokeWidth(isTouch ? 32 : 4)');
+  });
+
+  test('Topbar places sync dot tightly adjacent to auto-sized title and CollaboratorsAvatarStack renders 2px white ring', () => {
+    const padLandscapeHtml = renderWithViewport(
+      padLandscapeTouchViewport,
+      React.createElement(Topbar, {
+        zoom: 1,
+        language: 'zh',
+        boardName: 'Q4 产品路线图',
+        t: messages.zh,
+        onZoomIn: () => {},
+        onZoomOut: () => {},
+        onResetView: () => {},
+        onUndo: () => {},
+        onRedo: () => {},
+        onNewBoard: () => {},
+        onOpenHome: () => {},
+        onBoardNameChange: () => {},
+        onLanguageChange: () => {},
+        onExport: () => {},
+        onExportPng: () => {},
+        onImport: () => {},
+        onAIGenerateBoard: () => {},
+        onOpenBilling: () => {},
+        onOpenAssets: () => {},
+        onOpenArticles: () => {},
+        onShare: () => {},
+        canUndo: true,
+        canRedo: false,
+      }),
+    );
+    expect(padLandscapeHtml).toContain('inline-flex min-w-0 items-center gap-2');
+    expect(padLandscapeHtml).toContain('relative inline-flex min-w-[40px] max-w-[240px]');
+    expect(padLandscapeHtml).toContain('size="1"');
+    expect(padLandscapeHtml).toContain('data-slot="topbar-sync-dot"');
+
+    const stackHtml = renderWithViewport(
+      padPortraitTouchViewport,
+      React.createElement(CollaboratorsAvatarStack, {
+        collaborators: [
+          {
+            userId: 'u1',
+            displayName: 'Alice',
+            color: '#047857',
+            role: 'owner',
+            seatMode: 'editing',
+            actorType: 'human',
+            cursor: null,
+            selectedShapeIds: [],
+            viewport: null,
+          },
+          {
+            userId: 'u2',
+            displayName: 'Bob',
+            color: '#e11d48',
+            role: 'editor',
+            seatMode: 'editing',
+            actorType: 'human',
+            cursor: null,
+            selectedShapeIds: [],
+            viewport: null,
+          },
+        ],
+        onToggleFollow: () => {},
+        t: messages.zh,
+      }),
+    );
+    expect(stackHtml).toContain('ring-2 ring-white');
+    expect(stackHtml).toContain('dark:ring-slate-900');
+  });
+
+  test('ArticleEditor & BoardArticleSplitPane consolidate Phone fullscreen Article view into one 48px single-row header without redundant close button', () => {
+    const editorSource = readFileSync(
+      resolve(import.meta.dir, '../src/features/articles/components/ArticleEditor.tsx'),
+      'utf-8',
+    );
+    const splitSource = readFileSync(
+      resolve(import.meta.dir, '../src/features/board/components/BoardArticleSplitPane.tsx'),
+      'utf-8',
+    );
+    expect(editorSource).toContain('data-slot="phone-article-compact-header"');
+    expect(editorSource).toContain('h-12 w-full shrink-0 flex-nowrap items-center gap-1.5');
+    expect(editorSource).toContain('data-slot="phone-article-selector"');
+    expect(editorSource).toContain('data-slot="phone-article-new-button"');
+    expect(editorSource).toContain('data-slot="phone-article-share-export-trigger"');
+    expect(splitSource).toContain('const usePhoneCompactHeader = fullscreenInCompact && viewport.isPhone && !activeArticleDiff');
   });
 });

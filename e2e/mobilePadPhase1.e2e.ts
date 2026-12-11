@@ -636,6 +636,21 @@ test.describe('Mobile & Pad Phase 1 — 6 Mandatory WebKit & Touch Gates', () =>
           // Board workspace
           await openBoard(vpPage, `/boards/${boardId}`);
           await assertNoHorizontalOverflow(vpPage, `sweep ${vp.name} board`);
+          if (vp.width < 640) {
+            await vpPage.locator('[data-slot="compact-tab-article"]').click();
+            await expect(vpPage.locator('[data-slot="phone-article-compact-header"]')).toBeVisible({
+              timeout: 10_000,
+            });
+            await assertNoHorizontalOverflow(vpPage, `sweep ${vp.name} board article`);
+            await assertTouchTargetsAtLeast44(
+              vpPage,
+              [
+                '[data-slot="phone-article-compact-header"] button',
+                '[data-slot="phone-article-selector"]',
+              ],
+              `sweep ${vp.name} phone article header`,
+            );
+          }
 
           // /public/boards/*
           await vpPage.goto('/public/boards/share-e2e-demo');
@@ -950,12 +965,25 @@ test.describe('Mobile & Pad Phase 1 — 6 Mandatory WebKit & Touch Gates', () =>
       });
       await assertTouchTargetsAtLeast44(
         page,
-        [
-          '[data-slot="article-touch-keyboard-bar"] button',
-          '[data-slot="article-block-grip-button"]',
-        ],
+        projectName === 'phone-390x844-touch'
+          ? [
+              '[data-slot="phone-article-compact-header"] button',
+              '[data-slot="phone-article-selector"]',
+              '[data-slot="article-touch-keyboard-bar"] button',
+              '[data-slot="article-block-grip-button"]',
+            ]
+          : [
+              '[data-slot="article-touch-keyboard-bar"] button',
+              '[data-slot="article-block-grip-button"]',
+            ],
         `${projectName} TipTap touch controls`,
       );
+      if (projectName === 'phone-390x844-touch') {
+        const headerBox = await page.locator('[data-slot="phone-article-compact-header"]').boundingBox();
+        expect(headerBox).not.toBeNull();
+        expect(Math.round(headerBox!.height)).toBe(48);
+        await assertNoHorizontalOverflow(page, `${projectName} compact article header`);
+      }
 
       // 5. Diff Overlay badges & DraftReviewDrawer controls
       const draftId = await createDraft(boardId, {

@@ -150,6 +150,7 @@ export function BoardArticleSplitPane({
     : [{ articleId, title: initialDraft?.title || t.untitledArticle }, ...referencedArticles];
 
   const awaitingCollabHandle = Boolean(collabProvider && articleId && collabHandle?.articleId !== articleId);
+  const usePhoneCompactHeader = fullscreenInCompact && viewport.isPhone && !activeArticleDiff;
 
   return (
     <aside
@@ -184,73 +185,75 @@ export function BoardArticleSplitPane({
         </div>
       ) : null}
 
-      <header className="flex items-center justify-between gap-2 border-b border-slate-200/70 px-3.5 py-2.5 dark:border-slate-800">
-        {activeArticleDiff ? (
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            <FileDiff size={15} className="shrink-0 text-[color:var(--theme)]" />
-            <span className="truncate text-xs font-extrabold text-slate-900 dark:text-slate-100">
-              {t.articleDiffTitle}
-            </span>
+      {!usePhoneCompactHeader ? (
+        <header className="flex items-center justify-between gap-2 border-b border-slate-200/70 px-3.5 py-2.5 dark:border-slate-800">
+          {activeArticleDiff ? (
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <FileDiff size={15} className="shrink-0 text-[color:var(--theme)]" />
+              <span className="truncate text-xs font-extrabold text-slate-900 dark:text-slate-100">
+                {t.articleDiffTitle}
+              </span>
+            </div>
+          ) : (
+            <select
+              aria-label={t.articles}
+              value={articleId}
+              onChange={(e) => onSelectArticle(e.target.value)}
+              className={`${
+                touchTargets ? 'h-11 text-base' : 'h-8 text-xs'
+              } min-w-0 flex-1 truncate rounded-lg border border-slate-200/80 bg-white/80 px-2 font-bold text-slate-800 outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100`}
+            >
+              {options.map((opt) => (
+                <option key={opt.articleId} value={opt.articleId}>
+                  {opt.title || t.untitledArticle}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <div className="flex shrink-0 items-center gap-1">
+            {!activeArticleDiff && !collabReadOnly ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className={touchTargets ? 'size-11' : undefined}
+                title={t.newArticle}
+                aria-label={t.newArticle}
+                onClick={() => onSelectArticle(createArticleId())}
+              >
+                <FilePlus2 size={15} />
+              </Button>
+            ) : null}
+            {!activeArticleDiff ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className={touchTargets ? 'size-11' : undefined}
+                title={t.openInFullPage}
+                aria-label={t.openInFullPage}
+                onClick={() => onOpenFullPage(articleId)}
+              >
+                <ExternalLink size={15} />
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className={touchTargets ? 'size-11' : undefined}
+              title={t.close}
+              aria-label={t.close}
+              onClick={activeArticleDiff ? activeArticleDiff.onCloseDiff : onClose}
+            >
+              <X size={15} />
+            </Button>
           </div>
-        ) : (
-          <select
-            aria-label={t.articles}
-            value={articleId}
-            onChange={(e) => onSelectArticle(e.target.value)}
-            className={`${
-              touchTargets ? 'h-11 text-base' : 'h-8 text-xs'
-            } min-w-0 flex-1 truncate rounded-lg border border-slate-200/80 bg-white/80 px-2 font-bold text-slate-800 outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100`}
-          >
-            {options.map((opt) => (
-              <option key={opt.articleId} value={opt.articleId}>
-                {opt.title || t.untitledArticle}
-              </option>
-            ))}
-          </select>
-        )}
+        </header>
+      ) : null}
 
-        <div className="flex shrink-0 items-center gap-1">
-          {!activeArticleDiff && !collabReadOnly ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className={touchTargets ? 'size-11' : undefined}
-              title={t.newArticle}
-              aria-label={t.newArticle}
-              onClick={() => onSelectArticle(createArticleId())}
-            >
-              <FilePlus2 size={15} />
-            </Button>
-          ) : null}
-          {!activeArticleDiff ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className={touchTargets ? 'size-11' : undefined}
-              title={t.openInFullPage}
-              aria-label={t.openInFullPage}
-              onClick={() => onOpenFullPage(articleId)}
-            >
-              <ExternalLink size={15} />
-            </Button>
-          ) : null}
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            className={touchTargets ? 'size-11' : undefined}
-            title={t.close}
-            aria-label={t.close}
-            onClick={activeArticleDiff ? activeArticleDiff.onCloseDiff : onClose}
-          >
-            <X size={15} />
-          </Button>
-        </div>
-      </header>
-
-      <div className="flex-1 overflow-y-auto p-3">
+      <div className={usePhoneCompactHeader ? 'flex-1 overflow-y-auto p-0' : 'flex-1 overflow-y-auto p-3'}>
         {activeArticleDiff ? (
           <ArticleDiffView
             entry={activeArticleDiff.entry}
@@ -264,6 +267,19 @@ export function BoardArticleSplitPane({
           <ArticleEditor
             key={`${articleId}:${getDocInstanceKey(collabHandle?.doc)}`}
             compactMode
+            phoneCompactHeader={
+              usePhoneCompactHeader
+                ? {
+                    articleId,
+                    options,
+                    onSelectArticle,
+                    onCreateArticle: !collabReadOnly
+                      ? () => onSelectArticle(createArticleId())
+                      : undefined,
+                    onOpenFullPage: () => onOpenFullPage(articleId),
+                  }
+                : undefined
+            }
             articleId={articleId}
             boardId={boardId}
             boardOwnerId={boardOwnerId}

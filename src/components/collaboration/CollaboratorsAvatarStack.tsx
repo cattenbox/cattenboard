@@ -325,7 +325,7 @@ export function CollaboratorsAvatarStack({
           'dark:border-white/12 dark:bg-slate-900/75 dark:hover:bg-slate-900 motion-reduce:transition-none',
         )}
       >
-        <span className="flex items-center -space-x-2">
+        <span className="flex items-center -space-x-1.5">
           {visible.map((member) => {
             const color = resolveCollaboratorColor(member.color, member.userId);
             const isFollowing = followingUserId !== null && followingUserId === member.userId;
@@ -336,11 +336,10 @@ export function CollaboratorsAvatarStack({
                 data-slot="collaborator-avatar"
                 data-user-id={member.userId}
                 style={{
-                  boxShadow: `0 0 0 2px ${color}`,
                   backgroundColor: member.avatarUrl ? undefined : color,
                 }}
                 className={cn(
-                  'relative grid size-6 shrink-0 place-items-center overflow-visible rounded-full text-[10px] font-bold text-white transition-transform duration-150 group-hover:translate-y-[-1px] motion-reduce:transition-none',
+                  'relative grid size-6 shrink-0 place-items-center overflow-visible rounded-full text-[10px] font-bold text-white ring-2 ring-white transition-transform duration-150 group-hover:translate-y-[-1px] dark:ring-slate-900 motion-reduce:transition-none',
                   isFollowing && 'z-10 scale-105',
                 )}
               >

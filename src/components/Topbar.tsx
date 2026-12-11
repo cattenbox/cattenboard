@@ -435,7 +435,9 @@ export function Topbar({
         <header
           data-slot="compact-topbar"
           data-tier={viewport.tier}
-          className="relative z-[60] flex w-full shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-[color:var(--line)] bg-[color:var(--glass-bg)] px-2 backdrop-blur-md"
+          className={`relative z-[60] flex w-full shrink-0 flex-nowrap items-center justify-between border-b border-[color:var(--line)] bg-[color:var(--glass-bg)] backdrop-blur-md ${
+            isPhone ? 'gap-1 px-1.5' : 'gap-2 px-2'
+          }`}
           style={{
             paddingTop: 'var(--safe-top)',
             minHeight: isPhone
@@ -455,14 +457,17 @@ export function Topbar({
               <ArrowLeft size={18} />
             </button>
 
-            <span className={`truncate leading-tight text-[color:var(--ink)] ${titleClass}`}>
-              {boardName || t.appTitle}
-            </span>
+            <div className="inline-flex min-w-0 items-center gap-2">
+              <span className={`truncate leading-tight text-[color:var(--ink)] ${titleClass}`}>
+                {boardName || t.appTitle}
+              </span>
 
-            <span
-              aria-hidden="true"
-              className={`ml-0.5 inline-block size-1.5 shrink-0 rounded-full ${getSyncDotClassName()}`}
-            />
+              <span
+                aria-hidden="true"
+                data-slot="topbar-sync-dot"
+                className={`inline-block size-1.5 shrink-0 rounded-full ${getSyncDotClassName()}`}
+              />
+            </div>
           </div>
 
           {/* Center: Canvas | Article Segmented Control (44px button hit height, sleek 36px visual track) */}
@@ -589,22 +594,34 @@ export function Topbar({
             <ArrowLeft size={17} />
           </button>
 
-          <Input
-            className="m-0 h-8 min-w-[120px] max-w-[240px] border-0 bg-transparent px-1 text-[15px] font-extrabold text-[color:var(--ink)] shadow-none outline-none focus:ring-0 disabled:opacity-80"
-            aria-label={t.boardNameLabel}
-            value={boardName}
-            readOnly={readOnly}
-            onChange={(event) => {
-              if (!readOnly) onBoardNameChange(event.target.value);
-            }}
-            onBlur={() => {
-              if (!readOnly && !boardName.trim()) onBoardNameChange(t.appTitle);
-            }}
-          />
-          <span
-            aria-hidden="true"
-            className={`inline-block size-1.5 shrink-0 rounded-full ${getSyncDotClassName()}`}
-          />
+          <div className="inline-flex min-w-0 items-center gap-2">
+            <div className="relative inline-flex min-w-[40px] max-w-[240px] items-center">
+              <span
+                aria-hidden="true"
+                className="invisible block truncate whitespace-pre px-1 text-[15px] font-extrabold leading-8"
+              >
+                {boardName || t.appTitle || ' '}
+              </span>
+              <Input
+                size={1}
+                className="absolute inset-0 m-0 h-8 w-full min-w-0 border-0 bg-transparent px-1 text-[15px] font-extrabold text-[color:var(--ink)] shadow-none outline-none focus:ring-0 disabled:opacity-80 md:text-[15px]"
+                aria-label={t.boardNameLabel}
+                value={boardName}
+                readOnly={readOnly}
+                onChange={(event) => {
+                  if (!readOnly) onBoardNameChange(event.target.value);
+                }}
+                onBlur={() => {
+                  if (!readOnly && !boardName.trim()) onBoardNameChange(t.appTitle);
+                }}
+              />
+            </div>
+            <span
+              aria-hidden="true"
+              data-slot="topbar-sync-dot"
+              className={`inline-block size-1.5 shrink-0 rounded-full ${getSyncDotClassName()}`}
+            />
+          </div>
         </div>
 
         {/* Right: Undo/Redo + Portal Collaborators + Diff Badge + Split Toggle + Share + Overflow */}

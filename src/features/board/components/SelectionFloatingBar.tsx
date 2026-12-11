@@ -190,8 +190,9 @@ export function SelectionFloatingBar({
 
   // Phone bottom-docked selection bar (Spec §3.4): replaces Companion Dock cleanly, zero keyboard dependency
   if (viewport.isPhone) {
-    const actionBtn =
-      'flex min-h-11 min-w-11 flex-1 flex-col items-center justify-center gap-0.5 rounded-[10px] px-1 text-[10px] font-bold text-[color:var(--ink)] transition-transform active:scale-95';
+    const actionBtnBase =
+      'flex min-h-11 min-w-11 flex-1 flex-col items-center justify-center gap-0.5 rounded-[10px] px-1 text-[10px] font-bold transition-transform active:scale-95';
+    const actionBtn = `${actionBtnBase} text-[color:var(--ink)]`;
 
     return (
       <div
@@ -253,7 +254,7 @@ export function SelectionFloatingBar({
               if (onOpenAiSheet) onOpenAiSheet();
               else if (onAiSynthesizeArticle) onAiSynthesizeArticle();
             }}
-            className={`${actionBtn} text-[color:var(--theme)]`}
+            className={`${actionBtnBase} text-[color:var(--theme)]`}
           >
             <Sparkles size={17} />
             <span className="leading-none">AI</span>
@@ -296,7 +297,7 @@ export function SelectionFloatingBar({
             type="button"
             data-slot="phone-selection-delete"
             onClick={() => onCommand('delete')}
-            className={`${actionBtn} text-[color:var(--diff-removed)]`}
+            className={`${actionBtnBase} text-[#e11d48] hover:bg-rose-500/10 active:bg-rose-500/15 dark:text-rose-400`}
           >
             <Trash2 size={17} />
             <span className="leading-none">{t.selectionDeleteAction}</span>
@@ -544,7 +545,7 @@ export function SelectionFloatingBar({
             type="button"
             variant="ghost"
             size="icon-sm"
-            className="size-11 rounded-lg text-[color:var(--diff-removed)]"
+            className="size-11 rounded-lg text-[#e11d48] hover:bg-rose-500/10 hover:text-[#e11d48] active:bg-rose-500/15 dark:text-rose-400 dark:hover:text-rose-400"
             title={t.commandLabels.delete}
             aria-label={t.commandLabels.delete}
             onClick={() => onCommand('delete')}

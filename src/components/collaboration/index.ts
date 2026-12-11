@@ -47,6 +47,7 @@ export {
 export {
   countUnresolvedSelectedConflicts,
   DraftReviewDrawer,
+  formatDiffItemSubtitle,
   resolveDraftSnapHeightPx,
   resolveNextDraftSnap,
   type DraftDrawerSnap,

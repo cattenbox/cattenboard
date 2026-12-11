@@ -129,6 +129,132 @@ export function countUnresolvedSelectedConflicts(
   return count;
 }
 
+type DiffCategoryKey =
+  | 'text'
+  | 'style'
+  | 'typography'
+  | 'size'
+  | 'position'
+  | 'lock'
+  | 'properties';
+
+const DIFF_CATEGORY_ORDER: readonly DiffCategoryKey[] = [
+  'text',
+  'style',
+  'typography',
+  'size',
+  'position',
+  'lock',
+  'properties',
+];
+
+const DIFF_FIELD_TO_CATEGORY: Readonly<Record<string, DiffCategoryKey>> = {
+  text: 'text',
+  title: 'text',
+  label: 'text',
+  content: 'text',
+  excerpt: 'text',
+  fill: 'style',
+  stroke: 'style',
+  strokeWidth: 'style',
+  strokeStyle: 'style',
+  fillStyle: 'style',
+  color: 'style',
+  textColor: 'style',
+  opacity: 'style',
+  cornerRadius: 'style',
+  dash: 'style',
+  shadow: 'style',
+  fontFamily: 'typography',
+  fontSize: 'typography',
+  fontWeight: 'typography',
+  fontStyle: 'typography',
+  align: 'typography',
+  textAlign: 'typography',
+  lineHeight: 'typography',
+  width: 'size',
+  height: 'size',
+  radius: 'size',
+  scaleX: 'size',
+  scaleY: 'size',
+  x: 'position',
+  y: 'position',
+  rotation: 'position',
+  points: 'position',
+  fromId: 'position',
+  toId: 'position',
+  startBindingId: 'position',
+  endBindingId: 'position',
+  startBindingPoint: 'position',
+  endBindingPoint: 'position',
+  startAnchor: 'position',
+  endAnchor: 'position',
+  connectorRouting: 'position',
+  arrowStart: 'position',
+  arrowEnd: 'position',
+  locked: 'lock',
+};
+
+export function formatDiffItemSubtitle(
+  item: Pick<ShapeDiffItem, 'kind' | 'changedFields' | 'conflictingFields'>,
+  included: boolean,
+  t: Messages,
+): string {
+  if (!included) return t.draftDiffExcludedHint;
+  if (item.kind === 'deleted') return t.draftDiffSubtitleRemoved;
+  if (item.kind === 'added') return t.draftDiffSubtitleAdded;
+
+  const rawFields =
+    item.kind === 'conflict' && item.conflictingFields.length > 0
+      ? item.conflictingFields
+      : item.changedFields;
+
+  if (item.kind === 'conflict' && rawFields.length === 1 && rawFields[0] === 'deleted') {
+    return t.draftDiffSubtitleRemoved;
+  }
+
+  const matched = new Set<DiffCategoryKey>();
+  for (const field of rawFields) {
+    if (!field || field === 'deleted' || field === 'added') continue;
+    matched.add(DIFF_FIELD_TO_CATEGORY[field] ?? 'properties');
+  }
+
+  if (matched.size > 1 && matched.has('properties')) {
+    matched.delete('properties');
+  }
+
+  const orderedKeys = DIFF_CATEGORY_ORDER.filter((key) => matched.has(key)).slice(0, 3);
+  const categoryLabels: Record<DiffCategoryKey, string> = {
+    text: t.draftDiffCategoryText,
+    style: t.draftDiffCategoryStyle,
+    typography: t.draftDiffCategoryTypography,
+    size: t.draftDiffCategorySize,
+    position: t.draftDiffCategoryPosition,
+    lock: t.draftDiffCategoryLock,
+    properties: t.draftDiffCategoryProperties,
+  };
+  const labels = (orderedKeys.length > 0 ? orderedKeys : (['properties'] as const)).map(
+    (key) => categoryLabels[key],
+  );
+
+  let joined: string;
+  if (labels.length === 1) {
+    joined = labels[0];
+  } else {
+    const lastSep = labels.some((item) => item.includes(t.draftDiffListLastSeparator.trim()))
+      ? t.draftDiffListSeparator
+      : t.draftDiffListLastSeparator;
+    joined = `${labels.slice(0, -1).join(t.draftDiffListSeparator)}${lastSep}${labels[labels.length - 1]}`;
+  }
+
+  const suffix =
+    item.kind === 'conflict'
+      ? t.draftDiffSubtitleConflictSuffix
+      : t.draftDiffSubtitleChangedSuffix;
+  const needsSpace = /^[A-Za-z0-9]/.test(suffix);
+  return `${joined}${needsSpace ? ' ' : ''}${suffix}`;
+}
+
 export function DraftReviewDrawer({
   open,
   mode = 'draft',
@@ -618,12 +744,11 @@ export function DraftReviewDrawer({
                                   {label}
                                 </span>
                               </div>
-                              <span className="min-w-0 truncate text-[11px] text-[color:var(--muted-soft)]">
-                                {!included
-                                  ? t.draftDiffExcludedHint
-                                  : item.kind === 'conflict' && item.conflictingFields.length > 0
-                                    ? item.conflictingFields.join(', ')
-                                    : item.changedFields.slice(0, 4).join(', ') || item.shapeId}
+                              <span
+                                data-slot="draft-item-subtitle"
+                                className="min-w-0 truncate text-[11px] text-[color:var(--muted-soft)]"
+                              >
+                                {formatDiffItemSubtitle(item, included, t)}
                               </span>
                             </div>
                             <ChevronRight size={16} className="shrink-0 text-[color:var(--muted-soft)]" />
@@ -941,12 +1066,11 @@ export function DraftReviewDrawer({
                         {kindLabel}
                       </span>
                     </div>
-                    <span className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                      {!included
-                        ? t.draftDiffExcludedHint
-                        : item.kind === 'conflict' && item.conflictingFields.length > 0
-                          ? item.conflictingFields.join(', ')
-                          : item.changedFields.slice(0, 4).join(', ') || item.shapeId}
+                    <span
+                      data-slot="draft-item-subtitle"
+                      className="truncate text-[11px] text-slate-500 dark:text-slate-400"
+                    >
+                      {formatDiffItemSubtitle(item, included, t)}
                     </span>
                   </button>
 

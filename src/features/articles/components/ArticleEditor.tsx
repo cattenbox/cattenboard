@@ -21,11 +21,18 @@ import { TableRow } from '@tiptap/extension-table-row';
 import { TextStyle } from '@tiptap/extension-text-style';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import { Check, CheckSquare, ChevronRight, ClipboardCopy, Code2, Columns2, Copy, Download, FolderOpen, Heading1, Heading2, Heading3, ImagePlus, List as ListIcon, ListOrdered, ListTree, Maximize2, MessageSquare, Minimize2, Minus, Pilcrow, Quote, Save, Search, Share2, Sparkles, Table2, X } from 'lucide-react';
+import { Check, CheckSquare, ChevronRight, ClipboardCopy, Code2, Columns2, Copy, Download, ExternalLink, FolderOpen, Heading1, Heading2, Heading3, ImagePlus, List as ListIcon, ListOrdered, ListTree, Maximize2, MessageSquare, Minimize2, Minus, Pilcrow, Plus, Quote, Save, Search, Share2, Sparkles, Table2, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Extension, type JSONContent } from '@tiptap/core';
 import { Plugin } from '@tiptap/pm/state';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Textarea } from '@/components/ui/textarea';
 import { ImageInsertModal } from '@/features/assets/components/ImageInsertModal';
 import { readAiErrorMessage } from '@/lib/apiErrors';
@@ -121,6 +128,13 @@ const MarkdownPaste = Extension.create({
 
 export type ArticleEditorExtraProps = {
   compactMode?: boolean;
+  phoneCompactHeader?: {
+    articleId: string;
+    options: readonly { articleId: string; title: string }[];
+    onSelectArticle: (articleId: string) => void;
+    onCreateArticle?: () => void;
+    onOpenFullPage?: () => void;
+  };
   boardId?: string;
   boardOwnerId?: string;
   shareToken?: string;
@@ -145,6 +159,7 @@ export function ArticleEditor({
   onOpenBoard,
   onUsageLimitExceeded,
   compactMode = false,
+  phoneCompactHeader,
   boardId,
   boardOwnerId,
   shareToken,
@@ -1533,9 +1548,17 @@ export function ArticleEditor({
     ? 'grid min-h-[calc(100vh-150px)] w-full grid-cols-[auto_minmax(0,1180px)_192px] items-start justify-center gap-4 p-0 max-[1280px]:grid-cols-[minmax(0,1180px)_192px] max-[1100px]:grid-cols-1'
     : 'grid min-h-[calc(100vh-150px)] w-full grid-cols-[auto_minmax(0,860px)_192px] items-start justify-center gap-4 p-0 max-[1280px]:grid-cols-[minmax(0,860px)_192px] max-[1100px]:grid-cols-1';
 
+  const isPhoneCompactArticle = compactMode && viewport.isPhone;
+
   return (
     <section
-      className={compactMode ? 'flex flex-col gap-3 p-0' : fullPageGridClass}
+      className={
+        isPhoneCompactArticle
+          ? 'flex flex-col p-0'
+          : compactMode
+            ? 'flex flex-col gap-3 p-0'
+            : fullPageGridClass
+      }
       style={
         showTouchKeyboardBar
           ? { paddingBottom: 'calc(var(--keyboard-inset, 0px) + var(--kb-accessory-h, 44px) + 28px)' }
@@ -1566,9 +1589,11 @@ export function ArticleEditor({
 
       <div
         className={
-          compactMode
-            ? 'w-full rounded-xl border border-slate-200/80 bg-white/95 p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900'
-            : 'mx-auto w-full rounded-lg border border-slate-200 bg-white p-10 shadow-sm max-[680px]:p-5 dark:border-slate-800 dark:bg-slate-900'
+          isPhoneCompactArticle
+            ? 'w-full bg-[color:var(--surface)] px-4 pb-5 pt-3'
+            : compactMode
+              ? 'w-full rounded-xl border border-slate-200/80 bg-white/95 p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900'
+              : 'mx-auto w-full rounded-lg border border-slate-200 bg-white p-10 shadow-sm max-[680px]:p-5 dark:border-slate-800 dark:bg-slate-900'
         }
         aria-busy={articleLoading}
       >
@@ -1581,6 +1606,43 @@ export function ArticleEditor({
               : `relative ${isTouchWriting ? 'pl-9' : compactMode ? '' : 'min-[681px]:pl-12'}`
           }
         >
+          {isPhoneCompactArticle && !articleLoading ? (
+            <div
+              data-slot="phone-article-meta"
+              className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-[color:var(--muted-soft)]"
+            >
+              <span className="inline-block size-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
+              <span className="truncate">
+                {saveStatusLabel ? `${saveStatusLabel} · ` : ''}
+                {`${t.wordCount(wordCount)} · ${t.readingMinutes(readingMinutes)}`}
+              </span>
+            </div>
+          ) : null}
+          {isPhoneCompactArticle && publicArticleUrl && !articleLoading ? (
+            <div className="mb-3 grid grid-cols-[minmax(0,1fr)_44px] items-center gap-2 rounded-lg border border-[color:var(--line)] bg-[color:var(--surface-subtle)] p-1.5">
+              <input
+                className="min-w-0 bg-transparent px-1.5 text-xs text-[color:var(--muted-soft)] outline-none"
+                readOnly
+                value={publicArticleUrl}
+                aria-label={t.publicLink}
+              />
+              <Button
+                type="button"
+                size="icon"
+                variant="outline"
+                className="size-11"
+                aria-label={t.copyLink}
+                title={t.copyLink}
+                onClick={() =>
+                  void copyPublicArticleUrl(publicArticleUrl).then(
+                    (copied) => copied && onNotify?.(t.linkCopied, 'success'),
+                  )
+                }
+              >
+                <Copy size={15} />
+              </Button>
+            </div>
+          ) : null}
           {editor && findReplaceOpen && !articleLoading ? (
             <ArticleFindReplaceBar
               editor={editor}
@@ -1796,14 +1858,135 @@ export function ArticleEditor({
         ) : null}
       </div>
 
-      <aside
-        className={
-          compactMode
-            ? 'order-first flex flex-nowrap items-center justify-between gap-2 rounded-xl border border-[color:var(--line)] bg-[color:var(--surface-subtle)] px-3 py-1.5'
-            : 'sticky top-6 z-[20] grid w-48 grid-cols-1 gap-3 rounded-lg glass-subtle p-3 max-[1100px]:static max-[1100px]:order-first max-[1100px]:mx-auto max-[1100px]:w-[min(860px,100%)] max-[1100px]:grid-cols-[auto_auto_minmax(0,1fr)] max-[680px]:grid-cols-1'
-        }
-        aria-label={t.articleActions}
-      >
+      {isPhoneCompactArticle ? (
+        <aside
+          data-slot="phone-article-compact-header"
+          className="order-first flex h-12 w-full shrink-0 flex-nowrap items-center gap-1.5 border-b border-[color:var(--line)] bg-[color:var(--surface)] px-2"
+          aria-label={t.articleActions}
+        >
+          {phoneCompactHeader ? (
+            <select
+              aria-label={t.articles}
+              data-slot="phone-article-selector"
+              value={phoneCompactHeader.articleId}
+              onChange={(event) => phoneCompactHeader.onSelectArticle(event.target.value)}
+              className="h-11 min-w-0 flex-1 truncate rounded-[10px] border border-[color:var(--line)] bg-[color:var(--surface-subtle)] px-2.5 text-base font-bold text-[color:var(--ink)] outline-none focus:border-[color:var(--theme)]"
+            >
+              {phoneCompactHeader.options.map((opt) => (
+                <option key={opt.articleId} value={opt.articleId}>
+                  {opt.title || t.untitledArticle}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <div className="flex min-w-0 flex-1 items-center gap-2 px-1 text-xs font-semibold text-[color:var(--muted-soft)]">
+              <span className="inline-block size-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
+              <span className="truncate">
+                {saveStatusLabel ? `${saveStatusLabel} · ` : ''}
+                {!articleLoading ? `${t.wordCount(wordCount)} · ${t.readingMinutes(readingMinutes)}` : t.loading}
+              </span>
+            </div>
+          )}
+
+          {phoneCompactHeader?.onCreateArticle ? (
+            <button
+              type="button"
+              data-slot="phone-article-new-button"
+              title={t.newArticle}
+              aria-label={t.newArticle}
+              onClick={phoneCompactHeader.onCreateArticle}
+              className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-[color:var(--ink)] transition-transform active:scale-95 hover:bg-[color:var(--surface-hover)]"
+            >
+              <Plus size={18} />
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            data-slot="article-outline-drawer-trigger"
+            title={t.articleOutlineDrawer}
+            aria-label={t.articleOutlineDrawer}
+            aria-expanded={outlineDrawerOpen}
+            onClick={() => setOutlineDrawerOpen((prev) => !prev)}
+            className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-[color:var(--ink)] transition-transform active:scale-95 hover:bg-[color:var(--surface-hover)] hover:text-[color:var(--theme)]"
+          >
+            <ListTree size={18} />
+          </button>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                data-slot="phone-article-share-export-trigger"
+                disabled={articleLoading}
+                title={t.shareArticle}
+                aria-label={t.shareArticle}
+                className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-[color:var(--ink)] transition-transform active:scale-95 hover:bg-[color:var(--surface-hover)] disabled:opacity-40"
+              >
+                <Share2 size={17} />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" sideOffset={6} className="min-w-48 p-1.5">
+              {!collabReadOnly ? (
+                <DropdownMenuItem
+                  className="min-h-11 gap-2 px-3 text-sm font-semibold"
+                  disabled={articleLoading || saving || sharing}
+                  onSelect={() => setShareConfirmOpen(true)}
+                >
+                  <Share2 size={16} />
+                  {t.shareArticle}
+                </DropdownMenuItem>
+              ) : null}
+              {!isCollabMode && !collabReadOnly ? (
+                <DropdownMenuItem
+                  className="min-h-11 gap-2 px-3 text-sm font-semibold"
+                  disabled={articleLoading || saving || sharing}
+                  onSelect={() => void saveArticle('manual')}
+                >
+                  <Save size={16} />
+                  {t.save}
+                </DropdownMenuItem>
+              ) : null}
+              <DropdownMenuItem
+                className="min-h-11 gap-2 px-3 text-sm font-semibold"
+                disabled={articleLoading}
+                onSelect={() => void copyArticleMarkdown()}
+              >
+                <ClipboardCopy size={16} />
+                {t.copyMarkdown}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                className="min-h-11 gap-2 px-3 text-sm font-semibold"
+                disabled={articleLoading}
+                onSelect={downloadArticleMarkdown}
+              >
+                <Download size={16} />
+                {t.downloadMarkdown}
+              </DropdownMenuItem>
+              {phoneCompactHeader?.onOpenFullPage ? (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    className="min-h-11 gap-2 px-3 text-sm font-semibold"
+                    onSelect={phoneCompactHeader.onOpenFullPage}
+                  >
+                    <ExternalLink size={16} />
+                    {t.openInFullPage}
+                  </DropdownMenuItem>
+                </>
+              ) : null}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </aside>
+      ) : (
+        <aside
+          className={
+            compactMode
+              ? 'order-first flex flex-nowrap items-center justify-between gap-2 rounded-xl border border-[color:var(--line)] bg-[color:var(--surface-subtle)] px-3 py-1.5'
+              : 'sticky top-6 z-[20] grid w-48 grid-cols-1 gap-3 rounded-lg glass-subtle p-3 max-[1100px]:static max-[1100px]:order-first max-[1100px]:mx-auto max-[1100px]:w-[min(860px,100%)] max-[1100px]:grid-cols-[auto_auto_minmax(0,1fr)] max-[680px]:grid-cols-1'
+          }
+          aria-label={t.articleActions}
+        >
         {compactMode ? (
           <>
             <div className="flex min-w-0 flex-1 items-center gap-2 text-xs font-semibold text-[color:var(--muted-soft)]">
@@ -1945,7 +2128,8 @@ export function ArticleEditor({
             </div>
           </div>
         ) : null}
-      </aside>
+        </aside>
+      )}
 
       {shareConfirmOpen ? (
         <div className="fixed inset-0 z-[140] grid place-items-center bg-slate-950/40 p-5" role="presentation" onMouseDown={() => !sharing && setShareConfirmOpen(false)}>

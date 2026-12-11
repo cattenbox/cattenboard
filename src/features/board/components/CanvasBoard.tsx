@@ -3037,16 +3037,18 @@ export function CanvasBoard({
                 rotateEnabled={canRotate}
                 rotationSnaps={shiftHeld ? ROTATION_SNAPS_SHIFT : ROTATION_SNAPS}
                 rotationSnapTolerance={shiftHeld ? 7.5 : 3}
-                rotateAnchorOffset={isTouch ? 44 : 28}
+                rotateAnchorOffset={isTouch ? 36 : 28}
                 keepRatio={keepRatio}
                 resizeEnabled={editableSelectionCount === effectiveSelectedIds.length && editableSelectionCount > 0}
                 borderStroke={CANVAS_HANDLE_ACCENT}
                 anchorFill={CANVAS_HANDLE_FILL}
                 anchorStroke={CANVAS_HANDLE_ACCENT}
-                anchorSize={isTouch ? 18 : 9}
-                anchorCornerRadius={isTouch ? 4 : 1}
+                anchorStrokeWidth={isTouch ? 1.5 : 1}
+                anchorSize={isTouch ? 12 : 9}
+                anchorCornerRadius={isTouch ? 3 : 1}
                 anchorStyleFunc={(anchor) => {
-                  anchor.hitStrokeWidth(isTouch ? 26 : 4);
+                  anchor.strokeWidth(isTouch ? 1.5 : 1);
+                  anchor.hitStrokeWidth(isTouch ? 32 : 4);
                 }}
               />
             )}
@@ -3268,7 +3270,7 @@ export function CanvasBoard({
                     <button
                       type="button"
                       role="menuitem"
-                      className={`${rowClass} text-[color:var(--diff-removed)]`}
+                      className="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-3 text-left text-sm font-semibold text-[#e11d48] transition-colors hover:bg-rose-500/10 active:bg-rose-500/15 dark:text-rose-400"
                       onClick={() => {
                         runCommandFromUiRef.current('delete');
                         setTouchContextMenu(null);
