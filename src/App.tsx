@@ -856,7 +856,8 @@ export function App() {
         new Set((detail.articleDiffs ?? []).map((entry) => entry.articleId)),
       );
       setDiffConflictResolutions({});
-      setFocusedDiffShapeId(computed.items[0]?.shapeId ?? null);
+      const isPhoneViewport = typeof window !== 'undefined' && window.innerWidth < 640;
+      setFocusedDiffShapeId(isPhoneViewport ? null : (computed.items[0]?.shapeId ?? null));
     },
     [],
   );
@@ -990,7 +991,8 @@ export function App() {
       setSelectedDiffShapeIds(new Set(diff.items.map((item) => item.shapeId)));
       setSelectedDiffArticleIds(new Set());
       setDiffConflictResolutions({});
-      setFocusedDiffShapeId(diff.items[0]?.shapeId ?? null);
+      const isPhoneViewport = typeof window !== 'undefined' && window.innerWidth < 640;
+      setFocusedDiffShapeId(isPhoneViewport ? null : (diff.items[0]?.shapeId ?? null));
       setDraftReviewOpen(true);
       setSelectedIds([]);
     },

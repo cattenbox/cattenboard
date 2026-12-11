@@ -175,6 +175,7 @@ export function DraftReviewDrawer({
     pointerId: number;
     startY: number;
     startHeight: number;
+    currentHeight: number;
     lastY: number;
     lastTime: number;
     velocityPxPerSec: number;
@@ -287,12 +288,17 @@ export function DraftReviewDrawer({
         pointerId: event.pointerId,
         startY: event.clientY,
         startHeight,
+        currentHeight: startHeight,
         lastY: event.clientY,
         lastTime: performance.now(),
         velocityPxPerSec: 0,
         moved: false,
       };
-      event.currentTarget.setPointerCapture?.(event.pointerId);
+      try {
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+      } catch {
+        // Synthetic or detached pointerId on WebKit
+      }
     };
 
     const handleDragPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -312,6 +318,7 @@ export function DraftReviewDrawer({
       const minH = 68;
       const maxH = Math.round(vh * 0.9);
       const nextH = Math.max(minH, Math.min(maxH, state.startHeight + totalDeltaUp));
+      state.currentHeight = nextH;
       setDragHeightPx(nextH);
     };
 
@@ -319,7 +326,11 @@ export function DraftReviewDrawer({
       const state = dragStateRef.current;
       if (!state || state.pointerId !== event.pointerId) return;
       dragStateRef.current = null;
-      event.currentTarget.releasePointerCapture?.(event.pointerId);
+      try {
+        event.currentTarget.releasePointerCapture?.(event.pointerId);
+      } catch {
+        // Pointer was not captured
+      }
 
       if (!state.moved) {
         setDragHeightPx(null);
@@ -328,7 +339,7 @@ export function DraftReviewDrawer({
         return;
       }
 
-      const finalHeight = dragHeightPx ?? state.startHeight;
+      const finalHeight = state.currentHeight;
       setDragHeightPx(null);
       const nextSnap = resolveNextDraftSnap({
         currentSnap: activeSnap,
@@ -596,18 +607,18 @@ export function DraftReviewDrawer({
                           <button
                             type="button"
                             onClick={() => onFocusShape(item)}
-                            className="flex min-h-[56px] min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 py-2 text-left"
+                            className="flex min-h-[56px] min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 overflow-hidden py-2 text-left"
                           >
-                            <div className="grid min-w-0 flex-1 gap-0.5">
-                              <div className="flex items-center gap-1.5">
+                            <div className="grid min-w-0 flex-1 gap-0.5 overflow-hidden">
+                              <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
                                 <span className={cn('shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-extrabold', kindPillClass)}>
                                   {kindLabel}
                                 </span>
-                                <span className="truncate text-xs font-bold text-[color:var(--ink)]">
+                                <span className="min-w-0 flex-1 truncate text-xs font-bold text-[color:var(--ink)]">
                                   {label}
                                 </span>
                               </div>
-                              <span className="truncate text-[11px] text-[color:var(--muted-soft)]">
+                              <span className="min-w-0 truncate text-[11px] text-[color:var(--muted-soft)]">
                                 {!included
                                   ? t.draftDiffExcludedHint
                                   : item.kind === 'conflict' && item.conflictingFields.length > 0
@@ -716,6 +727,8 @@ export function DraftReviewDrawer({
     return (
       <>
         <DraftReviewBanner
+          inFlow
+          className="fixed left-0 right-0 top-[calc(var(--topbar-h-pad-landscape,52px)+var(--safe-top,0px))]"
           mode={mode}
           title={bannerTitle}
           subtitle={bannerSubtitle}
@@ -760,12 +773,18 @@ export function DraftReviewDrawer({
 
   // ── >=1024px (Pad Landscape expanded 320px & Desktop 352px) ──
   const drawerWidthClass = viewport.isPadLandscape
-    ? 'w-[320px] left-[76px]'
-    : 'w-[min(352px,calc(100vw-32px))] left-4';
+    ? 'w-[320px] left-[76px] top-[100px]'
+    : 'w-[min(352px,calc(100vw-32px))] left-4 top-[132px]';
 
   return (
     <>
       <DraftReviewBanner
+        inFlow={viewport.isPadLandscape}
+        className={
+          viewport.isPadLandscape
+            ? 'fixed left-0 right-0 top-[calc(var(--topbar-h-pad-landscape,52px)+var(--safe-top,0px))]'
+            : undefined
+        }
         mode={mode}
         title={bannerTitle}
         subtitle={bannerSubtitle}
@@ -783,7 +802,7 @@ export function DraftReviewDrawer({
         aria-label={mode === 'version' ? t.versionDiffPreviewTitle : t.draftReviewModeTitle}
         data-slot="draft-review-drawer"
         className={cn(
-          'pointer-events-auto fixed bottom-20 top-[132px] z-[110] flex flex-col overflow-hidden rounded-2xl glass-strong border border-[color:var(--line-strong)] shadow-[0_8px_32px_rgba(15,23,42,0.08)]',
+          'pointer-events-auto fixed bottom-20 z-[110] flex flex-col overflow-hidden rounded-2xl glass-strong border border-[color:var(--line-strong)] shadow-[0_8px_32px_rgba(15,23,42,0.08)]',
           drawerWidthClass,
         )}
       >

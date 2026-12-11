@@ -49,6 +49,8 @@ export type BoardArticleSplitPaneProps = {
   collabUser?: { name: string; color: string };
   /** Render fullscreen inside Slot 3 on compact viewports (<1024px) instead of fixed right split-pane. */
   fullscreenInCompact?: boolean;
+  /** Optional top offset override (e.g. Pad Landscape clearing the 52px Topbar + 36px DraftReviewBanner). */
+  topOffsetPx?: number;
   activeArticleDiff?: {
     entry: ArticleDraftDiffEntry;
     accepted: boolean;
@@ -101,6 +103,7 @@ export function BoardArticleSplitPane({
   collabReadOnly = false,
   collabUser,
   fullscreenInCompact = false,
+  topOffsetPx,
   activeArticleDiff = null,
 }: BoardArticleSplitPaneProps) {
   const viewport = useWorkspaceViewport();
@@ -151,7 +154,15 @@ export function BoardArticleSplitPane({
   return (
     <aside
       aria-label={t.splitArticlePane}
-      style={fullscreenInCompact ? undefined : { width: `${width}px` }}
+      data-slot="board-article-split-pane"
+      style={
+        fullscreenInCompact
+          ? undefined
+          : {
+              width: `${width}px`,
+              ...(topOffsetPx !== undefined ? { top: `${topOffsetPx}px` } : {}),
+            }
+      }
       className={
         fullscreenInCompact
           ? 'relative z-[50] flex h-full w-full flex-col overflow-hidden bg-[color:var(--surface)]'

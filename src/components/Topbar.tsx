@@ -465,30 +465,35 @@ export function Topbar({
             />
           </div>
 
-          {/* Center: Canvas | Article Segmented Control */}
+          {/* Center: Canvas | Article Segmented Control (44px button hit height, sleek 36px visual track) */}
           <div
             role="tablist"
             aria-label={t.viewMode}
             data-slot="compact-view-segmented"
-            className={`flex shrink-0 items-center rounded-full border border-[color:var(--line)] bg-[color:var(--surface-subtle)] p-0.5 ${segmentedWidthClass}`}
+            className={`relative flex h-11 shrink-0 items-center ${segmentedWidthClass}`}
           >
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-1 top-1 rounded-full border border-[color:var(--line)] bg-[color:var(--surface-subtle)]"
+            />
             <button
               type="button"
               role="tab"
               aria-selected={compactViewMode === 'canvas'}
               data-slot="compact-tab-canvas"
               onClick={() => onCompactViewModeChange?.('canvas')}
-              className={`relative flex min-h-9 flex-1 items-center justify-center gap-1 rounded-full px-3 text-xs font-bold transition-all ${
-                compactViewMode === 'canvas'
-                  ? 'bg-[color:var(--surface)] text-[color:var(--theme)] shadow-[0_1px_4px_rgba(15,23,42,0.10)]'
-                  : 'text-[color:var(--muted-soft)]'
-              }`}
-              style={{ minHeight: '36px' }}
+              className="relative z-[10] flex h-11 min-w-[56px] flex-1 cursor-pointer items-center justify-center px-0.5"
             >
-              {/* Invisible 44px vertical hit expansion */}
-              <span className="absolute -inset-y-1 inset-x-0" aria-hidden="true" />
-              {!isPhone ? <LayoutGrid size={13} /> : null}
-              <span>{t.mobileTabCanvas}</span>
+              <span
+                className={`flex h-8 w-full items-center justify-center gap-1 rounded-full px-2.5 text-xs font-bold transition-all ${
+                  compactViewMode === 'canvas'
+                    ? 'bg-[color:var(--surface)] text-[color:var(--theme)] shadow-[0_1px_4px_rgba(15,23,42,0.10)]'
+                    : 'text-[color:var(--muted-soft)]'
+                }`}
+              >
+                {!isPhone ? <LayoutGrid size={13} /> : null}
+                <span>{t.mobileTabCanvas}</span>
+              </span>
             </button>
             <button
               type="button"
@@ -496,16 +501,18 @@ export function Topbar({
               aria-selected={compactViewMode === 'article'}
               data-slot="compact-tab-article"
               onClick={() => onCompactViewModeChange?.('article')}
-              className={`relative flex min-h-9 flex-1 items-center justify-center gap-1 rounded-full px-3 text-xs font-bold transition-all ${
-                compactViewMode === 'article'
-                  ? 'bg-[color:var(--surface)] text-[color:var(--theme)] shadow-[0_1px_4px_rgba(15,23,42,0.10)]'
-                  : 'text-[color:var(--muted-soft)]'
-              }`}
-              style={{ minHeight: '36px' }}
+              className="relative z-[10] flex h-11 min-w-[56px] flex-1 cursor-pointer items-center justify-center px-0.5"
             >
-              <span className="absolute -inset-y-1 inset-x-0" aria-hidden="true" />
-              {!isPhone ? <FileText size={13} /> : null}
-              <span>{t.mobileTabArticle}</span>
+              <span
+                className={`flex h-8 w-full items-center justify-center gap-1 rounded-full px-2.5 text-xs font-bold transition-all ${
+                  compactViewMode === 'article'
+                    ? 'bg-[color:var(--surface)] text-[color:var(--theme)] shadow-[0_1px_4px_rgba(15,23,42,0.10)]'
+                    : 'text-[color:var(--muted-soft)]'
+                }`}
+              >
+                {!isPhone ? <FileText size={13} /> : null}
+                <span>{t.mobileTabArticle}</span>
+              </span>
             </button>
           </div>
 

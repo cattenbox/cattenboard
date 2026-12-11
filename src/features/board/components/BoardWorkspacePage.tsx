@@ -291,6 +291,18 @@ export function BoardWorkspacePage({
         (ctx.draftReviewOpen && draftDrawerSnap !== 'peek')),
   );
 
+  const compactAiBarVisible = Boolean(
+    viewport.isCompactWorkspace &&
+      !ctx.presenting &&
+      !hideCompactAiBar &&
+      ctx.aiJobCapsuleItems.length > 0,
+  );
+
+  // Lift Zoom Capsule above the 44px AI progress bar when visible on <1024px (zero collision)
+  const compactZoomBottomOffsetPx = compactAiBarVisible
+    ? compactBottomOffsetPx + 44
+    : compactBottomOffsetPx;
+
   const handleToggleShowResolvedComments = useCallback(() => {
     setShowResolvedComments((prev) => {
       const next = !prev;
@@ -520,7 +532,7 @@ export function BoardWorkspacePage({
       onRedo={ctx.onRedo}
       onRegisterPngExporter={ctx.onRegisterPngExporter}
       onRegisterQuickSticky={registerQuickSticky}
-      compactBottomOffsetPx={compactBottomOffsetPx}
+      compactBottomOffsetPx={compactZoomBottomOffsetPx}
       toolLocked={toolLocked}
       onToolLockChange={setToolLocked}
       onOpenShortcuts={() => setShortcutsOpen(true)}
@@ -541,6 +553,13 @@ export function BoardWorkspacePage({
   const splitArticleNode = (fullscreenInCompact: boolean) => (
     <BoardArticleSplitPane
       fullscreenInCompact={fullscreenInCompact}
+      topOffsetPx={
+        !fullscreenInCompact && viewport.isPadLandscape
+          ? ctx.draftReviewOpen
+            ? 96
+            : 64
+          : undefined
+      }
       articleId={ctx.splitArticleId ?? ctx.activeArticleDiff?.articleId ?? referencedArticles[0]?.articleId ?? ''}
       boardId={routeBoardId}
       boardOwnerId={ctx.activeBoardOwnerId}
@@ -604,6 +623,7 @@ export function BoardWorkspacePage({
       data-viewport-tier={viewport.tier}
       data-input-mode={viewport.inputMode}
       data-canvas-gesturing={activeGesture ? 'true' : 'false'}
+      data-shape-count={ctx.shapes.length}
       className={
         viewport.isCompactWorkspace
           ? 'flex h-[var(--viewport-h,100dvh)] w-full flex-col overflow-hidden overscroll-none bg-[color:var(--surface-subtle)]'
@@ -617,7 +637,13 @@ export function BoardWorkspacePage({
       {renderCompactSlot2Banner()}
 
       {/* Slot 3: Main Workspace */}
-      <div className="relative min-h-0 flex-1 overflow-hidden">
+      <div
+        className={
+          viewport.isCompactWorkspace
+            ? 'relative min-h-0 flex-1 overflow-hidden'
+            : 'relative h-full w-full overflow-hidden'
+        }
+      >
         {viewport.isCompactWorkspace && compactViewMode === 'article' && !ctx.presenting ? (
           <div
             key="compact-article"
@@ -662,6 +688,24 @@ export function BoardWorkspacePage({
               showResolved={showResolvedComments}
               onResolvedCountChange={setResolvedCommentsCount}
             />
+
+            {ctx.draftReviewOpen && ctx.activeDiffResult && !ctx.presenting ? (
+              <CanvasDiffOverlay
+                items={ctx.activeDiffResult.items}
+                selectedIds={ctx.selectedDiffShapeIds}
+                conflictResolutions={ctx.diffConflictResolutions}
+                focusedShapeId={ctx.focusedDiffShapeId}
+                viewport={{ x: ctx.position.x, y: ctx.position.y, scale: ctx.scale }}
+                canReview={ctx.canReviewDraft && !ctx.draftActionBusy}
+                t={ctx.t}
+                onSelectItem={(shapeId) => {
+                  const match = ctx.activeDiffResult?.items.find((item) => item.shapeId === shapeId);
+                  if (match) ctx.onFocusDiffShape(match);
+                }}
+                onKeepItem={handleDiffKeepItem}
+                onRejectItem={handleDiffRejectItem}
+              />
+            ) : null}
           </div>
         )}
       </div>
@@ -699,7 +743,7 @@ export function BoardWorkspacePage({
 
       {/* Toolbars (Pad Portrait bottom creation bar / Pad Landscape & Desktop left strip; hidden on Phone) */}
       {!ctx.presenting &&
-      !ctx.draftReviewOpen &&
+      (!ctx.draftReviewOpen || viewport.isPadLandscape) &&
       !(viewport.isCompactWorkspace && compactViewMode === 'article') &&
       !(
         viewport.isPadPortrait &&
@@ -757,55 +801,38 @@ export function BoardWorkspacePage({
         onSynthesizeArticle={ctx.onAiSynthesizeArticleFromSelection}
       />
 
-      {/* Draft Review Overlay & Drawer */}
+      {/* Draft Review Drawer */}
       {ctx.draftReviewOpen && ctx.activeDiffResult && !ctx.presenting ? (
-        <>
-          <CanvasDiffOverlay
-            items={ctx.activeDiffResult.items}
-            selectedIds={ctx.selectedDiffShapeIds}
-            conflictResolutions={ctx.diffConflictResolutions}
-            focusedShapeId={ctx.focusedDiffShapeId}
-            viewport={{ x: ctx.position.x, y: ctx.position.y, scale: ctx.scale }}
-            canReview={ctx.canReviewDraft && !ctx.draftActionBusy}
-            t={ctx.t}
-            onSelectItem={(shapeId) => {
-              const match = ctx.activeDiffResult?.items.find((item) => item.shapeId === shapeId);
-              if (match) ctx.onFocusDiffShape(match);
-            }}
-            onKeepItem={handleDiffKeepItem}
-            onRejectItem={handleDiffRejectItem}
-          />
-          <DraftReviewDrawer
-            open={ctx.draftReviewOpen}
-            mode={ctx.draftReviewMode}
-            drafts={ctx.activeDrafts}
-            activeDraft={ctx.activeDraftDetail}
-            versionPreviewMeta={ctx.versionDiffMeta}
-            diffResult={ctx.activeDiffResult}
-            selectedShapeIds={ctx.selectedDiffShapeIds}
-            selectedArticleIds={ctx.selectedDiffArticleIds}
-            conflictResolutions={ctx.diffConflictResolutions}
-            focusedShapeId={ctx.focusedDiffShapeId}
-            canReview={ctx.canReviewDraft}
-            busy={ctx.draftActionBusy}
-            snap={draftDrawerSnap}
-            onSnapChange={setDraftDrawerSnap}
-            splitPaneOpen={Boolean(ctx.splitArticleId || ctx.activeArticleDiff)}
-            t={ctx.t}
-            onSelectDraft={(draftId) => ctx.onOpenDraftReview(draftId)}
-            onToggleShapeIncluded={ctx.onToggleDiffShapeIncluded}
-            onToggleAllShapes={ctx.onToggleAllDiffShapes}
-            onToggleArticleIncluded={ctx.onToggleDiffArticleIncluded}
-            onResolveConflict={ctx.onResolveDiffConflict}
-            onFocusShape={ctx.onFocusDiffShape}
-            onOpenArticleDiff={ctx.onOpenArticleDiff}
-            onMerge={ctx.onMergeActiveDraft}
-            onRequestChanges={ctx.onRequestChangesActiveDraft}
-            onDiscard={ctx.onDiscardActiveDraft}
-            onRestoreVersion={ctx.onRestorePreviewedVersion}
-            onExit={ctx.onExitDraftReview}
-          />
-        </>
+        <DraftReviewDrawer
+          open={ctx.draftReviewOpen}
+          mode={ctx.draftReviewMode}
+          drafts={ctx.activeDrafts}
+          activeDraft={ctx.activeDraftDetail}
+          versionPreviewMeta={ctx.versionDiffMeta}
+          diffResult={ctx.activeDiffResult}
+          selectedShapeIds={ctx.selectedDiffShapeIds}
+          selectedArticleIds={ctx.selectedDiffArticleIds}
+          conflictResolutions={ctx.diffConflictResolutions}
+          focusedShapeId={ctx.focusedDiffShapeId}
+          canReview={ctx.canReviewDraft}
+          busy={ctx.draftActionBusy}
+          snap={draftDrawerSnap}
+          onSnapChange={setDraftDrawerSnap}
+          splitPaneOpen={Boolean(ctx.splitArticleId || ctx.activeArticleDiff)}
+          t={ctx.t}
+          onSelectDraft={(draftId) => ctx.onOpenDraftReview(draftId)}
+          onToggleShapeIncluded={ctx.onToggleDiffShapeIncluded}
+          onToggleAllShapes={ctx.onToggleAllDiffShapes}
+          onToggleArticleIncluded={ctx.onToggleDiffArticleIncluded}
+          onResolveConflict={ctx.onResolveDiffConflict}
+          onFocusShape={ctx.onFocusDiffShape}
+          onOpenArticleDiff={ctx.onOpenArticleDiff}
+          onMerge={ctx.onMergeActiveDraft}
+          onRequestChanges={ctx.onRequestChangesActiveDraft}
+          onDiscard={ctx.onDiscardActiveDraft}
+          onRestoreVersion={ctx.onRestorePreviewedVersion}
+          onExit={ctx.onExitDraftReview}
+        />
       ) : null}
 
       {/* <1024px Fullscreen ArticleDiffView (z-130) */}

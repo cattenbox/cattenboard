@@ -41,7 +41,7 @@ export function CalloutNodeView({ node, editor, updateAttributes }: NodeViewProp
           {displayEmoji}
         </button>
         {isEditable && emojiMenuOpen ? (
-          <div className="absolute left-0 top-9 z-40 grid w-44 grid-cols-5 gap-1 rounded-xl border border-slate-200 bg-white p-2 shadow-lg dark:border-slate-800 dark:bg-slate-900">
+          <div className="absolute left-0 top-9 z-[120] grid w-44 grid-cols-5 gap-1 rounded-xl border border-slate-200 bg-white p-2 shadow-lg dark:border-slate-800 dark:bg-slate-900">
             {CALLOUT_EMOJIS.map((emoji) => (
               <button
                 key={emoji}

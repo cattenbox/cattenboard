@@ -12,6 +12,7 @@
     "db:studio": "drizzle-kit studio",
     "build": "tsc -b && vite build",
     "test:e2e": "playwright test",
+    "test:e2e:mobile-pad": "playwright test e2e/mobilePadPhase1.e2e.ts",
     "preview": "vite preview --host 0.0.0.0",
     "start": "bun server/index.ts",
     "stats:attribution": "bun scripts/attribution-report.ts"

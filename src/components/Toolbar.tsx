@@ -268,7 +268,7 @@ export function Toolbar({
   const isPadLandscape = viewport.isPadLandscape;
   const itemBoxClass = isPadLandscape && viewport.isTouch ? 'size-11' : 'size-9';
   const asideClass = isPadLandscape
-    ? 'fixed left-3 top-1/2 -translate-y-1/2 z-[50] flex max-h-[calc(100dvh-110px)] w-[56px] flex-col items-center gap-1 overflow-y-auto overflow-x-hidden rounded-[14px] p-1.5 [scrollbar-width:none] glass-panel'
+    ? 'fixed left-3 top-[calc(50%+24px)] -translate-y-1/2 z-[50] flex max-h-[calc(100dvh-196px)] w-[56px] flex-col items-center gap-1 overflow-y-auto overflow-x-hidden rounded-[14px] p-1.5 [scrollbar-width:none] glass-panel'
     : 'fixed left-4 top-[104px] z-[50] flex max-h-[calc(100vh-170px)] w-[52px] flex-col gap-1.5 overflow-y-auto overflow-x-hidden rounded-xl p-1.5 [scrollbar-width:none] glass-panel';
 
   return (

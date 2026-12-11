@@ -1799,55 +1799,120 @@ export function ArticleEditor({
       <aside
         className={
           compactMode
-            ? 'order-first flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/70 bg-slate-50/80 px-3 py-2 dark:border-slate-800 dark:bg-slate-900/70'
+            ? 'order-first flex flex-nowrap items-center justify-between gap-2 rounded-xl border border-[color:var(--line)] bg-[color:var(--surface-subtle)] px-3 py-1.5'
             : 'sticky top-6 z-[20] grid w-48 grid-cols-1 gap-3 rounded-lg glass-subtle p-3 max-[1100px]:static max-[1100px]:order-first max-[1100px]:mx-auto max-[1100px]:w-[min(860px,100%)] max-[1100px]:grid-cols-[auto_auto_minmax(0,1fr)] max-[680px]:grid-cols-1'
         }
         aria-label={t.articleActions}
       >
-        <div className="flex items-start justify-between gap-2 max-[1100px]:col-span-3 max-[680px]:col-span-1">
-          <div className="grid gap-1">
-            <span className="text-xs font-black uppercase tracking-[0.16em] text-slate-500">{t.articleActions}</span>
-            <span className="min-h-4 text-xs font-semibold text-slate-500" aria-live="polite">
-              {saveStatusLabel}
-            </span>
-            {!articleLoading ? (
-              <span className="text-xs text-slate-500">
-                {t.wordCount(wordCount)} · {t.readingMinutes(readingMinutes)}
-              </span>
-            ) : null}
-          </div>
-          {!viewport.isDesktop || compactMode ? (
-            <button
-              type="button"
-              data-slot="article-outline-drawer-trigger"
-              title={t.articleOutlineDrawer}
-              aria-label={t.articleOutlineDrawer}
-              aria-expanded={outlineDrawerOpen}
-              onClick={() => setOutlineDrawerOpen((prev) => !prev)}
-              className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-[10px] border border-[color:var(--line)] bg-[color:var(--surface)] text-[color:var(--ink)] transition-transform active:scale-95 hover:border-[color:var(--theme)] hover:text-[color:var(--theme)]"
-            >
-              <ListTree size={18} />
-            </button>
-          ) : null}
-        </div>
-        {!isCollabMode ? (
-          <Button type="button" className="w-full justify-start" disabled={collabReadOnly || articleLoading || saving || sharing} title={`${t.save} (⌘S / Ctrl+S)`} onClick={() => void saveArticle('manual')}>
-            <Save size={16} />
-            {articleLoading || saving ? t.loading : t.save}
-          </Button>
-        ) : null}
-        {!collabReadOnly ? (
-          <Button type="button" className="w-full justify-start" variant="outline" disabled={articleLoading || saving || sharing} onClick={() => setShareConfirmOpen(true)}>
-            <Share2 size={16} />
-            {sharing ? t.sharingArticle : t.shareArticle}
-          </Button>
-        ) : null}
-        <Button type="button" className="w-full justify-start" variant="outline" disabled={articleLoading} title={t.copyMarkdown} aria-label={t.copyMarkdown} onClick={() => void copyArticleMarkdown()}>
-          <ClipboardCopy size={16} />
-          {t.copyMarkdown}
-        </Button>
-        {!compactMode ? (
+        {compactMode ? (
           <>
+            <div className="flex min-w-0 flex-1 items-center gap-2 text-xs font-semibold text-[color:var(--muted-soft)]">
+              <span className="inline-block size-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
+              <span className="truncate">
+                {saveStatusLabel ? `${saveStatusLabel} · ` : ''}
+                {!articleLoading ? `${t.wordCount(wordCount)} · ${t.readingMinutes(readingMinutes)}` : t.loading}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                data-slot="article-outline-drawer-trigger"
+                title={t.articleOutlineDrawer}
+                aria-label={t.articleOutlineDrawer}
+                aria-expanded={outlineDrawerOpen}
+                onClick={() => setOutlineDrawerOpen((prev) => !prev)}
+                className={`flex shrink-0 cursor-pointer items-center justify-center rounded-[10px] border border-[color:var(--line)] bg-[color:var(--surface)] text-[color:var(--ink)] transition-transform active:scale-95 hover:border-[color:var(--theme)] hover:text-[color:var(--theme)] ${
+                  isTouchWriting ? 'size-11' : 'size-8'
+                }`}
+              >
+                <ListTree size={16} />
+              </button>
+              {!isCollabMode ? (
+                <button
+                  type="button"
+                  disabled={collabReadOnly || articleLoading || saving || sharing}
+                  title={`${t.save} (⌘S / Ctrl+S)`}
+                  aria-label={t.save}
+                  onClick={() => void saveArticle('manual')}
+                  className={`flex shrink-0 cursor-pointer items-center justify-center rounded-[10px] border border-[color:var(--line)] bg-[color:var(--surface)] text-[color:var(--ink)] transition-transform active:scale-95 disabled:opacity-40 ${
+                    isTouchWriting ? 'size-11' : 'size-8'
+                  }`}
+                >
+                  <Save size={16} />
+                </button>
+              ) : null}
+              {!collabReadOnly ? (
+                <button
+                  type="button"
+                  disabled={articleLoading || saving || sharing}
+                  title={t.shareArticle}
+                  aria-label={t.shareArticle}
+                  onClick={() => setShareConfirmOpen(true)}
+                  className={`flex shrink-0 cursor-pointer items-center justify-center rounded-[10px] border border-[color:var(--line)] bg-[color:var(--surface)] text-[color:var(--ink)] transition-transform active:scale-95 disabled:opacity-40 ${
+                    isTouchWriting ? 'size-11' : 'size-8'
+                  }`}
+                >
+                  <Share2 size={16} />
+                </button>
+              ) : null}
+              <button
+                type="button"
+                disabled={articleLoading}
+                title={t.copyMarkdown}
+                aria-label={t.copyMarkdown}
+                onClick={() => void copyArticleMarkdown()}
+                className={`flex shrink-0 cursor-pointer items-center justify-center rounded-[10px] border border-[color:var(--line)] bg-[color:var(--surface)] text-[color:var(--ink)] transition-transform active:scale-95 disabled:opacity-40 ${
+                  isTouchWriting ? 'size-11' : 'size-8'
+                }`}
+              >
+                <ClipboardCopy size={16} />
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="flex items-start justify-between gap-2 max-[1100px]:col-span-3 max-[680px]:col-span-1">
+              <div className="grid gap-1">
+                <span className="text-xs font-black uppercase tracking-[0.16em] text-slate-500">{t.articleActions}</span>
+                <span className="min-h-4 text-xs font-semibold text-slate-500" aria-live="polite">
+                  {saveStatusLabel}
+                </span>
+                {!articleLoading ? (
+                  <span className="text-xs text-slate-500">
+                    {t.wordCount(wordCount)} · {t.readingMinutes(readingMinutes)}
+                  </span>
+                ) : null}
+              </div>
+              {!viewport.isDesktop ? (
+                <button
+                  type="button"
+                  data-slot="article-outline-drawer-trigger"
+                  title={t.articleOutlineDrawer}
+                  aria-label={t.articleOutlineDrawer}
+                  aria-expanded={outlineDrawerOpen}
+                  onClick={() => setOutlineDrawerOpen((prev) => !prev)}
+                  className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-[10px] border border-[color:var(--line)] bg-[color:var(--surface)] text-[color:var(--ink)] transition-transform active:scale-95 hover:border-[color:var(--theme)] hover:text-[color:var(--theme)]"
+                >
+                  <ListTree size={18} />
+                </button>
+              ) : null}
+            </div>
+            {!isCollabMode ? (
+              <Button type="button" className="w-full justify-start" disabled={collabReadOnly || articleLoading || saving || sharing} title={`${t.save} (⌘S / Ctrl+S)`} onClick={() => void saveArticle('manual')}>
+                <Save size={16} />
+                {articleLoading || saving ? t.loading : t.save}
+              </Button>
+            ) : null}
+            {!collabReadOnly ? (
+              <Button type="button" className="w-full justify-start" variant="outline" disabled={articleLoading || saving || sharing} onClick={() => setShareConfirmOpen(true)}>
+                <Share2 size={16} />
+                {sharing ? t.sharingArticle : t.shareArticle}
+              </Button>
+            ) : null}
+            <Button type="button" className="w-full justify-start" variant="outline" disabled={articleLoading} title={t.copyMarkdown} aria-label={t.copyMarkdown} onClick={() => void copyArticleMarkdown()}>
+              <ClipboardCopy size={16} />
+              {t.copyMarkdown}
+            </Button>
             <Button type="button" className="w-full justify-start" variant="outline" disabled={articleLoading} title={t.downloadMarkdown} onClick={downloadArticleMarkdown}>
               <Download size={16} />
               {t.downloadMarkdown}
@@ -1868,7 +1933,7 @@ export function ArticleEditor({
               {widePage ? t.articlePageWidthStandard : t.articlePageWidthWide}
             </Button>
           </>
-        ) : null}
+        )}
         {publicArticleUrl ? (
           <div className="grid gap-2 max-[1100px]:col-span-3 max-[680px]:col-span-1">
             <span className="text-xs font-semibold text-slate-500">{t.publicLink}</span>

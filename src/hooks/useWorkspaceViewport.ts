@@ -47,8 +47,9 @@ export function resolveViewportTier(width: number): WorkspaceViewportTier {
 export function resolveInitialInputMode(
   matchesCoarse: boolean,
   matchesNoHover: boolean,
+  hasTouchPointsOnCompactViewport = false,
 ): WorkspaceInputMode {
-  return matchesCoarse || matchesNoHover ? 'touch' : 'precision';
+  return matchesCoarse || matchesNoHover || hasTouchPointsOnCompactViewport ? 'touch' : 'precision';
 }
 
 export function resolveInputModeFromPointerType(
@@ -137,7 +138,14 @@ function readBrowserViewportState(inputModeOverride?: WorkspaceInputMode): Works
     typeof window.matchMedia === 'function'
       ? window.matchMedia('(hover: none)').matches
       : false;
-  const inputMode = inputModeOverride ?? resolveInitialInputMode(matchesCoarse, matchesNoHover);
+  const hasTouchPointsOnCompactViewport =
+    window.innerWidth < 1280 &&
+    typeof navigator !== 'undefined' &&
+    typeof navigator.maxTouchPoints === 'number' &&
+    navigator.maxTouchPoints > 0;
+  const inputMode =
+    inputModeOverride ??
+    resolveInitialInputMode(matchesCoarse, matchesNoHover, hasTouchPointsOnCompactViewport);
   const vv = window.visualViewport
     ? { height: window.visualViewport.height, offsetTop: window.visualViewport.offsetTop }
     : null;
@@ -205,9 +213,15 @@ function useWorkspaceViewportInternal(): WorkspaceViewportState {
       typeof window.matchMedia === 'function' ? window.matchMedia('(hover: none)') : null;
 
     const handleMediaChange = () => {
+      const hasTouchPointsOnCompactViewport =
+        window.innerWidth < 1280 &&
+        typeof navigator !== 'undefined' &&
+        typeof navigator.maxTouchPoints === 'number' &&
+        navigator.maxTouchPoints > 0;
       const nextMode = resolveInitialInputMode(
         Boolean(coarseMql?.matches),
         Boolean(noHoverMql?.matches),
+        hasTouchPointsOnCompactViewport,
       );
       syncViewport(nextMode);
     };

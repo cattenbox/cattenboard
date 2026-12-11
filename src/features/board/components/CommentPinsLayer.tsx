@@ -243,6 +243,7 @@ export function CommentPinsLayer({
   const shapeAnchorOffsetsRef = useRef<Map<string, { dx: number; dy: number }>>(new Map());
   const liveEventEpochRef = useRef(0);
   const deletedCommentIdsRef = useRef<Set<string>>(new Set());
+  const overlayRef = useRef<HTMLDivElement | null>(null);
   const shapeById = useMemo(() => new Map(shapes.map((s) => [s.id, s])), [shapes]);
 
   useEffect(() => {
@@ -779,8 +780,9 @@ export function CommentPinsLayer({
   return (
     <>
       <div
+        ref={overlayRef}
         data-slot="comment-pins-layer"
-        className={`fixed inset-0 z-[20] overflow-hidden ${
+        className={`absolute inset-0 z-[20] overflow-hidden ${
           placingComment ? 'pointer-events-auto cursor-crosshair' : 'pointer-events-none'
         }`}
         onClick={handleOverlayClick}
@@ -878,6 +880,7 @@ export function CommentPinsLayer({
         <Sheet open onOpenChange={(open) => { if (!open) setActiveCommentId(null); }}>
           <SheetContent
             side="bottom"
+            showCloseButton={false}
             data-slot="comment-thread-sheet"
             className="z-[120] flex h-[65dvh] flex-col overflow-hidden rounded-t-[22px] border-t border-[color:var(--line-strong)] bg-[color:var(--surface)] px-4 pt-3 text-[color:var(--ink)]"
             overlayClassName="z-[120]"
@@ -895,8 +898,9 @@ export function CommentPinsLayer({
       {!viewport.isPhone && activeThread
         ? (() => {
             const worldPos = resolveCommentWorldPosition(activeThread.root);
-            const screenX = worldPos.x * scale + position.x;
-            const screenY = worldPos.y * scale + position.y;
+            const layerRect = overlayRef.current?.getBoundingClientRect();
+            const screenX = (layerRect?.left ?? 0) + worldPos.x * scale + position.x;
+            const screenY = (layerRect?.top ?? 0) + worldPos.y * scale + position.y;
             const clamped = computeClampedCommentPopoverPosition({
               pinScreenX: screenX,
               pinScreenY: screenY,
@@ -985,9 +989,10 @@ export function CommentPinsLayer({
           </Sheet>
         ) : (
           (() => {
+            const layerRect = overlayRef.current?.getBoundingClientRect();
             const clamped = computeClampedCommentPopoverPosition({
-              pinScreenX: draftPin.worldX * scale + position.x,
-              pinScreenY: draftPin.worldY * scale + position.y,
+              pinScreenX: (layerRect?.left ?? 0) + draftPin.worldX * scale + position.x,
+              pinScreenY: (layerRect?.top ?? 0) + draftPin.worldY * scale + position.y,
               popoverWidth: 288,
               popoverHeight: 180,
               viewportWidth: viewport.width || 1280,

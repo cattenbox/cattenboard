@@ -1,5 +1,5 @@
-import { AlertTriangle, Check, Minus, Plus, RefreshCw, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { AlertTriangle, Check, Minus, Plus, X } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
 import { useWorkspaceViewport } from '@/hooks/useWorkspaceViewport';
 import type { Messages } from '@/i18n';
 import { cn } from '@/lib/utils';
@@ -156,6 +156,7 @@ export function CanvasDiffOverlay({
   const workspaceViewport = useWorkspaceViewport();
   const [pinnedShapeId, setPinnedShapeId] = useState<string | null>(null);
   const [dismissedFocusedId, setDismissedFocusedId] = useState<string | null>(null);
+  const overlayLayerRef = useRef<HTMLDivElement | null>(null);
 
   const projectedItems = useMemo<ProjectedDiffOverlayItem[]>(() => {
     const out: ProjectedDiffOverlayItem[] = [];
@@ -311,10 +312,11 @@ export function CanvasDiffOverlay({
     <>
       {/* Layer 1 (z-10): Pass-through Diff bounding boxes & ghost outlines (pointer-events: none) */}
       <div
+        ref={overlayLayerRef}
         data-slot="canvas-diff-overlay"
         aria-label={t.draftReviewModeTitle}
         className={cn(
-          'pointer-events-none fixed inset-0 z-[10] overflow-hidden select-none',
+          'pointer-events-none absolute inset-0 z-[10] overflow-hidden select-none',
           className,
         )}
       >
@@ -377,14 +379,6 @@ export function CanvasDiffOverlay({
                     </span>
                   </div>
                 ) : null}
-
-                {included && item.kind === 'deleted' ? (
-                  <div className="pointer-events-none flex h-full w-full items-center justify-center overflow-hidden p-2 text-center">
-                    <span className="line-clamp-2 rounded-md bg-white/85 px-2 py-0.5 text-xs font-bold text-rose-800 line-through backdrop-blur-xs dark:bg-slate-900/85 dark:text-rose-200">
-                      {label}
-                    </span>
-                  </div>
-                ) : null}
               </div>
             </div>
           );
@@ -394,7 +388,7 @@ export function CanvasDiffOverlay({
       {/* Layer 2 (z-20): Interactive 44x44px Status Badges (+ / ~ / - / !) */}
       <div
         data-slot="canvas-diff-badges-layer"
-        className="pointer-events-none fixed inset-0 z-[20] overflow-hidden select-none"
+        className="pointer-events-none absolute inset-0 z-[20] overflow-hidden select-none"
       >
         {projectedItems.map(({ item, resolution, primaryRect, label, accentHex }) => {
           const badgeX = Math.round(primaryRect.x + primaryRect.width);
@@ -429,21 +423,18 @@ export function CanvasDiffOverlay({
             >
               <span
                 style={{ backgroundColor: accentHex }}
-                className="inline-flex h-6 min-w-6 items-center justify-center gap-0.5 rounded-full px-1.5 text-[11px] font-black leading-none text-white shadow-sm ring-2 ring-white dark:ring-slate-950"
+                className={cn(
+                  'inline-flex h-6 items-center justify-center rounded-full text-[12px] font-black leading-none text-white shadow-sm ring-2 ring-white dark:ring-slate-950',
+                  item.kind === 'conflict' ? 'min-w-6 gap-0.5 px-1.5 text-[10px]' : 'size-6',
+                )}
               >
                 {item.kind === 'added' ? (
-                  <>
-                    <Plus size={10} strokeWidth={3} />
-                    <span>+</span>
-                  </>
+                  <Plus size={13} strokeWidth={3} aria-hidden="true" />
                 ) : item.kind === 'deleted' ? (
-                  <>
-                    <Minus size={10} strokeWidth={3} />
-                    <span>-</span>
-                  </>
+                  <Minus size={13} strokeWidth={3} aria-hidden="true" />
                 ) : item.kind === 'conflict' ? (
                   <>
-                    <AlertTriangle size={10} strokeWidth={2.5} />
+                    <AlertTriangle size={10} strokeWidth={2.5} aria-hidden="true" />
                     <span>
                       {resolution === 'keep_main'
                         ? t.draftDiffMain
@@ -453,10 +444,9 @@ export function CanvasDiffOverlay({
                     </span>
                   </>
                 ) : (
-                  <>
-                    <RefreshCw size={9} strokeWidth={2.75} />
-                    <span>~</span>
-                  </>
+                  <span aria-hidden="true" className="text-[14px] font-black leading-none">
+                    ~
+                  </span>
                 )}
               </span>
             </button>
@@ -553,11 +543,15 @@ export function CanvasDiffOverlay({
           </div>
         ) : (
           (() => {
+            const layerRect = overlayLayerRef.current?.getBoundingClientRect();
+            const offsetX = layerRect?.left ?? 0;
+            const offsetY = layerRect?.top ?? 0;
             const pos = computeClampedDiffPopoverPosition({
               anchorX:
+                offsetX +
                 activeComparisonProjected.primaryRect.x +
                 activeComparisonProjected.primaryRect.width,
-              anchorY: activeComparisonProjected.primaryRect.y,
+              anchorY: offsetY + activeComparisonProjected.primaryRect.y,
               popoverWidth: DIFF_POPOVER_WIDTH,
               popoverHeight: DIFF_POPOVER_EST_HEIGHT,
               viewportWidth: workspaceViewport.width || 1280,
