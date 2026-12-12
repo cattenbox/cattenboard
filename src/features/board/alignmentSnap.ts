@@ -23,12 +23,24 @@ export type AlignmentSnap = {
 
 const EPSILON = 0.01;
 
-function closestDelta(moving: number[], targets: number[], threshold: number): number | undefined {
+// A box contributes three ordered coordinates on each axis. Prefer the
+// earlier coordinate on a tie, even when the two offsets have opposite signs.
+function nearestOffset(position: number, target: Bounds, axis: 'x' | 'y') {
+  const start = (axis === 'x' ? target.left : target.top) - position;
+  const center = (axis === 'x' ? target.centerX : target.centerY) - position;
+  const end = (axis === 'x' ? target.right : target.bottom) - position;
+  const nearer = Math.abs(start) <= Math.abs(center) ? start : center;
+  return Math.abs(nearer) <= Math.abs(end) ? nearer : end;
+}
+
+function closestDelta(moving: number[], others: readonly Bounds[], threshold: number, axis: 'x' | 'y') {
   let best: number | undefined;
+  // Keep the first equal match in moving-edge order, then board order.
   for (const from of moving) {
-    for (const to of targets) {
-      const delta = to - from;
+    for (const other of others) {
+      const delta = nearestOffset(from, other, axis);
       if (Math.abs(delta) <= threshold && (best === undefined || Math.abs(delta) < Math.abs(best))) {
+        if (delta === 0) return delta;
         best = delta;
       }
     }
@@ -36,62 +48,43 @@ function closestDelta(moving: number[], targets: number[], threshold: number): n
   return best;
 }
 
-/**
- * Snaps a dragged shape's edges and center to those of nearby shapes.
- * Returns how far to shift the shape, and the guide lines to draw for every
- * edge or center that ends up aligned.
- */
-export function computeAlignmentSnap(moving: Bounds, others: Bounds[], threshold: number): AlignmentSnap {
-  if (others.length === 0) return { dx: 0, dy: 0, guides: [] };
+function appendGuides(
+  guides: AlignmentGuide[],
+  snapped: Bounds,
+  others: readonly Bounds[],
+  orientation: AlignmentGuide['orientation'],
+) {
+  const vertical = orientation === 'vertical';
+  const positions = vertical
+    ? [snapped.left, snapped.centerX, snapped.right]
+    : [snapped.top, snapped.centerY, snapped.bottom];
 
-  const dx = closestDelta(
-    [moving.left, moving.centerX, moving.right],
-    others.flatMap((other) => [other.left, other.centerX, other.right]),
-    threshold,
-  );
-  const dy = closestDelta(
-    [moving.top, moving.centerY, moving.bottom],
-    others.flatMap((other) => [other.top, other.centerY, other.bottom]),
-    threshold,
-  );
+  for (const position of new Set(positions)) {
+    let start = vertical ? snapped.top : snapped.left;
+    let end = vertical ? snapped.bottom : snapped.right;
+    let found = false;
+    for (const other of others) {
+      const offset = nearestOffset(position, other, vertical ? 'x' : 'y');
+      if (Math.abs(offset) < EPSILON) {
+        found = true;
+        start = Math.min(start, vertical ? other.top : other.left);
+        end = Math.max(end, vertical ? other.bottom : other.right);
+      }
+    }
+    if (found) guides.push({ orientation, position, start, end });
+  }
+}
 
-  const snapped: Bounds = {
-    left: moving.left + (dx ?? 0),
-    right: moving.right + (dx ?? 0),
-    centerX: moving.centerX + (dx ?? 0),
-    top: moving.top + (dy ?? 0),
-    bottom: moving.bottom + (dy ?? 0),
-    centerY: moving.centerY + (dy ?? 0),
-  };
+/** Snap edges and centers, then span every aligned shape, including offscreen ones. */
+export function computeAlignmentSnap(moving: Bounds, others: readonly Bounds[], threshold: number): AlignmentSnap {
+  const dx = closestDelta([moving.left, moving.centerX, moving.right], others, threshold, 'x');
+  const dy = closestDelta([moving.top, moving.centerY, moving.bottom], others, threshold, 'y');
+  if (dx === undefined && dy === undefined) return { dx: 0, dy: 0, guides: [] };
 
+  const snapped = translateBounds(moving, dx ?? 0, dy ?? 0);
   const guides: AlignmentGuide[] = [];
-
-  if (dx !== undefined) {
-    for (const x of new Set([snapped.left, snapped.centerX, snapped.right])) {
-      const aligned = others.filter((other) => [other.left, other.centerX, other.right].some((value) => Math.abs(value - x) < EPSILON));
-      if (aligned.length === 0) continue;
-      guides.push({
-        orientation: 'vertical',
-        position: x,
-        start: Math.min(snapped.top, ...aligned.map((other) => other.top)),
-        end: Math.max(snapped.bottom, ...aligned.map((other) => other.bottom)),
-      });
-    }
-  }
-
-  if (dy !== undefined) {
-    for (const y of new Set([snapped.top, snapped.centerY, snapped.bottom])) {
-      const aligned = others.filter((other) => [other.top, other.centerY, other.bottom].some((value) => Math.abs(value - y) < EPSILON));
-      if (aligned.length === 0) continue;
-      guides.push({
-        orientation: 'horizontal',
-        position: y,
-        start: Math.min(snapped.left, ...aligned.map((other) => other.left)),
-        end: Math.max(snapped.right, ...aligned.map((other) => other.right)),
-      });
-    }
-  }
-
+  if (dx !== undefined) appendGuides(guides, snapped, others, 'vertical');
+  if (dy !== undefined) appendGuides(guides, snapped, others, 'horizontal');
   return { dx: dx ?? 0, dy: dy ?? 0, guides };
 }
 

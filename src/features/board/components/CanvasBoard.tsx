@@ -35,7 +35,8 @@ import type { CanvasBoardProps, EditableShape, SnapPreview, TextEditorState, Bou
 import { updateShapeTextAndAutoHeight, estimateMarkdownTextHeight } from '../textSizing';
 import { ShapeNode } from './ShapeNode';
 import type { ShapeNodeCallbacks } from './ShapeNode';
-import { computeAlignmentSnap, translateBounds, unionBounds } from '../alignmentSnap';
+import { translateBounds, unionBounds } from '../alignmentSnap';
+import { DragAlignment } from '../dragAlignment';
 import type { AlignmentGuide, Bounds } from '../alignmentSnap';
 import { TOOL_LOCK_SHORTCUT, commandForKey, isViewCommand, toolForKey } from '../canvasShortcuts';
 import type { BoardCommand, ViewCommand } from '../canvasShortcuts';
@@ -90,8 +91,6 @@ const ALIGN_MODES: Partial<Record<BoardCommand, AlignMode>> = {
 const CANVAS_HANDLE_ACCENT = '#0891b2';
 const CANVAS_HANDLE_FILL = '#ffffff';
 const ALIGNMENT_GUIDE_COLOR = '#f43f5e';
-/** Screen pixels within which a dragged shape snaps to another shape's edge or center. */
-const ALIGNMENT_SNAP_DISTANCE = 6;
 const PASTE_OFFSET = 24;
 /** Written to the system clipboard on copy, so a later paste can tell "our shapes" from text copied elsewhere. */
 const CLIPBOARD_MARKER = 'cattenbox:shapes';
@@ -246,11 +245,13 @@ export function CanvasBoard({
   const lastConnectorClickRef = useRef<ClickSample | null>(null);
   const lastCanvasClickRef = useRef<{ time: number; screen: Point } | null>(null);
   const marqueeRafRef = useRef<number | null>(null);
+  // Every shape drag owns one session, even when snapping is bypassed.
+  // Touch handlers use its presence to avoid starting a second gesture.
+  const dragAlignmentRef = useRef<DragAlignment | null>(null);
   // Set while several selected shapes are dragged together.
   // The transformer drags every attached node along with the one under the
   // pointer, so each selected shape reports its own drag events; only the
   // leader's are acted on.
-  const shapeDragActiveRef = useRef(false);
   const groupDragRef = useRef<{
     draggedId: string;
     ids: Set<string>;
@@ -259,9 +260,8 @@ export function CanvasBoard({
     start: Point;
     /** Where every selected node sat when the drag began. */
     nodeOrigins: Map<string, Point>;
-    /** The selection's combined bounds and what it can snap to. */
+    /** The selection's combined bounds when the drag started. */
     bounds?: Bounds;
-    others: Bounds[];
     /** How far the selection has moved, alignment snapping included. */
     delta: Point;
     finished: boolean;
@@ -378,6 +378,7 @@ export function CanvasBoard({
   // Immediately cancel any active inline text editor if permissions flip to read-only.
   useEffect(() => {
     if (!readOnly) return;
+    dragAlignmentRef.current = null;
     previewShapesRef.current = null;
     originalTextRef.current = null;
     originalHeightRef.current = null;
@@ -1052,7 +1053,7 @@ export function CanvasBoard({
       touchPointsRef.current.set(native.pointerId ?? 0, { x: native.clientX ?? 0, y: native.clientY ?? 0 });
       if (pinchRef.current) return;
 
-      if (touchPointsRef.current.size === 2 && !shapeDragActiveRef.current) {
+      if (touchPointsRef.current.size === 2 && !dragAlignmentRef.current) {
         event.evt.preventDefault();
         cancelLongPress();
         touchEmptyPanRef.current = null;
@@ -1101,7 +1102,7 @@ export function CanvasBoard({
           const info = longPressStartRef.current;
           longPressTimerRef.current = null;
           longPressStartRef.current = null;
-          if (!info || shapeDragActiveRef.current || pinchRef.current) return;
+          if (!info || dragAlignmentRef.current || pinchRef.current) return;
           stageRef.current?.stopDrag();
           touchEmptyPanRef.current = null;
           if (info.shapeId) {
@@ -1746,7 +1747,6 @@ export function CanvasBoard({
   }, []);
 
   const handleShapeDragStart = useCallback((shape: BoardShape, event: Konva.KonvaEventObject<DragEvent>) => {
-    shapeDragActiveRef.current = true;
     // The transformer starts a drag on every other selected node too; those
     // follow the leader set up below.
     const current = groupDragRef.current;
@@ -1774,23 +1774,23 @@ export function CanvasBoard({
     }
 
     propsRef.current.onActiveGestureChange?.(true);
-    const dragMembers = expandIdsWithFrameChildren(canonicalAtStart, selected);
+    const ids = new Set(expandIdsWithFrameChildren(canonicalAtStart, selected));
+    dragAlignmentRef.current = new DragAlignment(ids);
 
-    if (dragMembers.length < 2) {
+    if (ids.size < 2) {
       groupDragRef.current = null;
       return;
     }
 
-    const origin = canonicalAtStart;
-    const ids = new Set(dragMembers);
+    const origin = canonicalAtStart.filter((item) => ids.has(item.id));
     // Pen strokes are moved by their node offset while dragging, so their
     // points wait for the drop.
-    const previewIds = new Set(origin.filter((item) => ids.has(item.id) && item.type !== 'pen').map((item) => item.id));
+    const previewIds = new Set(origin.filter((item) => item.type !== 'pen').map((item) => item.id));
     // Connectors are left out: they are drawn from their points, which the
     // preview already moves.
     const nodeOrigins = new Map<string, Point>();
     for (const item of origin) {
-      if (!ids.has(item.id) || item.type === 'connector') continue;
+      if (item.type === 'connector') continue;
       const node = shapeRefs.current[item.id];
       if (node) nodeOrigins.set(item.id, node.position());
     }
@@ -1798,17 +1798,17 @@ export function CanvasBoard({
       draggedId: shape.id,
       ids,
       previewIds,
-      origin: origin.filter((item) => ids.has(item.id)),
+      origin,
       start: { x: event.target.x(), y: event.target.y() },
       nodeOrigins,
-      bounds: unionBounds(origin.filter((item) => ids.has(item.id)).filter(hasBounds).map(getShapeBounds)),
-      others: origin.filter((item) => !ids.has(item.id)).filter(hasBounds).map(getShapeBounds),
+      bounds: unionBounds(origin.filter(hasBounds).map(getShapeBounds)),
       delta: { x: 0, y: 0 },
       finished: false,
     };
   }, [cancelScheduledPreview, previewShapePatches]);
 
   const handleShapeDragMove = useCallback((shape: BoardShape, event: Konva.KonvaEventObject<DragEvent>) => {
+    const alignment = dragAlignmentRef.current;
     const groupDrag = groupDragRef.current;
     if (groupDrag) {
       if (shape.id !== groupDrag.draggedId) {
@@ -1822,8 +1822,13 @@ export function CanvasBoard({
       // The leader: the whole selection moves by its offset, snapping the
       // selection's combined bounds to other shapes (hold Cmd/Ctrl to place freely).
       let delta = { x: event.target.x() - groupDrag.start.x, y: event.target.y() - groupDrag.start.y };
-      if (groupDrag.bounds && !(event.evt?.metaKey || event.evt?.ctrlKey)) {
-        const snap = computeAlignmentSnap(translateBounds(groupDrag.bounds, delta.x, delta.y), groupDrag.others, ALIGNMENT_SNAP_DISTANCE / scaleRef.current);
+      if (groupDrag.bounds && alignment) {
+        const snap = alignment.snap(
+          translateBounds(groupDrag.bounds, delta.x, delta.y),
+          canonicalShapesRef.current,
+          scaleRef.current,
+          event.evt,
+        );
         if (snap.dx !== 0 || snap.dy !== 0) {
           delta = { x: delta.x + snap.dx, y: delta.y + snap.dy };
           event.target.position({ x: groupDrag.start.x + delta.x, y: groupDrag.start.y + delta.y });
@@ -1859,14 +1864,12 @@ export function CanvasBoard({
     let nextPosition = { x: event.target.x(), y: event.target.y() };
 
     // Snap edges and centers to other shapes; hold Cmd/Ctrl to place freely.
-    if (hasBounds(shape) && !(event.evt?.metaKey || event.evt?.ctrlKey)) {
-      const others = canonicalShapesRef.current
-        .filter((other): other is Extract<BoardShape, { width: number }> => other.id !== shape.id && hasBounds(other))
-        .map(getShapeBounds);
-      const snap = computeAlignmentSnap(
+    if (hasBounds(shape) && alignment) {
+      const snap = alignment.snap(
         getShapeBounds({ ...shape, ...nextPosition }),
-        others,
-        ALIGNMENT_SNAP_DISTANCE / scaleRef.current,
+        canonicalShapesRef.current,
+        scaleRef.current,
+        event.evt,
       );
       if (snap.dx !== 0 || snap.dy !== 0) {
         nextPosition = { x: nextPosition.x + snap.dx, y: nextPosition.y + snap.dy };
@@ -1886,7 +1889,10 @@ export function CanvasBoard({
   }, [previewShapePatches, schedulePreview, showAlignmentGuides]);
 
   const handleShapeDragEnd = useCallback((shape: BoardShape, event: Konva.KonvaEventObject<DragEvent>) => {
-    shapeDragActiveRef.current = false;
+    const groupDrag = groupDragRef.current;
+    if (groupDrag && (shape.id !== groupDrag.draggedId || groupDrag.finished)) return;
+
+    dragAlignmentRef.current = null;
     propsRef.current.onActiveGestureChange?.(false);
     showAlignmentGuides([]);
     const additions = duplicatedDragCopiesRef.current;
@@ -1927,9 +1933,7 @@ export function CanvasBoard({
       return patches;
     };
 
-    const groupDrag = groupDragRef.current;
     if (groupDrag) {
-      if (shape.id !== groupDrag.draggedId || groupDrag.finished) return;
       // Followers report their own drag end in this same event; keep the
       // group around until they have, so each is not committed separately.
       groupDrag.finished = true;

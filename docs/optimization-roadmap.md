@@ -1,8 +1,8 @@
 # Cattenbox engineering review and optimization roadmap
 
-Reviewed on 2026-12-12 against `main` at `a6e98d5`. The first two P0 changes have been implemented locally. The next focus is dragging and snapping.
+Reviewed on 2026-12-12 against `main` at `a6e98d5`. The build and workspace changes landed in [PR #80](https://github.com/cattenbox/cattenboard/pull/80). This revision covers drag and snap performance. The next priority is to measure board and article list queries.
 
-The original review and estimates follow. The [workspace results](#application-shell-and-route-loading) record the changes, regression checks and measurements since that review.
+The original review and estimates follow. The [workspace results](#application-shell-and-route-loading) and [drag results](#canvas-dragging-and-snapping) record subsequent changes, regression checks and measurements.
 
 ## Priorities
 
@@ -83,20 +83,43 @@ Chrome checks through the Codex extension covered editing, undo, back and forwar
 
 ### Canvas dragging and snapping
 
-[CanvasBoard.tsx](../src/features/board/components/CanvasBoard.tsx) already uses viewport culling, image caching and animation-frame scheduling. During single-shape dragging, the handler still filters the canonical shape list and calculates other shapes’ bounds on each move. [computeAlignmentSnap](../src/features/board/alignmentSnap.ts) then builds coordinate arrays and scans for guides.
+At `a0c2ffc`, [CanvasBoard](../src/features/board/components/CanvasBoard.tsx) rebuilt every target's bounds on each single-shape move. Group drags captured targets once and could keep snapping to a position a collaborator had changed or deleted.
 
-The local Bun microbenchmark used synthetic rectangles, 50 warm-up calls and 200 timed calls per size. Each moving rectangle was also present in the candidates, so this workload favors exact matches. The timings exclude candidate preparation, React updates, Konva drawing and network activity.
+Both paths now create a [drag session](../src/features/board/dragAlignment.ts) at gesture start. The first move with snapping enabled prepares the targets. Local previews reuse them. When the canonical shape list changes, the session walks it in board order and recalculates bounds only for new or changed geometry. This includes article height changes caused by title wrapping. Holding Cmd or Ctrl skips the lookup. Releasing the key uses the latest snapshot.
 
-| Candidates | Median | P95 |
-| ---: | ---: | ---: |
-| 100 | 0.035 ms | 0.162 ms |
-| 1,000 | 0.093 ms | 0.270 ms |
-| 5,000 | 0.409 ms | 0.729 ms |
-| 10,000 | 0.760 ms | 1.166 ms |
+[Alignment snapping](../src/features/board/alignmentSnap.ts) scans the cached bounds directly and extends guides without building arrays of matching shapes. Keeping the full board preserves alignment with distant objects. The six-pixel threshold follows zoom. Equal distances still favor the first moving edge, then board order, then the first target edge.
 
-First cache candidate bounds at drag start, following the existing group-drag approach. Invalidate affected entries when remote edits move, remove or add shapes. Compare complete frame traces before adding a spatial index. If scans still dominate, evaluate separate X and Y coordinate indexes for alignment and a spatial index for viewport or selection queries. Distant shapes can share an alignment axis, so restricting snapping to nearby rectangles can change behavior.
+#### Snap timings
 
-Cover ties, zoom-dependent thresholds, offscreen alignment, modifier-key bypass, multi-selection and remote edits during a drag.
+Run [`bun scripts/benchmark-drag.ts`](../scripts/benchmark-drag.ts) with Bun 1.4.5. The comparison used macOS on Apple silicon and the same grid of rectangles for both versions. The baseline reproduced the two candidate preparation paths at `a0c2ffc` using that revision's snap function. The moving shapes were excluded from the candidates. The original review's exact-match benchmark included the moving rectangle and omitted candidate preparation, so its timings are not directly comparable.
+
+All times are in milliseconds, shown as **before → after**. Each row covers 50 fresh sessions after 10 warm-ups and 200 moves within one session after 50 warm-ups. Timing includes bounds preparation and guide computation. It excludes rendering, event dispatch and network activity.
+
+| Targets | Selection | First snap median | Subsequent move median | Subsequent move p95 |
+| ---: | --- | ---: | ---: | ---: |
+| 1,000 | Single | 0.158 → 0.149 | 0.179 → 0.027 | 0.369 → 0.046 |
+| 1,000 | Two shapes | 0.205 → 0.120 | 0.037 → 0.015 | 0.062 → 0.020 |
+| 5,000 | Single | 1.013 → 0.832 | 1.005 → 0.060 | 1.406 → 0.099 |
+| 5,000 | Two shapes | 1.053 → 0.845 | 0.186 → 0.073 | 0.367 → 0.100 |
+| 10,000 | Single | 1.889 → 1.538 | 2.039 → 0.116 | 2.470 → 0.194 |
+| 10,000 | Two shapes | 2.064 → 1.574 | 0.458 → 0.146 | 0.666 → 0.199 |
+
+#### Chrome comparison
+
+A temporary production build of the [canvas harness](../e2e/canvasHarness.tsx) included both canvas versions, allowed 10,000 shapes and held the committed shape list stable during previews. Chrome 158 ran through the Codex extension at 1,736 × 966 CSS pixels, device pixel ratio 2, 100% board zoom and no network throttling. After one warm-up per version, the test alternated versions for four drags each. Each drag moved the same rectangle 444 pixels right and 200 down, then undid the move.
+
+| Shapes | Mousemove median | Mousemove p95 | Frame interval median | Frame interval p95 | Frame samples |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 5.9 → 4.6 ms | 9.0 → 9.1 ms | 8.5 → 8.5 ms | 17.0 → 17.1 ms | 29 → 30 |
+| 10,000 | 33.5 → 24.5 ms | 47.3 → 35.1 ms | 49.9 → 41.7 ms | 74.7 → 58.3 ms | 32 → 33 |
+
+Mousemove durations cover 32 events per version and size, measured from window capture through the canvas handlers. Frame intervals come from successive animation callbacks during the drag. At 10,000 shapes the longest interval fell from 85.7 to 66.6 ms, but intervals above 25 ms remained common (24 of 32 before, 26 of 33 after). These short local runs cannot establish sustained frame rates or memory use. Profile preview updates and drawing on longer traces before adding a spatial index.
+
+#### Regression checks
+
+- [Snap tests](../tests/alignmentSnap.test.ts) and [drag tests](../tests/dragAlignment.test.ts) cover edge priority, guide spans, zoom, modifiers, frame children, rotation, article layout and target order. Two in-memory Yjs stores exercise peer moves, additions and deletions during a local preview.
+- A separate comparison against `a0c2ffc` produced identical offsets and ordered guides for 20,000 generated inputs. Chrome checks covered single and group drops, undo and redo. Live multiplayer sessions were outside this comparison.
+- Bun passed 928 tests across 132 files. The production build and frontend, server, worker, editor and canvas type checks passed. The full `tsconfig.e2e.json` check reported the same 41 errors in five unrelated test files on both revisions.
 
 ### Board and article lists
 
