@@ -21,11 +21,17 @@ jobs:
       - name: Type check
         run: bunx tsc --noEmit
 
+      - name: Type check server
+        run: bunx tsc -p tsconfig.server.json --noEmit
+
       - name: Type check Trigger.dev worker
         run: bunx tsc -p tsconfig.trigger.json --noEmit
 
       - name: Run tests
         run: bun test
+
+      - name: Smoke test the editor in Chrome
+        run: bun run test:e2e --project=desktop-chromium e2e/editor.e2e.ts
 
       - name: Build
         env:

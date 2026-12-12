@@ -20,6 +20,112 @@ test('opens the real editor without Clerk and without page errors', async ({ pag
   expect(errors).toEqual([]);
 });
 
+test('a cold landing page can open a template with its paired article', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Open workspace', exact: true }).press('Control+k');
+  await page.getByRole('dialog', { name: 'Command palette' })
+    .getByRole('button', { name: 'Templates', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Start from a template' })
+    .getByRole('button', { name: 'Use template' }).first().click();
+
+  await expect(page).toHaveURL(/\/boards\/[^/]+$/);
+  await expect(page.getByRole('region', { name: 'Whiteboard canvas' })).toBeVisible();
+  const split = page.getByRole('complementary', { name: 'Article split view' });
+  await expect(split).toBeVisible();
+  const body = split.locator('.ProseMirror');
+  await expect(body).toContainText(/\S/);
+  const content = await body.innerText();
+  await expect.poll(() => readObjectCount(page)).toBeGreaterThan(0);
+  const title = split.getByRole('textbox', { name: 'Article title' });
+  await title.fill('Local draft before closing');
+  await split.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(split).toHaveCount(0);
+  await page.getByRole('button', { name: 'Article split view', exact: true }).click();
+  await expect(title).toHaveValue('Local draft before closing');
+  await expect(body).toHaveText(content, { useInnerText: true });
+});
+
+test('switching boards isolates edits, undo history and the article split view', async ({ page }) => {
+  const { errors } = await openEditor(page, { empty: true });
+  const originalUrl = page.url();
+  const canvas = page.getByRole('region', { name: 'Whiteboard canvas' });
+  const split = page.getByRole('complementary', { name: 'Article split view' });
+  const toggleSplit = page.getByRole('button', { name: 'Article split view', exact: true });
+
+  await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  await canvas.click({ position: { x: 300, y: 250 } });
+  await expect.poll(() => readObjectCount(page)).toBe(1);
+  await toggleSplit.click();
+  await expect(split).toBeVisible();
+
+  await page.keyboard.press('Control+k');
+  await page.getByRole('dialog', { name: 'Command palette' })
+    .getByRole('button', { name: 'New', exact: true }).click();
+  await expect(page).not.toHaveURL(originalUrl);
+  await expect.poll(() => readObjectCount(page)).toBe(0);
+  await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
+  await expect(split).toHaveCount(0);
+
+  await page.goBack();
+  await expect(page).toHaveURL(originalUrl);
+  await expect.poll(() => readObjectCount(page)).toBe(1);
+  await expect(split).toHaveCount(0);
+  await toggleSplit.click();
+  await expect(split).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('a late save does not change the next board or stop its autosave', async ({ page }) => {
+  const apiEndpoint = 'http://api.e2e.invalid';
+  await page.addInitScript((endpoint) => {
+    Object.assign(window, {
+      __WHITEBOARD_E2E_AUTH__: {
+        authEnabled: true, isSignedIn: true, userId: 'test-user', apiEndpoint: endpoint, token: 'test',
+      },
+    });
+  }, apiEndpoint);
+  let releaseFirst!: () => void;
+  const pending = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const saves: Array<{ boardId: string; baseRevision: number; count: number }> = [];
+  await page.route(apiEndpoint + '/**', async (route) => {
+    const request = route.request();
+    if (request.method() !== 'PUT' || !new URL(request.url()).pathname.startsWith('/boards/')) {
+      return route.fulfill({ json: { jobs: [], drafts: [], articles: [], agents: [], items: [] } });
+    }
+    const { snapshot, baseRevision } = request.postDataJSON();
+    saves.push({ boardId: snapshot.boardId, baseRevision, count: snapshot.shapes.length });
+    if (snapshot.boardId === 'pending') await pending;
+    await route.fulfill({ json: { revision: baseRevision + 1 } });
+  });
+
+  await page.goto('/boards/pending');
+  const canvas = page.getByRole('region', { name: 'Whiteboard canvas' });
+  const rectangle = page.getByRole('button', { name: 'Rectangle', exact: true });
+  await rectangle.click();
+  await canvas.click({ position: { x: 300, y: 250 } });
+  try {
+    await expect.poll(() => saves[0]?.boardId).toBe('pending');
+    await page.keyboard.press('Control+k');
+    await page.getByRole('dialog', { name: 'Command palette' })
+      .getByRole('button', { name: 'New', exact: true }).click();
+    await expect(page).not.toHaveURL(/\/boards\/pending$/);
+    await expect(page.getByText('Autosaved', { exact: true })).toBeVisible();
+    const nextId = new URL(page.url()).pathname.split('/').pop();
+    expect(saves[1]).toEqual({ boardId: nextId, baseRevision: 0, count: 0 });
+
+    const firstResponse = page.waitForResponse((response) =>
+      response.url().endsWith('/boards/pending') && response.request().method() === 'PUT');
+    releaseFirst();
+    await firstResponse;
+    await rectangle.click();
+    await canvas.click({ position: { x: 300, y: 250 } });
+    await expect.poll(() => saves[2]).toEqual({ boardId: nextId, baseRevision: 1, count: 1 });
+    await expect.poll(() => readObjectCount(page)).toBe(1);
+  } finally {
+    releaseFirst();
+  }
+});
+
 test('rectangle tool adds a shape that appears in the exported board', async ({ page }) => {
   const { errors } = await openEditor(page, { empty: true });
   const canvas = page.getByRole('region', { name: 'Whiteboard canvas' });

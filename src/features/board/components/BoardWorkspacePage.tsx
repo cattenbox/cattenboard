@@ -114,24 +114,11 @@ export function BoardWorkspacePage({
     );
 
   useEffect(() => {
-    ctx.onOpenBoardById(routeBoardId, {
-      boardOwnerId: targetOwner,
-      shareToken: targetShare,
-    });
-  }, [ctx.onOpenBoardById, routeBoardId, targetOwner, targetShare]);
-
-  useEffect(() => {
-    return () => {
-      ctx.onLeaveBoardRoute();
-    };
-  }, [ctx.onLeaveBoardRoute]);
-
-  useEffect(() => {
     if (!targetDraftId) {
       autoOpenedDraftRef.current = null;
       return;
     }
-    if (ctx.snapshot.boardId !== routeBoardId) return;
+    if (!ctx.boardRouteActive || ctx.snapshot.boardId !== routeBoardId) return;
     if (targetOwner && ctx.activeBoardOwnerId !== targetOwner) return;
     if (targetShare && ctx.activeShareToken !== targetShare) return;
     const key = `${routeBoardId}:${targetDraftId}`;
@@ -139,6 +126,7 @@ export function BoardWorkspacePage({
     autoOpenedDraftRef.current = key;
     ctx.onOpenDraftReview(targetDraftId);
   }, [
+    ctx.boardRouteActive,
     ctx.activeBoardOwnerId,
     ctx.activeShareToken,
     ctx.onOpenDraftReview,
@@ -150,12 +138,12 @@ export function BoardWorkspacePage({
   ]);
 
   useEffect(() => {
-    if (!targetFrameId) return;
+    if (!targetFrameId || !ctx.boardRouteActive) return;
     const frame = ctx.shapes.find((s) => s.id === targetFrameId && s.type === 'frame');
     if (!frame) return;
     const fit = getFitViewport([frame], { width: window.innerWidth, height: window.innerHeight - 96 });
     if (fit) ctx.onViewportChange(fit);
-  }, [targetFrameId, ctx.shapes.length]);
+  }, [targetFrameId, ctx.boardRouteActive, ctx.shapes.length]);
 
   // Automatically close mobile inspector sheet when selection clears
   useEffect(() => {
@@ -616,6 +604,10 @@ export function BoardWorkspacePage({
       }
     />
   );
+
+  if (!ctx.boardRouteActive || ctx.snapshot.boardId !== routeBoardId) {
+    return <div role="status" className="grid h-full place-items-center">{ctx.t.loading}</div>;
+  }
 
   return (
     <div

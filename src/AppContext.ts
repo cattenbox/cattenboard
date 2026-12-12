@@ -131,6 +131,11 @@ export type AppContextValue = {
   splitPaneWidth: number;
   splitInitialDraft: { title: string; content: JSONContent } | null;
   splitPendingAppend: { id: string; blocks: JSONContent[] } | null;
+  rememberLocalSplitDraft: (
+    boardId: string,
+    articleId: string,
+    draft: { title: string; content: JSONContent },
+  ) => void;
   onSelectSplitArticle: (articleId: string) => void;
   onToggleSplitArticle: () => void;
   onCloseSplitArticle: () => void;
@@ -174,9 +179,7 @@ export type AppContextValue = {
   onConvertBookmarkToArticle: (bookmark: Extract<BoardShape, { type: 'bookmark' }>) => void;
 
   // Board actions
-  /** Load the board named by the URL when it differs from the one in state. */
-  onOpenBoardById: (boardId: string, scope?: { boardOwnerId?: string; shareToken?: string }) => void;
-  onLeaveBoardRoute: () => void;
+  boardRouteActive: boolean;
   onBoardNameChange: (name: string) => void;
   onBoardSave: () => void | Promise<void>;
   onOpenShare: () => void;

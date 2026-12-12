@@ -941,7 +941,7 @@ export function createCollaborationRoutes(deps: CollaborationRoutesDeps = {}) {
 
   const handleResolveShareLink = async (context: Context, enforceAuthForRedeem: boolean) => {
     try {
-      const token = context.req.param('token').trim();
+      const token = context.req.param('token')?.trim() ?? '';
       if (!isShareLinkToken(token)) {
         return context.json({ error: 'Share link is invalid', code: 'share_link_invalid' }, 404);
       }

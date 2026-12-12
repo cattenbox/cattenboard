@@ -26,23 +26,23 @@ export type SaveBoardRequest = {
  * Sends board saves with the revision this tab last saw, so the server can
  * refuse a save that would overwrite newer work from another tab or device.
  *
- * Saves run one at a time: each needs the revision returned by the previous
- * one, otherwise two quick saves from the same tab would conflict with each other.
+ * Saves for the same board run one at a time so they can advance the revision
+ * in order. A slow request never holds up edits on another board.
  */
 export function createBoardSaveClient(fetchImpl: typeof fetch = (...args) => fetch(...args)) {
-  const revisions = new Map<string, number>();
-  let queue: Promise<unknown> = Promise.resolve();
+  type RevisionState = { revision?: number; queue: Promise<void> };
+  const revisions = new Map<string, RevisionState>();
+
+  const validRevision = (value: unknown) =>
+    typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
 
   /** Record the revision loaded from the server; `undefined` forgets it. */
   const setRevision = (boardId: string, revision: number | undefined) => {
-    if (typeof revision === 'number' && Number.isInteger(revision) && revision > 0) {
-      revisions.set(boardId, revision);
-    } else {
-      revisions.delete(boardId);
-    }
+    const queue = revisions.get(boardId)?.queue ?? Promise.resolve();
+    revisions.set(boardId, { revision: validRevision(revision), queue });
   };
 
-  const getRevision = (boardId: string) => revisions.get(boardId);
+  const getRevision = (boardId: string) => revisions.get(boardId)?.revision;
 
   const send = async ({
     endpoint,
@@ -52,7 +52,7 @@ export function createBoardSaveClient(fetchImpl: typeof fetch = (...args) => fet
     boardOwnerId,
     shareToken,
     workspaceId,
-  }: SaveBoardRequest) => {
+  }: SaveBoardRequest, state: RevisionState) => {
     const boardId = snapshot.boardId;
     const token = await getToken();
     const params = new URLSearchParams();
@@ -77,7 +77,7 @@ export function createBoardSaveClient(fetchImpl: typeof fetch = (...args) => fet
         ...(boardOwnerId ? { boardOwnerId } : {}),
         ...(shareToken ? { shareToken } : {}),
         // 0 = "this tab believes the board is not stored yet".
-        ...(force ? {} : { baseRevision: revisions.get(boardId) ?? 0 }),
+        ...(force ? {} : { baseRevision: state.revision ?? 0 }),
       }),
     });
 
@@ -85,12 +85,17 @@ export function createBoardSaveClient(fetchImpl: typeof fetch = (...args) => fet
     if (!response.ok) throw new Error('Save failed');
 
     const data = (await response.json().catch(() => ({}))) as { revision?: unknown };
-    setRevision(boardId, typeof data.revision === 'number' ? data.revision : undefined);
+    state.revision = validRevision(data.revision);
   };
 
   const save = (request: SaveBoardRequest): Promise<void> => {
-    const result = queue.then(() => send(request));
-    queue = result.catch(() => undefined);
+    // Saves queued together advance one revision chain. A fresh load replaces
+    // the chain so old requests cannot adopt or overwrite the new baseline.
+    const { boardId } = request.snapshot;
+    const state = revisions.get(boardId) ?? { queue: Promise.resolve() };
+    revisions.set(boardId, state);
+    const result = state.queue.then(() => send(request, state));
+    state.queue = result.catch(() => undefined);
     return result;
   };
 

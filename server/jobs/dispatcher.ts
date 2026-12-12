@@ -472,7 +472,7 @@ export class LocalAsyncJobDispatcher implements JobDispatcher {
 
           await handler(input.payload, ctx);
 
-          if (record.abortController.signal.aborted || record.status === 'CANCELED') {
+          if (ctx.isCanceled()) {
             record.status = 'CANCELED';
           } else {
             record.status = 'COMPLETED';

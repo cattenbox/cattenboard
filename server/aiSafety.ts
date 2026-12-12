@@ -33,7 +33,6 @@ const SCRIPT_PATTERNS = [
   /<iframe\b[^>]*/i,
   /<object\b[^>]*/i,
   /<embed\b[^>]*/i,
-  /on\w+\s*=\s*(['"])[^\1]*?\1/i,
   /on\w+\s*=\s*[^\s>]+/i
 ];
 

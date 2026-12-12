@@ -70,6 +70,50 @@ describe('board save client', () => {
     expect(server.calls.map((call) => call.body.baseRevision)).toEqual([3, 4, 5]);
   });
 
+  test('late saves cannot replace the revision of a reopened board or borrow its new revision', async () => {
+    const first = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    const server = fakeServer((_call, index) => {
+      if (index !== 0) return ok(6);
+      started.resolve();
+      return first.promise;
+    });
+    const client = createBoardSaveClient(server.fetchImpl);
+    client.setRevision('board-1', 3);
+    const saving = client.save(request());
+    const queued = client.save(request());
+    await started.promise;
+    client.setRevision('board-1', 12);
+    first.resolve(ok(4));
+    await Promise.all([saving, queued]);
+
+    expect(server.calls.map((call) => call.body.baseRevision)).toEqual([3, 4]);
+    expect(client.getRevision('board-1')).toBe(12);
+  });
+
+  test('a pending save does not block saving a different board', async () => {
+    const first = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    const server = fakeServer((call) => {
+      if (call.url.endsWith('/board-2')) return ok(7);
+      started.resolve();
+      return first.promise;
+    });
+    const client = createBoardSaveClient(server.fetchImpl);
+    const saving = client.save(request('board-1'));
+    await started.promise;
+
+    try {
+      await client.save(request('board-2'));
+      expect(client.getRevision('board-2')).toBe(7);
+      expect(client.getRevision('board-1')).toBeUndefined();
+    } finally {
+      first.resolve(ok(2));
+      await saving;
+    }
+    expect(client.getRevision('board-1')).toBe(2);
+  });
+
   test('a 409 rejects with BoardConflictError and keeps the known revision', async () => {
     const server = fakeServer(() => Response.json({ error: 'board_conflict', revision: 9 }, { status: 409 }));
     const client = createBoardSaveClient(server.fetchImpl);

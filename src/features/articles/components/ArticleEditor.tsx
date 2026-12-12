@@ -12,7 +12,6 @@ import {
 import FontFamily from '@tiptap/extension-font-family';
 import Highlight from '@tiptap/extension-highlight';
 import Image from '@tiptap/extension-image';
-import Link from '@tiptap/extension-link';
 import Placeholder from '@tiptap/extension-placeholder';
 import { Table } from '@tiptap/extension-table';
 import { TableCell } from '@tiptap/extension-table-cell';
@@ -22,7 +21,7 @@ import { TextStyle } from '@tiptap/extension-text-style';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { Check, CheckSquare, ChevronRight, ClipboardCopy, Code2, Columns2, Copy, Download, ExternalLink, FolderOpen, Heading1, Heading2, Heading3, ImagePlus, List as ListIcon, ListOrdered, ListTree, Maximize2, MessageSquare, Minimize2, Minus, Pilcrow, Plus, Quote, Save, Search, Share2, Sparkles, Table2, X } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Extension, type JSONContent } from '@tiptap/core';
 import { Plugin } from '@tiptap/pm/state';
 import { Button } from '@/components/ui/button';
@@ -174,7 +173,9 @@ export function ArticleEditor({
   collabUser,
 }: Pick<ArticleLibraryProps, 'articleId' | 'authEnabled' | 'apiEndpoint' | 'language' | 'onNotify' | 't' | 'onOpenBoard' | 'onUsageLimitExceeded'> & ArticleEditorExtraProps) {
   const { getToken, isSignedIn, orgId } = useAppAuth();
-  const { workspaceId: globalWorkspaceId, registerArticleImageInserter } = useAppContext();
+  const {
+    workspaceId: globalWorkspaceId, registerArticleImageInserter, rememberLocalSplitDraft,
+  } = useAppContext();
   const viewport = useWorkspaceViewport();
   const isTouchWriting = shouldUseTouchArticleWriting(viewport);
   const [editorFocused, setEditorFocused] = useState(false);
@@ -251,16 +252,17 @@ export function ArticleEditor({
   }, []);
 
   const editor = useEditor({
+    // A lazy route can suspend before commit. Create TipTap only once mounted
+    // so a discarded render cannot hand draft effects a destroyed editor.
+    immediatelyRender: false,
     editable: !collabReadOnly,
     extensions: [
       StarterKit.configure({
         codeBlock: false,
+        link: { openOnClick: false },
         ...(isCollabMode ? { undoRedo: false } : {}),
       }),
       EnhancedCodeBlockNode,
-      Link.configure({
-        openOnClick: false,
-      }),
       TextStyle,
       Color,
       FontFamily,
@@ -353,6 +355,14 @@ export function ArticleEditor({
       setEditorFocused(false);
     },
   });
+
+  // Capture once on unmount, including edits made inside the autosave delay.
+  const preserveLocalDraft = useEffectEvent(() => {
+    if (authEnabled || !boardId || boardOwnerId || shareToken || isCollabMode) return;
+    if (!editor || editor.isDestroyed || (!title && editor.isEmpty && !initialDraft)) return;
+    rememberLocalSplitDraft(boardId, currentArticleId, { title, content: editor.getJSON() });
+  });
+  useLayoutEffect(() => () => preserveLocalDraft(), []);
 
   const updateSlashMenu = (currentEditor = editor) => {
     if (!currentEditor || !currentEditor.isFocused) {
@@ -738,7 +748,7 @@ export function ArticleEditor({
     }
   };
 
-  const loadArticle = async (nextArticleId: string) => {
+  const loadArticle = async (nextArticleId: string, signal: AbortSignal) => {
     if ((!canSyncRemote && !shareToken) || !endpoint || !editor) {
       articleLoadingRef.current = false;
       setArticleLoading(false);
@@ -759,8 +769,9 @@ export function ArticleEditor({
       if (token) headers.Authorization = `Bearer ${token}`;
       if (shareToken) headers['X-Share-Token'] = shareToken;
       const response = await fetch(`${endpoint}/articles/${encodeURIComponent(nextArticleId)}${query}`, {
-        headers,
+        headers, signal,
       });
+      if (signal.aborted || editor.isDestroyed) return;
       if (response.status === 404) {
         setCurrentArticleId(nextArticleId);
         setTitle('');
@@ -772,6 +783,7 @@ export function ArticleEditor({
       if (!response.ok) throw new Error('Failed to load article');
 
       const data = (await response.json()) as { article?: ArticleDocument };
+      if (signal.aborted || editor.isDestroyed) return;
       if (!data.article) throw new Error('Missing article');
 
       setCurrentArticleId(data.article.articleId);
@@ -782,6 +794,7 @@ export function ArticleEditor({
       editor.commands.setContent(data.article.content as JSONContent, { emitUpdate: false });
       markArticleClean();
     } catch {
+      if (signal.aborted || editor.isDestroyed) return;
       setCurrentArticleId(nextArticleId);
       setTitle('');
       setPublicArticleUrl('');
@@ -789,8 +802,10 @@ export function ArticleEditor({
       markArticleClean();
       onNotify?.(t.articleLoadFailed, 'error');
     } finally {
-      articleLoadingRef.current = false;
-      setArticleLoading(false);
+      if (!signal.aborted) {
+        articleLoadingRef.current = false;
+        setArticleLoading(false);
+      }
     }
   };
 
@@ -1281,7 +1296,9 @@ export function ArticleEditor({
       return;
     }
     if (articleId && (canSyncRemote || Boolean(shareToken)) && editor) {
-      void loadArticle(articleId);
+      const request = new AbortController();
+      void loadArticle(articleId, request.signal);
+      return () => request.abort();
     } else if (editor) {
       articleLoadingRef.current = true;
       setArticleLoading(false);
@@ -1734,7 +1751,7 @@ export function ArticleEditor({
             onClose={(reason) => {
               setLinkPopover(null);
               // Outside clicks keep the focus target the user chose; Esc and Cancel return to the editor.
-              if (reason !== 'outside') editor.commands.focus();
+              if (reason !== 'outside' && editor && !editor.isDestroyed) editor.commands.focus();
             }}
           />
         ) : null}

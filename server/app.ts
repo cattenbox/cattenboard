@@ -268,7 +268,7 @@ export function createApp(options: CreateAppOptions = {}) {
         .from(articles)
         .where(and(isNotNull(articles.publishedAt), isNotNull(articles.publicShareId)));
       return rows
-        .filter((r): r is { publicShareId: string; updatedAt: Date | null } => Boolean(r.publicShareId))
+        .filter((r): r is { publicShareId: string; updatedAt: Date } => Boolean(r.publicShareId))
         .map((r) => ({ publicShareId: r.publicShareId, updatedAt: r.updatedAt }));
     });
 
@@ -341,7 +341,7 @@ export function createApp(options: CreateAppOptions = {}) {
   const INTERNAL_BODY_LIMIT = 12 * 1024 * 1024;
   const publicGeneralRateLimit = rateLimit({ windowMs: 60_000, max: 200 });
   const internalCallbackRateLimit = rateLimit({ windowMs: 60_000, max: 2000 });
-  app.use('*', (c, next) => {
+  app.use('*', async (c, next) => {
     if (isInternalApiPath(c.req.path)) {
       const ts = c.req.header(INTERNAL_TIMESTAMP_HEADER)?.trim();
       const sig = c.req.header(INTERNAL_SIGNATURE_HEADER)?.trim();
@@ -358,7 +358,7 @@ export function createApp(options: CreateAppOptions = {}) {
     maxSize: INTERNAL_BODY_LIMIT,
     onError: (c) => c.json({ error: 'payload_too_large', maxBytes: INTERNAL_BODY_LIMIT }, 413),
   });
-  app.use('*', (c, next) => {
+  app.use('*', async (c, next) => {
     if (isInternalApiPath(c.req.path)) {
       const contentLengthHeader = c.req.header('content-length');
       if (contentLengthHeader) {
