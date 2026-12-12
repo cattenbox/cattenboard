@@ -1,19 +1,23 @@
-import { Suspense, lazy } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import {
   createRootRouteWithContext,
   createRoute,
   createRouter,
   Outlet,
   redirect,
+  useMatches,
   useNavigate,
 } from '@tanstack/react-router';
 import { useAppContext } from './AppContext';
-import { App } from './App';
-import { AiJobProgressCapsule } from '@/components/ai-jobs/AiJobProgressCapsule';
+import { Toaster } from '@/components/ui/sonner';
 import { authRoutePageClassName } from '@/features/home/components/homeStyles';
 import type { Language } from './types';
 import type { Messages } from './i18n';
 
+const Workspace = lazy(() => import('./App').then((mod) => ({ default: mod.App })));
+const AiJobProgressCapsule = lazy(() =>
+  import('@/components/ai-jobs/AiJobProgressCapsule').then((mod) => ({ default: mod.AiJobProgressCapsule })),
+);
 const AuthPanel = lazy(() =>
   import('./components/AuthPanel').then((mod) => ({ default: mod.AuthPanel })),
 );
@@ -87,8 +91,54 @@ export type RouterContext = {
 };
 
 const rootRoute = createRootRouteWithContext<RouterContext>()({
-  component: App,
+  component: AppShell,
 });
+
+function AppShell() {
+  const inWorkspace = useMatches({
+    select: (matches) => matches.some((match) => match.staticData.workspace),
+  });
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [workspaceStarted, setWorkspaceStarted] = useState(inWorkspace);
+
+  // Keep pending saves and AI subscriptions alive across client-side navigation.
+  useEffect(() => {
+    if (inWorkspace || commandPaletteOpen) setWorkspaceStarted(true);
+  }, [inWorkspace, commandPaletteOpen]);
+
+  // Global Cmd/Ctrl + K Command Palette shortcut
+  useEffect(() => {
+    const onGlobalKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, []);
+
+  return (
+    <>
+      {!inWorkspace && (
+        <div className="relative h-full w-full overflow-hidden bg-transparent">
+          <Outlet />
+        </div>
+      )}
+      {(inWorkspace || workspaceStarted || commandPaletteOpen) && (
+        <Suspense fallback={inWorkspace ? <RouteSkeleton /> : null}>
+          <Workspace
+            commandPaletteOpen={commandPaletteOpen}
+            setCommandPaletteOpen={setCommandPaletteOpen}
+          >
+            {inWorkspace && <Outlet />}
+          </Workspace>
+        </Suspense>
+      )}
+      <Toaster richColors position="bottom-right" />
+    </>
+  );
+}
 
 // --- Public routes ---
 
@@ -99,7 +149,7 @@ const signInRoute = createRoute({
     redirect: typeof search.redirect === 'string' ? search.redirect : undefined,
   }),
   component: function SignInLayout() {
-    const { t } = useAppContext();
+    const { t } = rootRoute.useRouteContext();
     const { redirect: redirectUrl } = signInRoute.useSearch();
     return (
       <main className={authRoutePageClassName}>
@@ -122,7 +172,7 @@ const signUpRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/sign-up',
   component: function SignUpLayout() {
-    const { t } = useAppContext();
+    const { t } = rootRoute.useRouteContext();
     return (
       <main className={authRoutePageClassName}>
         <Suspense fallback={<RouteSkeleton />}>
@@ -144,7 +194,7 @@ const landingRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/',
   component: function LandingPageRoute() {
-    const ctx = useAppContext();
+    const ctx = rootRoute.useRouteContext();
     return (
       <Suspense fallback={<RouteSkeleton />}>
         <LandingPage
@@ -163,7 +213,7 @@ const publicArticleRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/public/articles/$shareId',
   component: function PublicArticlePage() {
-    const { apiEndpoint, t } = useAppContext();
+    const { apiEndpoint, t } = rootRoute.useRouteContext();
     const { shareId } = publicArticleRoute.useParams();
     return (
       <Suspense fallback={<RouteSkeleton />}>
@@ -177,7 +227,7 @@ const publicBoardRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/public/boards/$shareId',
   component: function PublicBoardPage() {
-    const { apiEndpoint, t } = useAppContext();
+    const { apiEndpoint, t } = rootRoute.useRouteContext();
     const { shareId } = publicBoardRoute.useParams();
     return (
       <Suspense fallback={<RouteSkeleton />}>
@@ -191,7 +241,7 @@ const shareLinkRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/share/$token',
   component: function ShareLinkPage() {
-    const { apiEndpoint, authEnabled, t } = useAppContext();
+    const { apiEndpoint, authEnabled, t } = rootRoute.useRouteContext();
     const { token } = shareLinkRoute.useParams();
     return (
       <Suspense fallback={<RouteSkeleton />}>
@@ -214,7 +264,28 @@ function requireAuth(context: RouterContext) {
   }
 }
 
+function WorkspaceJobProgress() {
+  const ctx = useAppContext();
+  if (ctx.aiJobCapsuleItems.length === 0) return null;
+  return (
+    <Suspense fallback={null}>
+      <AiJobProgressCapsule
+        jobs={ctx.aiJobCapsuleItems}
+        t={ctx.t}
+        cancelingJobIds={ctx.aiJobCancelingIds}
+        onCancelJob={ctx.onCancelAiJob}
+        onReviewDraft={ctx.onReviewAiJobDraft}
+        onOpenResult={ctx.onOpenAiJobResult}
+        onUndoDirectResult={ctx.onUndoAiDirectResult}
+        onRetryJob={ctx.onRetryAiJob}
+        onDismissJob={ctx.onDismissAiJob}
+      />
+    </Suspense>
+  );
+}
+
 const appRoute = createRoute({
+  staticData: { workspace: true },
   getParentRoute: () => rootRoute,
   path: '/app',
   beforeLoad: ({ context }) => requireAuth(context),
@@ -265,23 +336,14 @@ const appRoute = createRoute({
             onUsageLimitExceeded={ctx.onUsageLimitExceeded}
           />
         </Suspense>
-        <AiJobProgressCapsule
-          jobs={ctx.aiJobCapsuleItems}
-          t={ctx.t}
-          cancelingJobIds={ctx.aiJobCancelingIds}
-          onCancelJob={ctx.onCancelAiJob}
-          onReviewDraft={ctx.onReviewAiJobDraft}
-          onOpenResult={ctx.onOpenAiJobResult}
-          onUndoDirectResult={ctx.onUndoAiDirectResult}
-          onRetryJob={ctx.onRetryAiJob}
-          onDismissJob={ctx.onDismissAiJob}
-        />
+        <WorkspaceJobProgress />
       </>
     );
   },
 });
 
 const boardRoute = createRoute({
+  staticData: { workspace: true },
   getParentRoute: () => rootRoute,
   path: '/boards/$boardId',
   validateSearch: (
@@ -308,6 +370,7 @@ const boardRoute = createRoute({
     return (
       <Suspense fallback={<RouteSkeleton />}>
         <BoardWorkspacePage
+          key={routeBoardId}
           routeBoardId={routeBoardId}
           targetFrameId={targetFrameId}
           targetOwner={targetOwner}
@@ -320,6 +383,7 @@ const boardRoute = createRoute({
 });
 
 const articleRoute = createRoute({
+  staticData: { workspace: true },
   getParentRoute: () => rootRoute,
   path: '/articles/$articleId',
   validateSearch: (
@@ -362,17 +426,7 @@ const articleRoute = createRoute({
             onUsageLimitExceeded={ctx.onUsageLimitExceeded}
           />
         </Suspense>
-        <AiJobProgressCapsule
-          jobs={ctx.aiJobCapsuleItems}
-          t={ctx.t}
-          cancelingJobIds={ctx.aiJobCancelingIds}
-          onCancelJob={ctx.onCancelAiJob}
-          onReviewDraft={ctx.onReviewAiJobDraft}
-          onOpenResult={ctx.onOpenAiJobResult}
-          onUndoDirectResult={ctx.onUndoAiDirectResult}
-          onRetryJob={ctx.onRetryAiJob}
-          onDismissJob={ctx.onDismissAiJob}
-        />
+        <WorkspaceJobProgress />
       </>
     );
   },
@@ -387,6 +441,7 @@ const articlesRedirectRoute = createRoute({
 });
 
 const agentRoute = createRoute({
+  staticData: { workspace: true },
   getParentRoute: () => rootRoute,
   path: '/agents/$agentId',
   beforeLoad: ({ context }) => requireAuth(context),
@@ -428,6 +483,7 @@ const agentsRedirectRoute = createRoute({
 });
 
 const assetsRoute = createRoute({
+  staticData: { workspace: true },
   getParentRoute: () => rootRoute,
   path: '/assets',
   beforeLoad: ({ context }) => requireAuth(context),
@@ -447,17 +503,7 @@ const assetsRoute = createRoute({
             onUsageLimitExceeded={ctx.onUsageLimitExceeded}
           />
         </Suspense>
-        <AiJobProgressCapsule
-          jobs={ctx.aiJobCapsuleItems}
-          t={ctx.t}
-          cancelingJobIds={ctx.aiJobCancelingIds}
-          onCancelJob={ctx.onCancelAiJob}
-          onReviewDraft={ctx.onReviewAiJobDraft}
-          onOpenResult={ctx.onOpenAiJobResult}
-          onUndoDirectResult={ctx.onUndoAiDirectResult}
-          onRetryJob={ctx.onRetryAiJob}
-          onDismissJob={ctx.onDismissAiJob}
-        />
+        <WorkspaceJobProgress />
       </>
     );
   },
@@ -495,6 +541,10 @@ export const router = createRouter({
 });
 
 declare module '@tanstack/react-router' {
+  interface StaticDataRouteOption {
+    workspace?: boolean;
+  }
+
   interface Register {
     router: typeof router;
   }

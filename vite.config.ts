@@ -16,7 +16,7 @@ export function dependencyChunkName(id: string) {
   if (dependencyPath.startsWith('@tanstack/')) return 'query';
   if (dependencyPath.startsWith('@radix-ui/') || dependencyPath.startsWith('radix-ui') || dependencyPath.startsWith('lucide-react') || dependencyPath.startsWith('sonner')) return 'ui';
 
-  return 'vendor';
+  return null;
 }
 
 function analyticsPlugin() {
@@ -51,7 +51,18 @@ export default defineConfig({
     sourcemap: 'hidden',
     rolldownOptions: {
       output: {
-        codeSplitting: { groups: [{ name: dependencyChunkName }] },
+        // Keep shared runtimes out of lazy editor and canvas chunks.
+        codeSplitting: {
+          groups: [
+            {
+              name: (id) => `initial-${dependencyChunkName(id) ?? 'vendor'}`,
+              test: /node_modules/,
+              tags: ['$initial'],
+              priority: 1,
+            },
+            { name: dependencyChunkName },
+          ],
+        },
       },
     },
   },

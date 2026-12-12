@@ -1574,9 +1574,8 @@ export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) 
               actorName: 'Cattenbox AI',
               changeSummary: {
                 added: attempt.addedShapeIds.length,
-                ...(Object.keys(attempt.previousShapesById).length > 0
-                  ? { updated: Object.keys(attempt.previousShapesById).length }
-                  : {}),
+                modified: Object.keys(attempt.previousShapesById).length,
+                deleted: 0,
                 ...(persistedArticles.length > 0 ? { articlesChanged: persistedArticles.length } : {}),
               },
               force: true,

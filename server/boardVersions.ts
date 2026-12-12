@@ -100,7 +100,9 @@ export function normalizeVersionChangeSummary(value: unknown): DraftChangeSummar
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const obj = value as Record<string, unknown>;
   const added = typeof obj.added === 'number' && Number.isFinite(obj.added) ? obj.added : 0;
-  const modified = typeof obj.modified === 'number' && Number.isFinite(obj.modified) ? obj.modified : 0;
+  // Earlier direct AI checkpoints stored the modified count as "updated".
+  const modifiedCount = obj.modified ?? obj.updated;
+  const modified = typeof modifiedCount === 'number' && Number.isFinite(modifiedCount) ? modifiedCount : 0;
   const deleted = typeof obj.deleted === 'number' && Number.isFinite(obj.deleted) ? obj.deleted : 0;
   const articlesChanged =
     typeof obj.articlesChanged === 'number' && Number.isFinite(obj.articlesChanged) && obj.articlesChanged > 0

@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { and, desc, eq, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import {
   canCommentBoard,
   canDeleteBoard,
@@ -445,7 +445,7 @@ export function createDrizzleBoardAccessRepository(database: typeof db = db): Bo
 
     async findMemberForActor(boardOwnerId, boardId, criteria) {
       const normalizedEmail = criteria.email ? criteria.email.trim().toLowerCase() : undefined;
-      const matchers = [];
+      const matchers: SQL[] = [];
       if (criteria.userId) {
         matchers.push(eq(boardMembers.memberUserId, criteria.userId));
       }

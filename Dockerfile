@@ -24,6 +24,8 @@ ARG SENTRY_PROJECT=""
 ARG SENTRY_AUTH_TOKEN=""
 
 RUN bun run build
+# Sentry uploads during the build. Keep source maps out of the public runtime.
+RUN find dist/assets -type f -name '*.map' -delete
 
 # Stage 2: Minimal production runtime serving both API (/api/*) and SPA (dist/)
 FROM oven/bun:1.4.5-slim AS runtime

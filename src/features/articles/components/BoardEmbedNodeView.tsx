@@ -1,3 +1,4 @@
+import { useNavigate } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { NodeViewWrapper, type NodeViewProps } from '@tiptap/react';
 import { ExternalLink, PanelsTopLeft } from 'lucide-react';
@@ -20,6 +21,7 @@ function shapePreviewColor(shape: BoardShape): string {
 
 export function BoardEmbedNodeView({ node }: NodeViewProps) {
   const ctx = useAppContext();
+  const navigate = useNavigate();
   const { getToken, isSignedIn } = useAppAuth();
   const boardId = String(node.attrs.boardId || '');
   const boardName = String(node.attrs.name || ctx.t.appTitle);
@@ -117,7 +119,7 @@ export function BoardEmbedNodeView({ node }: NodeViewProps) {
           variant="outline"
           size="sm"
           className="shrink-0 gap-1.5 text-xs"
-          onClick={() => ctx.onOpenBoardById(boardId)}
+          onClick={() => void navigate({ to: '/boards/$boardId', params: { boardId } })}
         >
           <ExternalLink size={13} />
           {ctx.t.openEmbeddedBoard}

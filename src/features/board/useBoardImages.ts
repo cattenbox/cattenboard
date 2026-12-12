@@ -23,6 +23,7 @@ type ImageUploader = (source: string) => Promise<ImageFileReference>;
 type UseBoardImagesOptions = {
   /** Suppresses opening-board migration until auth is loaded and a saved board can be identified. */
   enabled: boolean;
+  signal: AbortSignal;
   boardId: string;
   ownerId: string;
   /** Synchronous board id from App's currentBoardIdRef, checked before every background replacement. */
@@ -74,7 +75,8 @@ export function useBoardImages(options: UseBoardImagesOptions) {
   const captureValidity = () => {
     const generation = lifecycle.current.generation;
     const board = latest.current.getBoardId();
-    return () => lifecycle.current.mounted && lifecycle.current.generation === generation && latest.current.getBoardId() === board;
+    return () => !options.signal.aborted && lifecycle.current.mounted &&
+      lifecycle.current.generation === generation && latest.current.getBoardId() === board;
   };
   const whenIdle = (valid: () => boolean, apply: () => void) =>
     idle.current?.run(valid, apply) ?? Promise.resolve(false);
@@ -168,7 +170,7 @@ export function useBoardImages(options: UseBoardImagesOptions) {
     return () => {
       cancelled = true;
     };
-  }, [enabled, boardId, options.ownerId]);
+  }, [enabled, boardId, options.ownerId, options.signal]);
 
   return { insertImageFiles, insertImageFromSource };
 }

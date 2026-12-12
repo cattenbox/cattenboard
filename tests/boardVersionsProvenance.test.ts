@@ -4,10 +4,18 @@ import { getBoardRoleCapabilities } from '../shared/collaboration';
 import {
   createBoardVersionService,
   createInMemoryBoardVersionRepository,
+  normalizeVersionChangeSummary,
 } from '../server/boardVersions';
 import { createBoardVersionsRoutes } from '../server/routes/boardVersions';
 
 describe('board_versions Human vs Agent provenance and diff preview (AC-16)', () => {
+  test('reads legacy AI modification counts and prefers the current field', () => {
+    expect(normalizeVersionChangeSummary({ added: 1, updated: 2 })).toEqual({
+      added: 1, modified: 2, deleted: 0,
+    });
+    expect(normalizeVersionChangeSummary({ modified: 0, updated: 2 })?.modified).toBe(0);
+  });
+
   function setupVersionsApp(options: { isPremium?: boolean } = {}) {
     let clock = new Date('2026-12-01T10:00:00.000Z').getTime();
     const repo = createInMemoryBoardVersionRepository([

@@ -10,6 +10,11 @@ describe('vite manual chunking', () => {
     expect(dependencyChunkName('/repo/node_modules/react-dom/client.js')).toBe('react');
   });
 
+  test('does not group lazy workspace libraries with shared entry dependencies', () => {
+    expect(dependencyChunkName('/repo/node_modules/@trigger.dev/core/dist/esm/index.js')).toBeNull();
+    expect(dependencyChunkName('/repo/node_modules/yjs/dist/yjs.mjs')).toBeNull();
+  });
+
   test('keeps local application modules in default chunks', () => {
     expect(dependencyChunkName('/repo/src/App.tsx')).toBeNull();
   });
