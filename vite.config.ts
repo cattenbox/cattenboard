@@ -14,7 +14,8 @@ export function dependencyChunkName(id: string) {
   if (dependencyPath.startsWith('konva') || dependencyPath.startsWith('react-konva')) return 'canvas';
   if (dependencyPath.startsWith('react/') || dependencyPath.startsWith('react-dom/') || dependencyPath.startsWith('react-router-dom') || dependencyPath.startsWith('scheduler')) return 'react';
   if (dependencyPath.startsWith('@tanstack/')) return 'query';
-  if (dependencyPath.startsWith('@radix-ui/') || dependencyPath.startsWith('radix-ui') || dependencyPath.startsWith('lucide-react') || dependencyPath.startsWith('sonner')) return 'ui';
+  // Group icons, but keep Radix primitives scoped to the routes that need them.
+  if (dependencyPath.startsWith('lucide-react/')) return 'icons';
 
   return null;
 }
@@ -46,21 +47,29 @@ export default defineConfig({
       '@': fileURLToPath(new URL('./src', import.meta.url)),
     },
   },
-  css: { devSourcemap: true },
+  dev: { sourcemap: { css: true } },
   build: {
     sourcemap: 'hidden',
     rolldownOptions: {
+      treeshake: {
+        // No-login builds use Clerk only on lazy routes. Drop unused imports of its React entry.
+        moduleSideEffects: [{ test: /\/node_modules\/@clerk\/clerk-react\/dist\/index\.mjs$/, sideEffects: false }],
+      },
       output: {
-        // Keep shared runtimes out of lazy editor and canvas chunks.
         codeSplitting: {
           groups: [
             {
+              debugName: 'initial dependencies',
               name: (id) => `initial-${dependencyChunkName(id) ?? 'vendor'}`,
               test: /node_modules/,
               tags: ['$initial'],
-              priority: 1,
+              includeDependenciesRecursively: false,
+              priority: 2,
             },
-            { name: dependencyChunkName },
+            // Tooltips and board collaboration need these even without the article editor.
+            { name: 'positioning', test: /node_modules\/@floating-ui\//, priority: 1 },
+            { name: 'collaboration', test: /node_modules\/yjs\//, priority: 1 },
+            { debugName: 'shared dependencies', name: dependencyChunkName },
           ],
         },
       },

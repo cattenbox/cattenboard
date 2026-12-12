@@ -1,29 +1,41 @@
 import * as Sentry from '@sentry/react';
-import { tanstackRouterBrowserTracingIntegration } from '@sentry/react';
 import { router } from './routeTree';
 
-Sentry.init({
-  dsn: import.meta.env.VITE_SENTRY_DSN,
-  environment: import.meta.env.MODE,
+function initializeSentry() {
+  const dsn = import.meta.env.VITE_SENTRY_DSN;
+  if (!dsn) return;
 
-  integrations: [
-    tanstackRouterBrowserTracingIntegration(router),
-    Sentry.replayIntegration({
-      maskAllText: true,
-      blockAllMedia: true,
-    }),
-  ],
+  Sentry.init({
+    dsn,
+    environment: import.meta.env.MODE,
 
-  // Tracing — lower in production
-  tracesSampleRate: import.meta.env.PROD ? 0.1 : 1.0,
-  tracePropagationTargets: [
-    'localhost',
-    /^\//,
-    ...(typeof window !== 'undefined' ? [window.location.origin] : []),
-    /^https:\/\/whiteboard\.cattenbox\.com/,
-  ],
+    integrations: [
+      Sentry.tanstackRouterBrowserTracingIntegration(router),
+      Sentry.replayIntegration({
+        maskAllText: true,
+        blockAllMedia: true,
+      }),
+    ],
 
-  // Session Replay
-  replaysSessionSampleRate: 0.1,
-  replaysOnErrorSampleRate: 1.0,
-});
+    // Tracing — lower in production
+    tracesSampleRate: import.meta.env.PROD ? 0.1 : 1.0,
+    tracePropagationTargets: [
+      'localhost',
+      /^\//,
+      ...(typeof window !== 'undefined' ? [window.location.origin] : []),
+      /^https:\/\/whiteboard\.cattenbox\.com/,
+    ],
+
+    // Session Replay
+    replaysSessionSampleRate: 0.1,
+    replaysOnErrorSampleRate: 1.0,
+  });
+
+  return {
+    onUncaughtError: Sentry.reactErrorHandler(),
+    onCaughtError: Sentry.reactErrorHandler(),
+    onRecoverableError: Sentry.reactErrorHandler(),
+  };
+}
+
+export const rootErrorHandlers = initializeSentry();

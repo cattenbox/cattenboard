@@ -45,7 +45,7 @@ import {
   computeClampedCommentPopoverPosition,
 } from '../src/features/board/components/CommentPinsLayer';
 import { PublicBoardView } from '../src/features/board/components/PublicBoardView';
-import { publicArticleSurfaceClassName } from '../src/features/articles/components/PublicArticleView';
+import { publicArticleSurfaceClassName } from '../src/features/articles/components/PublicArticleBody';
 import { navigateToExternalBillingUrl } from '../src/components/BillingModal';
 import type { BoardCommentItem, BoardShape } from '../src/types';
 import type { BoardDraftDetail, ShapeDiffItem } from '../src/types/drafts';

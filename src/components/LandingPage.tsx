@@ -1,6 +1,5 @@
 import { Link } from '@tanstack/react-router';
 import { ArrowRight, BookOpenText, Boxes, CreditCard, Sparkles, UsersRound } from 'lucide-react';
-import { motion } from 'motion/react';
 import { Button } from '@/components/ui/button';
 import { LanguageToggle } from '@/components/LanguageToggle';
 import { ThemeToggle } from '@/components/ThemeToggle';
@@ -15,15 +14,24 @@ type LandingPageProps = {
   onLanguageChange: (language: Language) => void;
 };
 
-const spring = { type: 'spring' as const, stiffness: 450, damping: 30 };
-const fadeUp = {
-  hidden: { opacity: 0, y: 24 },
-  visible: { opacity: 1, y: 0 },
-};
-const fadeIn = {
-  hidden: { opacity: 0 },
-  visible: { opacity: 1 },
-};
+const heroEntrance =
+  'motion-safe:animate-in fade-in slide-in-from-bottom-6 fill-mode-backwards duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]';
+const buttonMotion =
+  'motion-safe:transition-transform motion-safe:duration-200 motion-safe:hover:scale-[1.03] motion-safe:active:scale-[0.96]';
+const scrollEntrance =
+  'motion-safe:transition-[translate,opacity] motion-safe:data-pending:translate-y-4 motion-safe:data-pending:opacity-0 ease-[cubic-bezier(0.16,1,0.3,1)]';
+
+function revealOnScroll(node: HTMLElement | null) {
+  if (!node || typeof IntersectionObserver === 'undefined') return;
+  node.dataset.pending = '';
+  const observer = new IntersectionObserver(([entry]) => {
+    if (!entry.isIntersecting) return;
+    delete node.dataset.pending;
+    observer.disconnect();
+  }, { rootMargin: '0px 0px -40px' });
+  observer.observe(node);
+  return () => observer.disconnect();
+}
 
 const navLinkClassName =
   'rounded-md px-2 py-1 text-sm font-bold text-slate-700 no-underline transition-colors duration-150 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgba(var(--theme-rgb),0.24)] max-[480px]:text-xs';
@@ -85,53 +93,40 @@ export function LandingPage({ authEnabled, isSignedIn, language, t, onLanguageCh
           </nav>
         </header>
 
-        <motion.div
-          className="mx-auto grid w-full max-w-7xl gap-9 px-6 pb-12 pt-[clamp(36px,9vh,104px)] max-[720px]:px-4"
-          initial="hidden"
-          animate="visible"
-          transition={{ staggerChildren: 0.12 }}
-        >
+        <div className="mx-auto grid w-full max-w-7xl gap-9 px-6 pb-12 pt-[clamp(36px,9vh,104px)] max-[720px]:px-4">
           <div className="max-w-[720px]">
-            <motion.h1
-              className="m-0 text-[clamp(42px,7vw,88px)] font-black leading-[0.96] tracking-normal text-slate-950 [text-wrap:balance]"
-              variants={fadeUp}
-              transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
+            <h1
+              className={`${heroEntrance} m-0 text-[clamp(42px,7vw,88px)] font-black leading-[0.96] tracking-normal text-slate-950 [text-wrap:balance]`}
             >
               {t.landingHeroTitle}
-            </motion.h1>
-            <motion.p
-              className="mt-6 max-w-[560px] text-[clamp(17px,2vw,22px)] font-semibold leading-8 text-slate-700 [text-wrap:pretty]"
-              variants={fadeUp}
-              transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
+            </h1>
+            <p
+              className={`${heroEntrance} delay-120 mt-6 max-w-[560px] text-[clamp(17px,2vw,22px)] font-semibold leading-8 text-slate-700 [text-wrap:pretty]`}
             >
               {t.landingHeroSubtitle}
-            </motion.p>
-            <motion.div
-              className="mt-8 flex flex-wrap items-center gap-3"
-              variants={fadeUp}
-              transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
+            </p>
+            <div
+              className={`${heroEntrance} delay-240 mt-8 flex flex-wrap items-center gap-3`}
             >
-              <motion.div whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.96 }} transition={spring}>
+              <div className={buttonMotion}>
                 <Button asChild size="lg" className="h-11 px-4 text-sm font-black">
                   <Link to={primaryTo}>
                     {primaryLabel}
                     <ArrowRight size={16} />
                   </Link>
                 </Button>
-              </motion.div>
-              <motion.div whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.96 }} transition={spring}>
+              </div>
+              <div className={buttonMotion}>
                 <Button asChild variant="outline" size="lg" className="h-11 px-4 text-sm font-black">
                   <Link to={secondaryTo} search={secondarySearch}>{secondaryLabel}</Link>
                 </Button>
-              </motion.div>
-            </motion.div>
+              </div>
+            </div>
           </div>
 
           {/* Capability strip */}
-          <motion.div
-            className="relative max-w-[780px] overflow-hidden rounded-xl border border-slate-200/60 bg-white shadow-[0_8px_32px_rgba(15,23,42,0.06)]"
-            variants={fadeIn}
-            transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1], delay: 0.3 }}
+          <div
+            className="motion-safe:animate-in fade-in fill-mode-backwards duration-700 delay-300 ease-[cubic-bezier(0.16,1,0.3,1)] relative max-w-[780px] overflow-hidden rounded-xl border border-slate-200/60 bg-white shadow-[0_8px_32px_rgba(15,23,42,0.06)]"
           >
             <div className="grid grid-cols-[1fr_1px_1fr_1px_1fr] items-stretch max-[760px]:grid-cols-1 max-[760px]:grid-rows-[auto_1px_auto_1px_auto]">
               <div className="flex items-start gap-3 p-5">
@@ -164,8 +159,8 @@ export function LandingPage({ authEnabled, isSignedIn, language, t, onLanguageCh
                 </div>
               </div>
             </div>
-          </motion.div>
-        </motion.div>
+          </div>
+        </div>
       </section>
 
       {/* ── Features — asymmetric layout ── */}
@@ -180,20 +175,17 @@ export function LandingPage({ authEnabled, isSignedIn, language, t, onLanguageCh
                 {t.landingProductSubtitle}
               </p>
             </div>
-            <motion.div whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.96 }} transition={spring}>
+            <div className={buttonMotion}>
               <Button asChild variant="outline" className="w-fit">
                 <Link to="/app">{t.landingOpenApp}</Link>
               </Button>
-            </motion.div>
+            </div>
           </div>
 
           {/* Featured: AI creation — larger, distinct treatment */}
-          <motion.article
-            className="grid grid-cols-[auto_1fr] items-start gap-5 rounded-xl border border-slate-200 bg-slate-50/50 p-6 max-[620px]:grid-cols-1"
-            initial={{ opacity: 0, y: 20 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true, margin: '-60px' }}
-            transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+          <article
+            ref={revealOnScroll}
+            className={`${scrollEntrance} duration-450 grid grid-cols-[auto_1fr] items-start gap-5 rounded-xl border border-slate-200 bg-slate-50/50 p-6 max-[620px]:grid-cols-1`}
           >
             <span className="grid size-12 place-items-center rounded-xl bg-[rgba(var(--theme-rgb),0.10)] text-[color:var(--theme)]">
               <Sparkles size={22} />
@@ -202,66 +194,54 @@ export function LandingPage({ authEnabled, isSignedIn, language, t, onLanguageCh
               <h3 className="m-0 text-lg font-black text-slate-950">{t.landingFeatureAiTitle}</h3>
               <p className="m-0 max-w-xl text-sm leading-6 text-slate-600">{t.landingFeatureAiBody}</p>
             </div>
-          </motion.article>
+          </article>
 
           {/* Secondary features — varied treatment */}
           <div className="grid grid-cols-3 gap-3 max-[820px]:grid-cols-1">
             {/* Docs — borderless, tinted background */}
-            <motion.article
-              className="grid gap-3 rounded-lg bg-slate-50/80 p-4"
-              initial={{ opacity: 0, y: 16 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true, margin: '-40px' }}
-              transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
+            <article
+              ref={revealOnScroll}
+              className={`${scrollEntrance} duration-400 grid gap-3 rounded-lg bg-slate-50/80 p-4`}
             >
               <BookOpenText size={18} className="text-slate-400" />
               <div className="grid gap-1.5">
                 <h3 className="m-0 text-sm font-black text-slate-950">{t.landingFeatureDocsTitle}</h3>
                 <p className="m-0 text-[13px] leading-5 text-slate-600">{t.landingFeatureDocsBody}</p>
               </div>
-            </motion.article>
+            </article>
 
             {/* Canvas — bordered, white bg */}
-            <motion.article
-              className="grid gap-3 rounded-lg border border-slate-200/80 p-4"
-              initial={{ opacity: 0, y: 16 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true, margin: '-40px' }}
-              transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1], delay: 0.08 }}
+            <article
+              ref={revealOnScroll}
+              className={`${scrollEntrance} duration-400 delay-80 grid gap-3 rounded-lg border border-slate-200/80 p-4`}
             >
               <Boxes size={18} className="text-[color:var(--theme)] opacity-50" />
               <div className="grid gap-1.5">
                 <h3 className="m-0 text-sm font-black text-slate-950">{t.landingFeatureCanvasTitle}</h3>
                 <p className="m-0 text-[13px] leading-5 text-slate-600">{t.landingFeatureCanvasBody}</p>
               </div>
-            </motion.article>
+            </article>
 
             {/* Team — borderless, tinted background */}
-            <motion.article
-              className="grid gap-3 rounded-lg bg-slate-50/80 p-4"
-              initial={{ opacity: 0, y: 16 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true, margin: '-40px' }}
-              transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1], delay: 0.16 }}
+            <article
+              ref={revealOnScroll}
+              className={`${scrollEntrance} duration-400 delay-160 grid gap-3 rounded-lg bg-slate-50/80 p-4`}
             >
               <UsersRound size={18} className="text-slate-400" />
               <div className="grid gap-1.5">
                 <h3 className="m-0 text-sm font-black text-slate-950">{t.landingFeatureTeamTitle}</h3>
                 <p className="m-0 text-[13px] leading-5 text-slate-600">{t.landingFeatureTeamBody}</p>
               </div>
-            </motion.article>
+            </article>
           </div>
         </div>
       </section>
 
       {/* ── Pricing ── */}
       <section id="pricing" className="border-t border-slate-200 bg-slate-950 px-6 py-14 text-white max-[720px]:px-4">
-        <motion.div
-          className="mx-auto grid max-w-7xl grid-cols-[minmax(0,1fr)_minmax(260px,420px)] items-center gap-8 max-[820px]:grid-cols-1"
-          initial={{ opacity: 0, y: 20 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true, margin: '-60px' }}
-          transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
+        <div
+          ref={revealOnScroll}
+          className={`${scrollEntrance} duration-500 mx-auto grid max-w-7xl grid-cols-[minmax(0,1fr)_minmax(260px,420px)] items-center gap-8 max-[820px]:grid-cols-1`}
         >
           <div>
             <h2 className="m-0 text-[clamp(28px,4vw,48px)] font-black leading-tight [text-wrap:balance]">
@@ -289,7 +269,7 @@ export function LandingPage({ authEnabled, isSignedIn, language, t, onLanguageCh
               {t.landingBillingNote}
             </div>
           </div>
-        </motion.div>
+        </div>
       </section>
 
       {/* ── Footer ── */}

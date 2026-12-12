@@ -1,6 +1,5 @@
-import './instrument'; // Sentry must init before any other code
+import { rootErrorHandlers } from './instrument';
 import { StrictMode, useEffect, useMemo, useState } from 'react';
-import { reactErrorHandler } from '@sentry/react';
 import { ClerkProvider, useAuth } from '@clerk/clerk-react';
 import { enUS, zhCN } from '@clerk/localizations';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -20,10 +19,9 @@ import {
   identifyAttributedUserOnce,
   reportBrowserVisitOnce,
 } from './lib/attribution';
-import { applyThemeColor, getInitialThemeColor } from './components/ThemeToggle';
+import { applyThemeColor, getInitialThemeColor } from './lib/themeColor';
 import { WorkspaceViewportProvider } from './hooks/useWorkspaceViewport';
-import { getInitialLanguage } from './i18n';
-import { messages } from './i18n';
+import { getInitialLanguage, messages } from './i18n';
 import './tailwind.css';
 import type { Language } from './types';
 
@@ -211,11 +209,7 @@ function Root() {
   );
 }
 
-createRoot(document.getElementById('root')!, {
-  onUncaughtError: reactErrorHandler(),
-  onCaughtError: reactErrorHandler(),
-  onRecoverableError: reactErrorHandler(),
-}).render(
+createRoot(document.getElementById('root')!, rootErrorHandlers).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <WorkspaceViewportProvider>
