@@ -1,8 +1,8 @@
 # Cattenbox engineering review and optimization roadmap
 
-Reviewed on 2026-12-12 against `main` at `a6e98d5`. The build and workspace changes landed in [PR #80](https://github.com/cattenbox/cattenboard/pull/80). This revision covers drag and snap performance. The next priority is to measure board and article list queries.
+Reviewed on 2026-12-12 against `main` at `a6e98d5`. The build and workspace changes landed in [PR #80](https://github.com/cattenbox/cattenboard/pull/80). The drag and snap changes landed in [PR #81](https://github.com/cattenbox/cattenboard/pull/81). This revision covers board and article lists and initial route payloads. The next priority is to [verify collaboration recovery](#multiplayer-editing).
 
-The original review and estimates follow. The [workspace results](#application-shell-and-route-loading) and [drag results](#canvas-dragging-and-snapping) record subsequent changes, regression checks and measurements.
+The original review and estimates follow. The [workspace](#application-shell-and-route-loading), [route payload](#initial-route-payloads), [drag](#canvas-dragging-and-snapping) and [list](#board-and-article-lists) sections record subsequent changes, regression checks and measurements.
 
 ## Priorities
 
@@ -73,13 +73,40 @@ Both builds used Bun 1.4.5, the same installed dependencies, a test API endpoint
 | Workspace home | 973,987 | 836,193 | 14.1% |
 | Board editor | 1,037,335 | 1,009,654 | 2.7% |
 
-The landing page still exceeds the provisional 250 KB target. The board editor now spans 44 files, up from 36. Measure request waterfalls, execution time and time to first edit on a reference device before drawing conclusions about runtime performance.
+After the workspace extraction, the landing page still exceeded the provisional 250 KB target. The board editor spanned 44 files, up from 36. Measure request waterfalls, execution time and time to first edit on a reference device before drawing conclusions about runtime performance.
 
 #### Verification
 
 Bun passed 918 tests across 131 files. The frontend, server, worker and editor test types passed, as did the production build. The [save-client tests](../tests/boardSaveClient.test.ts) cover delayed replies, per-board queues and a reopened board's revision. The [editor suite](../e2e/editor.e2e.ts) now includes switching during a pending save, split-view restoration and opening a template from a cold landing page.
 
 Chrome checks through the Codex extension covered editing, undo, back and forward navigation, template creation and reopening a changed split-view draft. Local simulated responses covered delayed saves, an obsolete shared-board load and anonymous access to a public board. The standalone Playwright runner and live cloud services were outside this local verification.
+
+#### Initial route payloads
+
+On 2026-12-13 the baseline was `d74838b` plus the [project list changes](#board-and-article-lists) in this checkout. Both builds used Bun 1.4.5, the same installed packages and a same-origin API with analytics disabled. These are separate comparisons from the earlier workspace extraction.
+
+- The [landing page](../src/components/LandingPage.tsx) uses CSS transitions and a one-time intersection observer for section entrances. It respects reduced motion. The shared [theme settings](../src/lib/themeColor.ts) no longer import the dropdown menu.
+- The [public board](../src/features/board/components/PublicBoardView.tsx) loads the [sanitized article body](../src/features/articles/components/PublicArticleBody.tsx) when a reader opens an article. The standalone article page keeps its reading progress effect and heading navigation.
+- The [split pane](../src/features/board/components/BoardArticleSplitPane.tsx) loads the rich text editor when needed. [Vite](../vite.config.ts) keeps Floating UI and Yjs separate from TipTap so menus and board collaboration can start independently.
+- Without a Clerk key, the landing page and public views skip the Clerk React entry. Without a DSN, the build drops [Sentry initialization and React error handlers](../src/instrument.ts). Configured builds still initialize monitoring before rendering.
+
+The table sums gzip bytes once per JavaScript file. Each row starts with a fresh page load. The file counts and percentage reductions refer to builds without either service. The last column uses test values for both Clerk and Sentry and includes only bundled JavaScript. It excludes scripts fetched by those services at runtime.
+
+| Route | JS files before → after | No services, gzip bytes before → after | Reduction | Both services, gzip bytes before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Landing | 13 → 16 | 395,354 → 224,629 | 43.2% | 435,010 → 382,094 |
+| Public board | 24 → 25 | 561,440 → 370,757 | 34.0% | 601,083 → 528,230 |
+| Public article | 12 → 11 | 389,954 → 239,917 | 38.5% | 429,613 → 397,380 |
+| Workspace home | 41 → 49 | 843,781 → 587,796 | 30.3% | 883,407 → 723,660 |
+| Board without a split pane | 45 → 48 | 1,019,102 → 726,696 | 28.7% | 1,058,717 → 862,552 |
+
+Only the build without services met the 250,000-byte landing target. Most routes now request more files. On the test board, opening the split editor for the first time added six files totaling 201,837 gzip bytes. Reading a linked article on a public board added one file of 13,512 gzip bytes. Measure LCP, first edit and the cost of opening the split pane on a throttled reference device before inferring a latency improvement.
+
+#### Route regression checks
+
+Run `bun run build --manifest` and then [`bun scripts/check-route-payloads.ts`](../scripts/check-route-payloads.ts). Add `--clerk` or `--sentry` to the second command for each configured service. The script follows the entry and route components' static imports, checks source maps for unexpected dependencies and rejects circular chunk imports. A trial split left the canvas and its React renderer in mutually dependent files and broke both board views in Chrome. [CI](../.github/workflows/ci.yml) now checks the build without services against the landing budget and repeats the dependency checks with Clerk configured.
+
+Chrome through the Codex extension requested exactly the predicted JavaScript files on all five cold routes before and after the change. Local servers disabled caching and supplied sample public data. Checks covered language switching, the theme menu, scrolling to pricing, article heading navigation, reading a board's linked article, reopening a split draft with its title and body intact, and creating a board with an article from a template. The configured builds were checked offline. Live sign-in, telemetry delivery and production timing remain unverified.
 
 ### Canvas dragging and snapping
 
@@ -123,12 +150,40 @@ Mousemove durations cover 32 events per version and size, measured from window c
 
 ### Board and article lists
 
-The [board list](../server/routes/boards.ts) evaluates a [JSONB expression](../server/boardArticleRefs.ts) against snapshots to find article references. The [article list](../server/routes/articles.ts) reads document content to extract embedded board IDs. Both return all matching project entries. The [article picker](../src/components/ArticleInsertModal.tsx) and [editor](../src/features/articles/components/ArticleEditor.tsx) use these references to prevent circular embedding.
+The [board](../server/routes/boards.ts) and [article](../server/routes/articles.ts) endpoints now support cursor pagination. Home lists and the article sidebar request 40 summaries at a time with `includeReferences=false`. These queries omit both the board snapshot expression and the article body. The two insertion pickers request reference data only when open.
 
-1. Measure query time, rows scanned, content bytes read and API response sizes on small and large projects. Use representative data and `EXPLAIN (ANALYZE, BUFFERS)` in a test database.
-2. Add stable cursor pagination, initially 30–50 records per page, with an ID tie-breaker. Update pickers and search so later pages remain discoverable. Verify indexes against actual query plans.
-3. If content extraction dominates, materialize references on write. Preserve workspace and owner identity, reference direction, and the distinction between a linked board and an embedded board. Account for ordinary saves, collaborative snapshots, draft merges and version restores.
-4. Backfill existing records and compare derived references with current extraction results before switching reads. Keep the existing read path available during rollout. Verify circular-reference checks across page boundaries.
+#### API and compatibility
+
+- Pass `limit` from 1 to 100. A paged response contains `nextCursor`, which is null on the last page. Send the opaque cursor with the same project and workspace to continue. A cursor without a limit uses 40. Invalid parameters return HTTP 400.
+- [Cursor handling](../server/projectList.ts) orders by descending update time and descending ID. It keeps the database timestamp's microseconds so rows within one millisecond remain distinct. The authenticated owner, workspace and project filter every query. A cursor grants no access.
+- Omitting both `limit` and `cursor` preserves the unpaged response. References remain enabled by default. Existing clients can continue to read the full list during rollout. Deploy the API before the frontend to enable pagination.
+- The [client](../src/features/home/projectLists.ts) checks both linked and embedded board IDs when offering articles, and referenced article IDs when offering boards. If circular references exclude an entire page, the picker follows the next cursor. [Workspace search](../server/routes/workspaces.ts) continues to search the whole project independently of loaded pages.
+
+#### Measurements
+
+The baseline was `d74838b`. The comparison used Bun 1.4.5 and a disposable PostgreSQL 16.4 instance on macOS arm64. Each synthetic board contained 80 rectangles and an article reference. Each article contained 40 paragraphs, a linked board and an embedded board. The two projects held 24 and 2,000 rows of each kind. Test timestamps included equal values and distinct microseconds within the same millisecond.
+
+The table compares the old full response with the first summary page. Times are medians of seven warm in-process Hono requests after two warm-ups, including local database access and response serialization. Authentication was simulated. Response sizes are uncompressed JSON bytes.
+
+| List | Rows in project | Rows returned before → after | Median ms before → after | Response bytes before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Boards | 24 | 24 → 24 | 0.60 → 0.41 | 4,449 → 3,708 |
+| Articles | 24 | 24 → 24 | 0.88 → 0.30 | 8,969 → 8,045 |
+| Boards | 2,000 | 2,000 → 40 | 18.26 → 0.23 | 380,862 → 6,402 |
+| Articles | 2,000 | 2,000 → 40 | 41.05 → 0.35 | 764,764 → 13,724 |
+
+The large project held 20,784,950 bytes of board snapshots and 18,256,950 bytes of article content, measured as JSONB rendered to text. Summary queries access neither field. These sizes describe logical content, not physical disk reads.
+
+`EXPLAIN (ANALYZE, BUFFERS)` showed that adding a limit alone still scanned all 2,000 matching rows. With the [project list indexes](../drizzle/0020_project_lists.sql), both page 1 and page 40 read 41 rows, including one to detect another page. For the large project's first page, shared buffer hits fell from 6,032 to 4 for boards and from 506 to 13 for articles.
+
+The first page with references took 0.58 ms for boards and 1.25 ms for articles. Keep reference extraction on demand for now. Persisting reference lists would add work to ordinary saves, collaborative projections, draft merges and restores. Revisit that trade-off if production picker traces show significant extraction costs. The separate search endpoint and legacy unpaged requests still scale with project size.
+
+#### Verification and rollout
+
+- Apply migration `0020_project_lists` through the existing Drizzle migrator. It adds two indexes without changing document data. On busy installations, account for write blocking during regular index builds.
+- Run [client and cursor tests](../tests/projectLists.test.ts) with `bun test tests/projectLists.test.ts`. For the [route integration test](../tests/projectLists.postgres.test.ts), point `DATABASE_URL` at a migrated disposable PostgreSQL database and run `TEST_PROJECT_LISTS=1 bun test tests/projectLists.postgres.test.ts`.
+- A local comparison traversed all 50 pages for each large list with references on and off. All 2,000 IDs appeared exactly once per traversal. Every returned field matched its baseline value. The integration test also verified caller scope, tied timestamps, malformed cursors and search beyond page one.
+- Chrome checks through the Codex extension used the real list components and routes with test authentication. All five views reached the last item. Both pickers excluded 42 of 85 candidates, including the entire first page. A simulated HTTP 503 on page two preserved the first 40 items and retry loaded the remaining items.
 
 ## Phase 3 — Verify recovery and consistency
 
