@@ -24,6 +24,8 @@ export type ReadonlySeatBannerProps = {
   /** Sends `claim_edit_seat` control frame to transition from spectator into editing. */
   onClaimEditSeat?: () => void | Promise<void>;
   t: Messages;
+  /** Render compact full-width in-flow bar for Slot 2 (<1024px). */
+  inFlow?: boolean;
   className?: string;
 };
 
@@ -36,10 +38,84 @@ export function ReadonlySeatBanner({
   onUpgradePremium,
   onClaimEditSeat,
   t,
+  inFlow = false,
   className,
 }: ReadonlySeatBannerProps) {
   if (effectiveMode === 'edit') {
     return null;
+  }
+
+  if (inFlow) {
+    const isOverflow = effectiveMode === 'readonly_overflow';
+    const isCommenter = effectiveMode === 'comment' || role === 'commenter';
+    const displayLimit = seatLimit ?? FREE_CONCURRENT_EDITOR_LIMIT;
+    const toneClass = isOverflow
+      ? canClaimSeat
+        ? 'bg-emerald-500/12 text-emerald-900 dark:text-emerald-200'
+        : 'bg-amber-500/12 text-amber-900 dark:text-amber-200'
+      : 'bg-slate-900/5 text-slate-700 dark:bg-white/8 dark:text-slate-200';
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        data-slot="readonly-seat-banner"
+        data-in-flow="true"
+        data-mode={
+          isOverflow ? (canClaimSeat ? 'seat-available' : 'readonly-overflow') : isCommenter ? 'commenter' : 'viewer'
+        }
+        className={cn(
+          'relative z-[50] flex min-h-9 w-full shrink-0 items-center justify-between gap-2 border-b border-[color:var(--line)] px-3 py-1 text-xs font-semibold',
+          toneClass,
+          className,
+        )}
+      >
+        <span className="flex min-w-0 items-center gap-1.5">
+          {isOverflow ? (
+            canClaimSeat ? (
+              <UserCheck size={14} className="shrink-0 text-emerald-600 dark:text-emerald-300" />
+            ) : (
+              <Users size={14} className="shrink-0 text-amber-600 dark:text-amber-300" />
+            )
+          ) : isCommenter ? (
+            <MessageSquare size={13} className="shrink-0 text-amber-600 dark:text-amber-400" />
+          ) : (
+            <Eye size={13} className="shrink-0 text-slate-500 dark:text-slate-400" />
+          )}
+          <span className="truncate">
+            {isOverflow
+              ? canClaimSeat
+                ? t.collabSeatAvailableBanner
+                : t.collabOverflowBannerTitle(displayLimit)
+              : isCommenter
+                ? t.collabRoleCommenterNotice
+                : t.collabRoleViewerNotice}
+          </span>
+        </span>
+        {isOverflow && canClaimSeat && onClaimEditSeat ? (
+          <Button
+            type="button"
+            size="xs"
+            disabled={claimingSeat}
+            onClick={() => void onClaimEditSeat()}
+            data-slot="claim-edit-seat-button"
+            className="h-7 shrink-0 rounded-full bg-emerald-600 px-2.5 text-[11px] text-white"
+          >
+            {claimingSeat ? t.collabClaimingSeat : t.collabClaimEditSeat}
+          </Button>
+        ) : isOverflow && !canClaimSeat && onUpgradePremium ? (
+          <Button
+            type="button"
+            size="xs"
+            onClick={onUpgradePremium}
+            data-slot="upgrade-premium-seat-button"
+            className="h-7 shrink-0 rounded-full px-2.5 text-[11px]"
+          >
+            <Sparkles size={11} />
+            {t.collabUpgradePremiumUnlock}
+          </Button>
+        ) : null}
+      </div>
+    );
   }
 
   // Free tier concurrent editor overflow -> either green seat-available CTA or gentle amber spectator banner

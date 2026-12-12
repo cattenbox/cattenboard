@@ -3,6 +3,7 @@ import type { Tool } from '@/types';
 /** Single-key tool shortcuts, shown in the toolbar tooltips. */
 export const TOOL_SHORTCUTS: Record<Tool, string> = {
   select: 'V',
+  marquee: 'M',
   hand: 'H',
   frame: 'F',
   pen: 'P',

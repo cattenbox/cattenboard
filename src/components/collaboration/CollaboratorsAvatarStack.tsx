@@ -1,8 +1,10 @@
 import { Bot, Check, Eye, Users } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { createPortal } from 'react-dom';
 import type { CollaboratorPresence } from '@/types/collaboration';
 import type { Messages } from '@/i18n';
 import { cn } from '@/lib/utils';
+import { useWorkspaceViewport } from '@/hooks/useWorkspaceViewport';
 import {
   getBoardRoleLabel,
   getInitials,
@@ -35,6 +37,8 @@ export type CollaboratorsPopoverListProps = {
   onToggleFollow: (collaboratorId: string) => void;
   popoverId: string;
   t: Messages;
+  portalStyle?: CSSProperties;
+  popoverRef?: React.RefObject<HTMLDivElement | null>;
 };
 
 export function CollaboratorsPopoverList({
@@ -44,14 +48,21 @@ export function CollaboratorsPopoverList({
   onToggleFollow,
   popoverId,
   t,
+  portalStyle,
+  popoverRef,
 }: CollaboratorsPopoverListProps) {
   return (
     <div
+      ref={popoverRef}
       id={popoverId}
       role="dialog"
       aria-label={t.collabOnlineCollaborators}
       data-slot="collaborators-popover"
-      className="glass-strong absolute right-0 top-[calc(100%+8px)] z-[120] w-72 overflow-hidden rounded-xl p-2 text-left"
+      style={portalStyle}
+      className={cn(
+        'glass-strong z-[120] w-72 max-w-[calc(100vw-24px)] overflow-hidden rounded-xl p-2 text-left',
+        portalStyle ? 'fixed' : 'absolute right-0 top-[calc(100%+8px)]',
+      )}
     >
       <div className="flex items-center justify-between border-b border-[color:var(--line)] px-2.5 py-2 dark:border-white/10">
         <div className="flex items-center gap-1.5">
@@ -212,6 +223,10 @@ export function CollaboratorsAvatarStack({
 }: CollaboratorsAvatarStackProps) {
   const [open, setOpen] = useState(defaultOpen);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [portalStyle, setPortalStyle] = useState<CSSProperties | undefined>(undefined);
+  const viewport = useWorkspaceViewport();
   const popoverId = useId();
 
   // Deduplicate by userId (preferring active human/agent entry with latest activity) and keep deterministic order
@@ -226,11 +241,43 @@ export function CollaboratorsAvatarStack({
     return Array.from(byUser.values());
   }, [collaborators]);
 
+  const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+  useIsomorphicLayoutEffect(() => {
+    if (!open || typeof window === 'undefined') return undefined;
+
+    const updatePosition = () => {
+      const trigger = triggerRef.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const popoverWidth = Math.min(288, Math.max(220, window.innerWidth - 24));
+      const left = Math.min(
+        Math.max(12, rect.right - popoverWidth),
+        Math.max(12, window.innerWidth - popoverWidth - 12),
+      );
+      const top = Math.min(rect.bottom + 8, Math.max(12, window.innerHeight - 160));
+      setPortalStyle({ left: `${Math.round(left)}px`, top: `${Math.round(top)}px`, width: `${Math.round(popoverWidth)}px` });
+    };
+
+    updatePosition();
+    window.addEventListener('resize', updatePosition, { passive: true });
+    window.addEventListener('scroll', updatePosition, { passive: true, capture: true });
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
 
     const handlePointerDown = (event: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(target) &&
+        (!popoverRef.current || !popoverRef.current.contains(target))
+      ) {
         setOpen(false);
       }
     };
@@ -263,6 +310,7 @@ export function CollaboratorsAvatarStack({
       className={cn('relative inline-flex items-center', className)}
     >
       <button
+        ref={triggerRef}
         type="button"
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -271,12 +319,13 @@ export function CollaboratorsAvatarStack({
         title={t.collabOnlineCount(uniqueCollaborators.length)}
         onClick={() => setOpen((prev) => !prev)}
         className={cn(
-          'group inline-flex h-8 cursor-pointer items-center rounded-full border border-[color:var(--line)] bg-white/75 px-1.5 py-0.5 transition-all duration-150',
+          'group inline-flex cursor-pointer items-center rounded-full border border-[color:var(--line)] bg-white/75 px-1.5 py-0.5 transition-all duration-150',
+          viewport.isTouch ? 'min-h-11 min-w-11 justify-center px-2' : 'h-8',
           'hover:border-[rgba(var(--theme-rgb),0.36)] hover:bg-white focus-visible:border-[color:var(--theme)] focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-[rgba(var(--theme-rgb),0.24)]',
           'dark:border-white/12 dark:bg-slate-900/75 dark:hover:bg-slate-900 motion-reduce:transition-none',
         )}
       >
-        <span className="flex items-center -space-x-2">
+        <span className="flex items-center -space-x-1.5">
           {visible.map((member) => {
             const color = resolveCollaboratorColor(member.color, member.userId);
             const isFollowing = followingUserId !== null && followingUserId === member.userId;
@@ -287,11 +336,10 @@ export function CollaboratorsAvatarStack({
                 data-slot="collaborator-avatar"
                 data-user-id={member.userId}
                 style={{
-                  boxShadow: `0 0 0 2px ${color}`,
                   backgroundColor: member.avatarUrl ? undefined : color,
                 }}
                 className={cn(
-                  'relative grid size-6 shrink-0 place-items-center overflow-visible rounded-full text-[10px] font-bold text-white transition-transform duration-150 group-hover:translate-y-[-1px] motion-reduce:transition-none',
+                  'relative grid size-6 shrink-0 place-items-center overflow-visible rounded-full text-[10px] font-bold text-white ring-2 ring-white transition-transform duration-150 group-hover:translate-y-[-1px] dark:ring-slate-900 motion-reduce:transition-none',
                   isFollowing && 'z-10 scale-105',
                 )}
               >
@@ -329,16 +377,32 @@ export function CollaboratorsAvatarStack({
         ) : null}
       </button>
 
-      {open ? (
-        <CollaboratorsPopoverList
-          collaborators={uniqueCollaborators}
-          currentUserId={currentUserId}
-          followingUserId={followingUserId}
-          onToggleFollow={onToggleFollow}
-          popoverId={popoverId}
-          t={t}
-        />
-      ) : null}
+      {open
+        ? typeof document !== 'undefined' && document.body
+          ? createPortal(
+              <CollaboratorsPopoverList
+                popoverRef={popoverRef}
+                portalStyle={portalStyle ?? { right: '12px', top: '60px' }}
+                collaborators={uniqueCollaborators}
+                currentUserId={currentUserId}
+                followingUserId={followingUserId}
+                onToggleFollow={onToggleFollow}
+                popoverId={popoverId}
+                t={t}
+              />,
+              document.body,
+            )
+          : (
+            <CollaboratorsPopoverList
+              collaborators={uniqueCollaborators}
+              currentUserId={currentUserId}
+              followingUserId={followingUserId}
+              onToggleFollow={onToggleFollow}
+              popoverId={popoverId}
+              t={t}
+            />
+          )
+        : null}
     </div>
   );
 }

@@ -35,6 +35,8 @@ export {
 } from './CollaborationShareModal';
 export {
   CanvasDiffOverlay,
+  computeClampedDiffPopoverPosition,
+  DIFF_POPOVER_WIDTH,
   type CanvasDiffOverlayProps,
 } from './CanvasDiffOverlay';
 export {
@@ -45,6 +47,11 @@ export {
 export {
   countUnresolvedSelectedConflicts,
   DraftReviewDrawer,
+  formatDiffItemSubtitle,
+  resolveDraftSnapHeightPx,
+  resolveNextDraftSnap,
+  type DraftDrawerSnap,
+  type DraftFilterKind,
   type DraftReviewDrawerProps,
 } from './DraftReviewDrawer';
 export {

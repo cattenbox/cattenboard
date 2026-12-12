@@ -1,12 +1,14 @@
-import { MessageSquare, MessageSquarePlus } from 'lucide-react';
+import { Download, MessageSquare, MessageSquarePlus } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { CanvasBoard } from '@/features/board/components/CanvasBoard';
 import { CommentPinsLayer } from '@/features/board/components/CommentPinsLayer';
 import { DEFAULT_BOARD_STYLE } from '@/features/board/defaultStyle';
 import { getFitViewport } from '@/features/board/canvasGeometry';
+import { scheduleRevokeObjectUrl } from '@/features/board/pngExport';
 import { publicArticleSurfaceClassName } from '@/features/articles/components/PublicArticleView';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
+import { useWorkspaceViewport } from '@/hooks/useWorkspaceViewport';
 import { useAppAuth } from '@/lib/appAuth';
 import { showToast } from '@/lib/notifications';
 import { sanitizeArticleHtml } from '@/lib/sanitizeHtml';
@@ -33,6 +35,7 @@ const NO_SELECTION: string[] = [];
 
 export function PublicBoardView({ apiEndpoint, shareId, t }: PublicBoardViewProps) {
   const { isSignedIn } = useAppAuth();
+  const workspaceViewport = useWorkspaceViewport();
   const endpoint = apiEndpoint?.replace(/\/$/, '');
   const [board, setBoard] = useState<PublicBoard | null>(null);
   const [loading, setLoading] = useState(Boolean(shareId));
@@ -104,44 +107,108 @@ export function PublicBoardView({ apiEndpoint, shareId, t }: PublicBoardViewProp
       .catch((nextError: Error) => setArticleError(nextError.message || t.publicBoardArticleUnavailable));
   };
 
+  const handleExportPublicJson = () => {
+    if (!board) return;
+    const blob = new Blob([JSON.stringify(board.snapshot, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${(board.name || 'board').replace(/[\\/:*?"<>|]+/g, '-').slice(0, 60)}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    scheduleRevokeObjectUrl(url);
+    showToast(t.exported, 'success');
+  };
+
+  const isPhone = workspaceViewport.isPhone;
+
   return (
     <main className={publicBoardPageClassName}>
-      <header className="absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-200 bg-white/90 px-4 backdrop-blur" style={{ height: HEADER_HEIGHT }}>
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="truncate text-sm font-black text-slate-950">{board?.name ?? ''}</span>
-          {board ? <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-600">{t.publicBoardReadOnly}</span> : null}
+      <header
+        data-slot="public-board-topbar"
+        className="absolute inset-x-0 top-0 z-[60] flex h-12 flex-nowrap items-center justify-between gap-2 overflow-hidden border-b border-[color:var(--line)] bg-[color:var(--glass-bg)] px-2.5 backdrop-blur-md sm:px-4"
+        style={{ height: HEADER_HEIGHT }}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <a
+            href="/"
+            aria-label="Cattenbox"
+            className="grid size-7 shrink-0 place-items-center rounded-lg bg-[color:var(--theme)] text-xs font-black text-white shadow-xs"
+          >
+            C
+          </a>
+          <span className="min-w-0 truncate text-sm font-black text-slate-950 dark:text-slate-50">
+            {board?.name ?? ''}
+          </span>
+          {board && !isPhone ? (
+            <span className="hidden shrink-0 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-600 sm:inline-flex">
+              {t.publicBoardReadOnly}
+            </span>
+          ) : null}
         </div>
-        <div className="flex shrink-0 items-center gap-2.5">
+
+        <div className="flex shrink-0 flex-nowrap items-center gap-1 sm:gap-2">
           {board?.allowPublicComments ? (
             <>
               <Button
                 type="button"
+                data-slot="public-board-comments-button"
                 variant={commentsOpen ? 'secondary' : 'outline'}
-                size="sm"
-                className="h-7 gap-1 px-2 text-xs font-semibold"
+                size={isPhone ? 'icon' : 'sm'}
+                aria-label={t.comments}
+                title={t.comments}
+                className={isPhone ? 'size-11 shrink-0 rounded-[10px]' : 'h-8 gap-1 px-2.5 text-xs font-semibold'}
                 onClick={() => setCommentsOpen((prev) => !prev)}
               >
-                <MessageSquare size={13} />
-                {t.comments}
+                <MessageSquare size={isPhone ? 17 : 13} />
+                {!isPhone ? <span>{t.comments}</span> : null}
               </Button>
               {isSignedIn ? (
                 <Button
                   type="button"
+                  data-slot="public-board-place-comment-button"
                   variant={placingComment ? 'secondary' : 'outline'}
-                  size="sm"
-                  className="h-7 gap-1 px-2 text-xs font-semibold"
+                  size={isPhone ? 'icon' : 'sm'}
+                  aria-label={t.placeCommentPin}
+                  title={t.placeCommentPin}
+                  className={isPhone ? 'size-11 shrink-0 rounded-[10px]' : 'h-8 gap-1 px-2.5 text-xs font-semibold'}
                   onClick={() => {
                     if (!placingComment) setCommentsOpen(true);
                     setPlacingComment((prev) => !prev);
                   }}
                 >
-                  <MessageSquarePlus size={13} />
-                  {t.placeCommentPin}
+                  <MessageSquarePlus size={isPhone ? 17 : 13} />
+                  {!isPhone ? <span>{t.placeCommentPin}</span> : null}
                 </Button>
               ) : null}
             </>
           ) : null}
-          <a href="/" className="shrink-0 text-xs font-semibold text-slate-600 underline underline-offset-4">{t.publicBoardCreateYourOwn}</a>
+
+          {board ? (
+            <Button
+              type="button"
+              data-slot="public-board-export-button"
+              variant="outline"
+              size={isPhone ? 'icon' : 'sm'}
+              aria-label={t.exportJson}
+              title={t.exportJson}
+              className={isPhone ? 'size-11 shrink-0 rounded-[10px]' : 'h-8 gap-1 px-2.5 text-xs font-semibold'}
+              onClick={handleExportPublicJson}
+            >
+              <Download size={isPhone ? 17 : 13} />
+              {!isPhone ? <span>{t.exportJson}</span> : null}
+            </Button>
+          ) : null}
+
+          {!isPhone ? (
+            <a
+              href="/"
+              className="hidden shrink-0 text-xs font-semibold text-slate-600 underline underline-offset-4 sm:inline"
+            >
+              {t.publicBoardCreateYourOwn}
+            </a>
+          ) : null}
         </div>
       </header>
 
@@ -187,7 +254,11 @@ export function PublicBoardView({ apiEndpoint, shareId, t }: PublicBoardViewProp
       ) : null}
 
       <Sheet open={articleOpen} onOpenChange={setArticleOpen}>
-        <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-xl">
+        <SheetContent
+          side="right"
+          className="z-[120] w-full overflow-y-auto sm:max-w-xl"
+          overlayClassName="z-[120]"
+        >
           <SheetHeader>
             <SheetTitle>{article?.title ?? ''}</SheetTitle>
           </SheetHeader>

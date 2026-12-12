@@ -64,7 +64,7 @@ describe('AiJobProgressCapsule component', () => {
     expect(html).toContain('data-status="queued"');
     expect(html).toContain('role="status"');
     expect(html).toContain('aria-live="polite"');
-    expect(html).toContain('fixed bottom-4 right-4 z-[58]');
+    expect(html).toContain('fixed bottom-4 right-4 z-[60]');
     expect(html).toContain('glass-strong');
     expect(html).toContain('border-[color:var(--line-strong)]');
     expect(html).toContain('motion-reduce:animate-none');

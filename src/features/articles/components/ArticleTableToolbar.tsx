@@ -22,7 +22,7 @@ export function ArticleTableToolbar({ editor, disabled = false, t }: ArticleTabl
     <div
       role="toolbar"
       aria-label={t.commandTable}
-      className="sticky top-2 z-30 mb-3 flex flex-wrap items-center gap-1 rounded-xl border border-slate-200/90 bg-white/95 p-1.5 shadow-sm backdrop-blur-xs dark:border-slate-800 dark:bg-slate-900/95"
+      className="sticky top-2 z-[20] mb-3 flex flex-wrap items-center gap-1 rounded-xl border border-slate-200/90 bg-white/95 p-1.5 shadow-sm backdrop-blur-xs dark:border-slate-800 dark:bg-slate-900/95"
     >
       <Button
         type="button"

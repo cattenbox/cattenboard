@@ -9,6 +9,7 @@ import type {
   ArticleCollaborationHandle,
   BunWebSocketProvider,
 } from '@/features/collaboration';
+import { useWorkspaceViewport } from '@/hooks/useWorkspaceViewport';
 import type { Messages } from '@/i18n';
 import type { ToastKind } from '@/lib/notifications';
 import type { Language } from '@/types';
@@ -46,6 +47,10 @@ export type BoardArticleSplitPaneProps = {
   collabProvider?: BunWebSocketProvider | null;
   collabReadOnly?: boolean;
   collabUser?: { name: string; color: string };
+  /** Render fullscreen inside Slot 3 on compact viewports (<1024px) instead of fixed right split-pane. */
+  fullscreenInCompact?: boolean;
+  /** Optional top offset override (e.g. Pad Landscape clearing the 52px Topbar + 36px DraftReviewBanner). */
+  topOffsetPx?: number;
   activeArticleDiff?: {
     entry: ArticleDraftDiffEntry;
     accepted: boolean;
@@ -97,8 +102,12 @@ export function BoardArticleSplitPane({
   collabProvider = null,
   collabReadOnly = false,
   collabUser,
+  fullscreenInCompact = false,
+  topOffsetPx,
   activeArticleDiff = null,
 }: BoardArticleSplitPaneProps) {
+  const viewport = useWorkspaceViewport();
+  const touchTargets = viewport.isTouch || viewport.isCompactWorkspace;
   const [dragging, setDragging] = useState(false);
   const dragStartRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const [collabHandle, setCollabHandle] = useState<ArticleCollaborationHandle | null>(null);
@@ -141,88 +150,110 @@ export function BoardArticleSplitPane({
     : [{ articleId, title: initialDraft?.title || t.untitledArticle }, ...referencedArticles];
 
   const awaitingCollabHandle = Boolean(collabProvider && articleId && collabHandle?.articleId !== articleId);
+  const usePhoneCompactHeader = fullscreenInCompact && viewport.isPhone && !activeArticleDiff;
 
   return (
     <aside
       aria-label={t.splitArticlePane}
-      style={{ width: `${width}px` }}
-      className="fixed bottom-4 right-4 top-[72px] z-[55] flex max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl glass-panel"
+      data-slot="board-article-split-pane"
+      style={
+        fullscreenInCompact
+          ? undefined
+          : {
+              width: `${width}px`,
+              ...(topOffsetPx !== undefined ? { top: `${topOffsetPx}px` } : {}),
+            }
+      }
+      className={
+        fullscreenInCompact
+          ? 'relative z-[50] flex h-full w-full flex-col overflow-hidden bg-[color:var(--surface)]'
+          : 'fixed bottom-4 right-4 top-[72px] z-[50] flex max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl glass-panel'
+      }
     >
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        onPointerDown={(e) => {
-          e.preventDefault();
-          dragStartRef.current = { startX: e.clientX, startWidth: width };
-          setDragging(true);
-        }}
-        className="absolute inset-y-0 left-0 z-10 flex w-2.5 cursor-col-resize items-center justify-center opacity-0 transition-opacity hover:opacity-100"
-      >
-        <GripVertical size={12} className="text-slate-400" />
-      </div>
-
-      <header className="flex items-center justify-between gap-2 border-b border-slate-200/70 px-3.5 py-2.5 dark:border-slate-800">
-        {activeArticleDiff ? (
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            <FileDiff size={15} className="shrink-0 text-[color:var(--theme)]" />
-            <span className="truncate text-xs font-extrabold text-slate-900 dark:text-slate-100">
-              {t.articleDiffTitle}
-            </span>
-          </div>
-        ) : (
-          <select
-            aria-label={t.articles}
-            value={articleId}
-            onChange={(e) => onSelectArticle(e.target.value)}
-            className="h-8 min-w-0 flex-1 truncate rounded-lg border border-slate-200/80 bg-white/80 px-2 text-xs font-bold text-slate-800 outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
-          >
-            {options.map((opt) => (
-              <option key={opt.articleId} value={opt.articleId}>
-                {opt.title || t.untitledArticle}
-              </option>
-            ))}
-          </select>
-        )}
-
-        <div className="flex shrink-0 items-center gap-1">
-          {!activeArticleDiff && !collabReadOnly ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              title={t.newArticle}
-              aria-label={t.newArticle}
-              onClick={() => onSelectArticle(createArticleId())}
-            >
-              <FilePlus2 size={15} />
-            </Button>
-          ) : null}
-          {!activeArticleDiff ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              title={t.openInFullPage}
-              aria-label={t.openInFullPage}
-              onClick={() => onOpenFullPage(articleId)}
-            >
-              <ExternalLink size={15} />
-            </Button>
-          ) : null}
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            title={t.close}
-            aria-label={t.close}
-            onClick={activeArticleDiff ? activeArticleDiff.onCloseDiff : onClose}
-          >
-            <X size={15} />
-          </Button>
+      {!fullscreenInCompact ? (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            dragStartRef.current = { startX: e.clientX, startWidth: width };
+            setDragging(true);
+          }}
+          className="absolute inset-y-0 left-0 z-10 flex w-2.5 cursor-col-resize items-center justify-center opacity-0 transition-opacity hover:opacity-100"
+        >
+          <GripVertical size={12} className="text-slate-400" />
         </div>
-      </header>
+      ) : null}
 
-      <div className="flex-1 overflow-y-auto p-3">
+      {!usePhoneCompactHeader ? (
+        <header className="flex items-center justify-between gap-2 border-b border-slate-200/70 px-3.5 py-2.5 dark:border-slate-800">
+          {activeArticleDiff ? (
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <FileDiff size={15} className="shrink-0 text-[color:var(--theme)]" />
+              <span className="truncate text-xs font-extrabold text-slate-900 dark:text-slate-100">
+                {t.articleDiffTitle}
+              </span>
+            </div>
+          ) : (
+            <select
+              aria-label={t.articles}
+              value={articleId}
+              onChange={(e) => onSelectArticle(e.target.value)}
+              className={`${
+                touchTargets ? 'h-11 text-base' : 'h-8 text-xs'
+              } min-w-0 flex-1 truncate rounded-lg border border-slate-200/80 bg-white/80 px-2 font-bold text-slate-800 outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100`}
+            >
+              {options.map((opt) => (
+                <option key={opt.articleId} value={opt.articleId}>
+                  {opt.title || t.untitledArticle}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <div className="flex shrink-0 items-center gap-1">
+            {!activeArticleDiff && !collabReadOnly ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className={touchTargets ? 'size-11' : undefined}
+                title={t.newArticle}
+                aria-label={t.newArticle}
+                onClick={() => onSelectArticle(createArticleId())}
+              >
+                <FilePlus2 size={15} />
+              </Button>
+            ) : null}
+            {!activeArticleDiff ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className={touchTargets ? 'size-11' : undefined}
+                title={t.openInFullPage}
+                aria-label={t.openInFullPage}
+                onClick={() => onOpenFullPage(articleId)}
+              >
+                <ExternalLink size={15} />
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className={touchTargets ? 'size-11' : undefined}
+              title={t.close}
+              aria-label={t.close}
+              onClick={activeArticleDiff ? activeArticleDiff.onCloseDiff : onClose}
+            >
+              <X size={15} />
+            </Button>
+          </div>
+        </header>
+      ) : null}
+
+      <div className={usePhoneCompactHeader ? 'flex-1 overflow-y-auto p-0' : 'flex-1 overflow-y-auto p-3'}>
         {activeArticleDiff ? (
           <ArticleDiffView
             entry={activeArticleDiff.entry}
@@ -236,6 +267,19 @@ export function BoardArticleSplitPane({
           <ArticleEditor
             key={`${articleId}:${getDocInstanceKey(collabHandle?.doc)}`}
             compactMode
+            phoneCompactHeader={
+              usePhoneCompactHeader
+                ? {
+                    articleId,
+                    options,
+                    onSelectArticle,
+                    onCreateArticle: !collabReadOnly
+                      ? () => onSelectArticle(createArticleId())
+                      : undefined,
+                    onOpenFullPage: () => onOpenFullPage(articleId),
+                  }
+                : undefined
+            }
             articleId={articleId}
             boardId={boardId}
             boardOwnerId={boardOwnerId}

@@ -69,13 +69,13 @@ export const contentClassName = 'mx-auto grid w-full min-w-0 max-w-[1480px] grid
 export const subpageContentClassName = 'mx-0 grid w-full min-w-0 max-w-none grid-cols-1 gap-6';
 
 export const homeHeaderClassName =
-  'relative z-[90] mx-auto mb-4 flex min-h-14 w-full min-w-0 max-w-[1480px] items-center justify-between gap-5 rounded-none border-0 bg-transparent px-3 py-2.5 shadow-none backdrop-blur-none max-[680px]:flex-col max-[680px]:items-start';
+  'relative z-[60] mx-auto mb-4 flex min-h-14 w-full min-w-0 max-w-[1480px] items-center justify-between gap-5 rounded-none border-0 bg-transparent px-3 py-2.5 shadow-none backdrop-blur-none max-[680px]:flex-col max-[680px]:items-start';
 
 export const homeSearchSlotClassName =
-  'relative z-[95] flex min-w-0 flex-1 justify-center max-[680px]:order-3 max-[680px]:w-full max-[680px]:min-w-0 max-[680px]:justify-start';
+  'relative z-[60] flex min-w-0 flex-1 justify-center max-[680px]:order-3 max-[680px]:w-full max-[680px]:min-w-0 max-[680px]:justify-start';
 
 export const subpageHeaderClassName =
-  'relative z-[90] mx-0 mb-6 flex min-h-14 w-full min-w-0 max-w-none items-start justify-between gap-5 rounded-none border-0 bg-transparent px-3 py-2.5 shadow-none backdrop-blur-none max-[680px]:flex-col';
+  'relative z-[60] mx-0 mb-6 flex min-h-14 w-full min-w-0 max-w-none items-start justify-between gap-5 rounded-none border-0 bg-transparent px-3 py-2.5 shadow-none backdrop-blur-none max-[680px]:flex-col';
 
 export const brandClassName = 'flex min-w-0 items-center gap-2';
 

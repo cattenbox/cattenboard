@@ -68,6 +68,10 @@ export type CanvasBoardProps = {
   onActiveGestureChange?: (busy: boolean) => void;
   /** Emits pointer world coordinates for multiplayer cursor presence (`null` on pointer leave). */
   onCursorWorldMove?: (point: Point | null) => void;
+  /** Register quick-create sticky at viewport center with immediate inline focus (Phone Dock). */
+  onRegisterQuickSticky?: (runner: (() => void) | null) => void;
+  /** Active bottom chrome height (px) on <1024px so Zoom Capsule clears the active bottom bar by 12px. */
+  compactBottomOffsetPx?: number;
   /** When true (Draft / Version Diff review mode), unchanged shapes dim to 0.45 opacity. */
   diffDimActive?: boolean;
   /** Shape IDs actively highlighted in Diff review mode (kept at full opacity when `diffDimActive` is true). */

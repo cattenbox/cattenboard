@@ -34,7 +34,11 @@ import { applyStylePatch } from '@/features/board/shapeStyle';
 import { isTextBearingShape } from '@/features/board/shapeKinds';
 import { useAppAuth } from '@/lib/appAuth';
 import { useBoardImages } from '@/features/board/useBoardImages';
-import type { PngExportResult } from '@/features/board/pngExport';
+import {
+  dataUrlToBlob,
+  downloadBlobSafely,
+  type PngExportResult,
+} from '@/features/board/pngExport';
 import { boardFileClient } from '@/features/board/boardFileClient';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, CSSProperties } from 'react';
@@ -852,7 +856,8 @@ export function App() {
         new Set((detail.articleDiffs ?? []).map((entry) => entry.articleId)),
       );
       setDiffConflictResolutions({});
-      setFocusedDiffShapeId(computed.items[0]?.shapeId ?? null);
+      const isPhoneViewport = typeof window !== 'undefined' && window.innerWidth < 640;
+      setFocusedDiffShapeId(isPhoneViewport ? null : (computed.items[0]?.shapeId ?? null));
     },
     [],
   );
@@ -986,7 +991,8 @@ export function App() {
       setSelectedDiffShapeIds(new Set(diff.items.map((item) => item.shapeId)));
       setSelectedDiffArticleIds(new Set());
       setDiffConflictResolutions({});
-      setFocusedDiffShapeId(diff.items[0]?.shapeId ?? null);
+      const isPhoneViewport = typeof window !== 'undefined' && window.innerWidth < 640;
+      setFocusedDiffShapeId(isPhoneViewport ? null : (diff.items[0]?.shapeId ?? null));
       setDraftReviewOpen(true);
       setSelectedIds([]);
     },
@@ -2060,7 +2066,13 @@ export function App() {
         notify(t.exportPngBlocked, 'error');
         return;
       }
-      downloadFile(result.dataUrl, `${sanitizeFileName(boardName)}.png`);
+      const fileName = `${sanitizeFileName(boardName)}.png`;
+      try {
+        const blob = dataUrlToBlob(result.dataUrl);
+        downloadBlobSafely(blob, fileName);
+      } catch {
+        downloadFile(result.dataUrl, fileName);
+      }
       notify(t.exported, 'success');
     } catch {
       notify(t.exportPngFailed, 'error');
@@ -2071,12 +2083,7 @@ export function App() {
     const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
       type: 'application/json',
     });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${sanitizeFileName(boardName)}.whiteboard.json`;
-    link.click();
-    URL.revokeObjectURL(url);
+    downloadBlobSafely(blob, `${sanitizeFileName(boardName)}.whiteboard.json`);
     setSaveStatus(t.exported);
     notify(t.exported, 'success');
   };
@@ -2097,12 +2104,7 @@ export function App() {
         : baseSnapshot;
     const json = JSON.stringify(payload, null, 2);
     const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${sanitizeFileName(boardName)}-recovery.whiteboard.json`;
-    link.click();
-    URL.revokeObjectURL(url);
+    downloadBlobSafely(blob, `${sanitizeFileName(boardName)}-recovery.whiteboard.json`);
   }, [boardId, boardName, callerWorkspaceId, collaborationStore, language, position, projectId, scale, t.appTitle]);
 
   const handleRecoverySavePersonalCopy = useCallback(async () => {

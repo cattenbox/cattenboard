@@ -44,7 +44,7 @@ export function LandingPage({ authEnabled, isSignedIn, language, t, onLanguageCh
       {/* Skip to content */}
       <a
         href="#product"
-        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[200] focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:text-sm focus:font-bold focus:shadow-lg"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[150] focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:text-sm focus:font-bold focus:shadow-lg"
       >
         {t.landingSkipToContent}
       </a>
