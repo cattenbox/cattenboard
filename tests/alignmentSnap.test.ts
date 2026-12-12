@@ -50,6 +50,33 @@ describe('computeAlignmentSnap', () => {
     expect(snap.dx).toBe(1);
   });
 
+  test('ties prefer the moving left edge before an earlier target near the right edge', () => {
+    const snap = computeAlignmentSnap(box(104, 300), [box(202, 0, 80), box(106, 700, 30)], 6);
+    expect(snap.dx).toBe(2);
+    expect(snap.guides).toEqual([{ orientation: 'vertical', position: 106, start: 300, end: 760 }]);
+  });
+
+  test('ties within a target prefer its left edge, then its center', () => {
+    const target = box(100, 0, 8);
+    expect(computeAlignmentSnap(box(102, 300), [target], 6).dx).toBe(-2);
+    expect(computeAlignmentSnap(box(106, 300), [target], 6).dx).toBe(-2);
+  });
+
+  test('coincident edges produce one guide spanning every match within tolerance', () => {
+    const snap = computeAlignmentSnap(box(100, 300, 0), [
+      box(100, -1000), box(100.009, 700), box(100.02, 2000),
+    ], 6);
+    expect(snap.guides).toEqual([{ orientation: 'vertical', position: 100, start: -1000, end: 760 }]);
+  });
+
+  test('both guides span the final snapped position, including distant matches', () => {
+    const snap = computeAlignmentSnap(box(104, 305, 40, 40), [box(100, -9000), box(5000, 300)], 6);
+    expect(snap.guides).toEqual([
+      { orientation: 'vertical', position: 100, start: -9000, end: 340 },
+      { orientation: 'horizontal', position: 300, start: 100, end: 5100 },
+    ]);
+  });
+
   test('leaves the shape alone beyond the threshold', () => {
     expect(computeAlignmentSnap(box(110, 300), [box(100, 0, 300)], 6)).toEqual({ dx: 0, dy: 0, guides: [] });
   });
