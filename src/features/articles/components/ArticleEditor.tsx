@@ -1,3 +1,5 @@
+import { useProjectList } from '@/features/home/useProjectList';
+import { LoadMore } from '@/features/home/components/LoadMore';
 import { dismissLoadingToast } from '@/lib/notifications';
 import { scheduleRevokeObjectUrl } from '@/features/board/pngExport';
 import { useAppAuth } from '@/lib/appAuth';
@@ -125,6 +127,42 @@ const MarkdownPaste = Extension.create({
   },
 });
 
+function BoardPickerItems({ apiEndpoint, workspaceId, projectId, articleId, onInsert, t }: {
+  apiEndpoint?: string;
+  workspaceId: string;
+  projectId: string;
+  articleId: string;
+  onInsert: (board: BoardSummary) => void;
+  t: ArticleLibraryProps['t'];
+}) {
+  const { items: availableBoards, query } = useProjectList('boards', {
+    apiEndpoint, workspaceId, projectId, excludeReferenceTo: articleId,
+  });
+
+  return (
+    <div className="grid max-h-[min(60dvh,420px)] gap-1 overflow-y-auto">
+      {query.isPending ? <div className="p-3">{t.loading}</div> : null}
+      {query.isError && !query.isFetchNextPageError ? (
+        <div className="flex items-center justify-between gap-2 p-3">
+          {t.loadFailed}
+          <Button type="button" variant="outline" size="sm" onClick={() => void query.refetch()}>{t.refresh}</Button>
+        </div>
+      ) : null}
+      {query.isSuccess && !availableBoards.length ? <div className="p-3">{t.noAvailableBoards}</div> : null}
+      {availableBoards.map((board) => (
+        <Button key={board.boardId} type="button" variant="ghost" className={articleCommandItemClassName} onClick={() => onInsert(board)}>
+          <FolderOpen size={16} className={articleCommandIconClassName} />
+          <span className={articleCommandCopyClassName}>
+            <strong className={articleCommandTitleClassName}>{board.name}</strong>
+            <small className={articleCommandDescriptionClassName}>{new Date(board.updatedAt).toLocaleString()}</small>
+          </span>
+        </Button>
+      ))}
+      <LoadMore query={query} t={t} />
+    </div>
+  );
+}
+
 export type ArticleEditorExtraProps = {
   compactMode?: boolean;
   phoneCompactHeader?: {
@@ -174,7 +212,7 @@ export function ArticleEditor({
 }: Pick<ArticleLibraryProps, 'articleId' | 'authEnabled' | 'apiEndpoint' | 'language' | 'onNotify' | 't' | 'onOpenBoard' | 'onUsageLimitExceeded'> & ArticleEditorExtraProps) {
   const { getToken, isSignedIn, orgId } = useAppAuth();
   const {
-    workspaceId: globalWorkspaceId, registerArticleImageInserter, rememberLocalSplitDraft,
+    workspaceId: globalWorkspaceId, projectId: globalProjectId, registerArticleImageInserter, rememberLocalSplitDraft,
   } = useAppContext();
   const viewport = useWorkspaceViewport();
   const isTouchWriting = shouldUseTouchArticleWriting(viewport);
@@ -194,9 +232,8 @@ export function ArticleEditor({
   const canSyncRemote = Boolean(endpoint && authEnabled && isSignedIn);
   const [currentArticleId, setCurrentArticleId] = useState(articleId || createArticleId());
   const [articleWorkspaceId, setArticleWorkspaceId] = useState(globalWorkspaceId);
-  const [articleProjectId, setArticleProjectId] = useState('default');
+  const [articleProjectId, setArticleProjectId] = useState(globalProjectId);
   const [title, setTitle] = useState(() => (collabHandle ? collabHandle.doc.getText('title').toString() : ''));
-  const [boards, setBoards] = useState<BoardSummary[]>([]);
 
   // Sync workspace when global org changes (e.g. user switches or creates organization)
   useEffect(() => {
@@ -571,7 +608,6 @@ export function ArticleEditor({
     setSlashActiveIndex(nextSlashIndex(activeSlashIndex, action === 'next' ? 1 : -1, visibleSlashCommands.length));
     return true;
   };
-  const availableBoards = boards.filter((board) => !board.referencedArticleIds?.includes(currentArticleId));
   const activeTextColor = (editor?.getAttributes('textStyle').color as string | undefined) ?? textColors[0];
   const activeHighlightColor = (editor?.getAttributes('highlight').color as string | undefined) ?? highlightColors[0];
 
@@ -729,25 +765,6 @@ export function ArticleEditor({
     setBoardPickerOpen(false);
   };
 
-  const loadBoards = async () => {
-    if (!canSyncRemote || !endpoint) return;
-
-    try {
-      const token = await getToken();
-      const response = await fetch(`${endpoint}/boards`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
-      if (!response.ok) throw new Error('Failed to load boards');
-
-      const data = (await response.json()) as { boards?: BoardSummary[] };
-      setBoards(data.boards ?? []);
-    } catch {
-      onNotify?.(t.loadFailed, 'error');
-    }
-  };
-
   const loadArticle = async (nextArticleId: string, signal: AbortSignal) => {
     if ((!canSyncRemote && !shareToken) || !endpoint || !editor) {
       articleLoadingRef.current = false;
@@ -774,6 +791,8 @@ export function ArticleEditor({
       if (signal.aborted || editor.isDestroyed) return;
       if (response.status === 404) {
         setCurrentArticleId(nextArticleId);
+        setArticleWorkspaceId(globalWorkspaceId);
+        setArticleProjectId(globalProjectId);
         setTitle('');
         setPublicArticleUrl('');
         editor.commands.setContent(emptyContent, { emitUpdate: false });
@@ -1205,10 +1224,6 @@ export function ArticleEditor({
   useEffect(() => {
     slashMenuRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
   }, [activeSlashIndex, slashMenu.open]);
-
-  useEffect(() => {
-    void loadBoards();
-  }, []);
 
   useEffect(() => {
     rewritePreviewOpenRef.current = rewritePreview !== null;
@@ -1813,16 +1828,16 @@ export function ArticleEditor({
                 <X size={14} />
               </Button>
             </div>
-            {availableBoards.length === 0 ? <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">{t.noAvailableBoards}</div> : null}
-            {availableBoards.map((board) => (
-              <Button key={board.boardId} type="button" variant="ghost" className={articleCommandItemClassName} onClick={() => insertBoardEmbed(board)}>
-                <FolderOpen size={16} className={articleCommandIconClassName} />
-                <span className={articleCommandCopyClassName}>
-                  <strong className={articleCommandTitleClassName}>{board.name}</strong>
-                  <small className={articleCommandDescriptionClassName}>{new Date(board.updatedAt).toLocaleString()}</small>
-                </span>
-              </Button>
-            ))}
+            {canSyncRemote ? (
+              <BoardPickerItems
+                apiEndpoint={apiEndpoint}
+                workspaceId={orgId || 'default'}
+                projectId={articleWorkspaceId === (orgId || 'default') ? articleProjectId : 'default'}
+                articleId={currentArticleId}
+                onInsert={insertBoardEmbed}
+                t={t}
+              />
+            ) : <div className="p-3">{t.noAvailableBoards}</div>}
           </div>
         ) : null}
         {slashMenu.open && !articleLoading ? (

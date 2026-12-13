@@ -1,5 +1,6 @@
-import { SignedIn, SignedOut, UserButton, useAuth } from '@clerk/clerk-react';
-import { useQuery } from '@tanstack/react-query';
+import { useProjectList } from '@/features/home/useProjectList';
+import { LoadMore } from '@/features/home/components/LoadMore';
+import { SignedIn, SignedOut, UserButton } from '@clerk/clerk-react';
 import { ArrowLeft, FilePlus2, FileText } from 'lucide-react';
 import { useAppContext } from '@/AppContext';
 import { AuthPanel } from '@/components/AuthPanel';
@@ -34,7 +35,6 @@ import {
   subpageHeaderClassName,
 } from '@/features/home/components/homeStyles';
 import { ResizableSidebarProvider } from '@/features/home/components/ResizableSidebar';
-import type { ArticleSummary } from '@/types';
 import { createArticleId } from '../articleContent';
 import type { ArticleLibraryProps } from '../types';
 import { ArticleEditor } from './ArticleEditor';
@@ -55,27 +55,8 @@ function WorkspaceArticlesSwitcher({
   onOpenArticle: (articleId: string) => void;
   t: ArticleLibraryProps['t'];
 }) {
-  const { getToken } = useAuth();
   const { workspaceId, projectId } = useAppContext();
-  const endpoint = apiEndpoint?.replace(/\/$/, '');
-
-  const articlesQuery = useQuery({
-    queryKey: ['articles', endpoint, workspaceId, projectId],
-    enabled: Boolean(endpoint),
-    queryFn: async () => {
-      if (!endpoint) return [];
-      const token = workspaceId !== 'default' ? await getToken({ organizationId: workspaceId }) : await getToken();
-      const res = await fetch(
-        `${endpoint}/articles?workspaceId=${encodeURIComponent(workspaceId)}&projectId=${encodeURIComponent(projectId)}`,
-        { headers: token ? { Authorization: `Bearer ${token}` } : {} },
-      );
-      if (!res.ok) return [];
-      const data = (await res.json()) as { articles?: ArticleSummary[] };
-      return data.articles ?? [];
-    },
-  });
-
-  const list = articlesQuery.data ?? [];
+  const { items: list, query } = useProjectList('articles', { apiEndpoint, workspaceId, projectId, enabled: labelsVisible });
 
   return (
     <>
@@ -117,6 +98,7 @@ function WorkspaceArticlesSwitcher({
                 </button>
               );
             })}
+            <LoadMore query={query} t={t} />
           </div>
         </div>
       ) : null}

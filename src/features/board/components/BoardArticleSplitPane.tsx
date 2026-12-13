@@ -1,9 +1,9 @@
 import type { JSONContent } from '@tiptap/core';
 import { ExternalLink, FileDiff, FilePlus2, GripVertical, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { ArticleDiffView } from '@/features/articles/components/ArticleDiffView';
-import { ArticleEditor } from '@/features/articles/components/ArticleEditor';
+import { ArticleEditorSkeleton } from '@/features/articles/components/ArticleSkeletons';
 import { createArticleId } from '@/features/articles/articleContent';
 import type {
   ArticleCollaborationHandle,
@@ -14,6 +14,10 @@ import type { Messages } from '@/i18n';
 import type { ToastKind } from '@/lib/notifications';
 import type { Language } from '@/types';
 import type { ArticleDraftDiffEntry } from '@/types/drafts';
+
+const ArticleEditor = lazy(() =>
+  import('@/features/articles/components/ArticleEditor').then((mod) => ({ default: mod.ArticleEditor })),
+);
 
 export type ReferencedArticleOption = {
   articleId: string;
@@ -264,43 +268,45 @@ export function BoardArticleSplitPane({
             onClose={activeArticleDiff.onCloseDiff}
           />
         ) : awaitingCollabHandle ? null : (
-          <ArticleEditor
-            key={`${articleId}:${getDocInstanceKey(collabHandle?.doc)}`}
-            compactMode
-            phoneCompactHeader={
-              usePhoneCompactHeader
-                ? {
-                    articleId,
-                    options,
-                    onSelectArticle,
-                    onCreateArticle: !collabReadOnly
-                      ? () => onSelectArticle(createArticleId())
-                      : undefined,
-                    onOpenFullPage: () => onOpenFullPage(articleId),
-                  }
-                : undefined
-            }
-            articleId={articleId}
-            boardId={boardId}
-            boardOwnerId={boardOwnerId}
-            shareToken={shareToken}
-            authEnabled={authEnabled}
-            apiEndpoint={apiEndpoint}
-            language={language}
-            onNotify={onNotify}
-            t={t}
-            onOpenBoard={onOpenBoard}
-            onUsageLimitExceeded={onUsageLimitExceeded}
-            initialDraft={initialDraft}
-            pendingAppendBlocks={pendingAppendBlocks}
-            onConsumedAppendBlocks={onConsumedAppendBlocks}
-            onSendSelectionToCanvas={onSendSelectionToCanvas}
-            onConvertSelectionToDiagram={onConvertSelectionToDiagram}
-            onArticleMetaChange={onArticleMetaChange}
-            collabHandle={collabHandle}
-            collabReadOnly={collabReadOnly}
-            collabUser={collabUser}
-          />
+          <Suspense fallback={<ArticleEditorSkeleton />}>
+            <ArticleEditor
+              key={`${articleId}:${getDocInstanceKey(collabHandle?.doc)}`}
+              compactMode
+              phoneCompactHeader={
+                usePhoneCompactHeader
+                  ? {
+                      articleId,
+                      options,
+                      onSelectArticle,
+                      onCreateArticle: !collabReadOnly
+                        ? () => onSelectArticle(createArticleId())
+                        : undefined,
+                      onOpenFullPage: () => onOpenFullPage(articleId),
+                    }
+                  : undefined
+              }
+              articleId={articleId}
+              boardId={boardId}
+              boardOwnerId={boardOwnerId}
+              shareToken={shareToken}
+              authEnabled={authEnabled}
+              apiEndpoint={apiEndpoint}
+              language={language}
+              onNotify={onNotify}
+              t={t}
+              onOpenBoard={onOpenBoard}
+              onUsageLimitExceeded={onUsageLimitExceeded}
+              initialDraft={initialDraft}
+              pendingAppendBlocks={pendingAppendBlocks}
+              onConsumedAppendBlocks={onConsumedAppendBlocks}
+              onSendSelectionToCanvas={onSendSelectionToCanvas}
+              onConvertSelectionToDiagram={onConvertSelectionToDiagram}
+              onArticleMetaChange={onArticleMetaChange}
+              collabHandle={collabHandle}
+              collabReadOnly={collabReadOnly}
+              collabUser={collabUser}
+            />
+          </Suspense>
         )}
       </div>
     </aside>

@@ -33,7 +33,14 @@ jobs:
       - name: Smoke test the editor in Chrome
         run: bun run test:e2e --project=desktop-chromium e2e/editor.e2e.ts
 
-      - name: Build
+      - name: Check route payloads without login or monitoring
+        run: |
+          bunx vite build --manifest
+          bun scripts/check-route-payloads.ts
+
+      - name: Build and check route payloads with Clerk
         env:
           VITE_CLERK_PUBLISHABLE_KEY: pk_test_placeholder
-        run: bun run build
+        run: |
+          bun run build --manifest
+          bun scripts/check-route-payloads.ts --clerk

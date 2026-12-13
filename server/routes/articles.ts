@@ -4,6 +4,7 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
 import { canEditBoard } from '../../shared/collaboration';
 import { db } from '../db/client';
+import { afterCursor, cursorTime, parseProjectList, projectListPage } from '../projectList';
 import { articles } from '../db/schema';
 import { createAiGatewayTextStream } from '../aiGatewayStream';
 import { buildPublicArticlePath, createPublicShareId } from '../publicArticles';
@@ -175,11 +176,14 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
       const auth = await authenticate(context.req.header('authorization'), context.req.query('workspaceId'));
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
+      const options = parseProjectList(context.req.query());
+      if (!options) return context.json({ error: 'Invalid list parameters' }, 400);
+
       const userId = auth.scope.dataOwnerId;
       const workspaceId = auth.scope.workspaceId;
       const projectId = normalizeProjectId(context.req.query('projectId'));
       await ensureDefaultProject(userId, workspaceId);
-      const savedArticles = await db
+      const query = db
         .select({
           articleId: articles.articleId,
           workspaceId: articles.workspaceId,
@@ -189,16 +193,26 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
           boardId: articles.boardId,
           publicShareId: articles.publicShareId,
           publishedAt: articles.publishedAt,
-          content: articles.content,
+          ...(options.includeReferences ? { content: articles.content } : {}),
           createdAt: articles.createdAt,
           updatedAt: articles.updatedAt,
+          ...(options.limit ? { cursorTime: cursorTime(articles.updatedAt) } : {}),
         })
         .from(articles)
-        .where(and(eq(articles.userId, userId), eq(articles.workspaceId, workspaceId), eq(articles.projectId, projectId)))
-        .orderBy(desc(articles.updatedAt));
+        .where(and(
+          eq(articles.userId, userId),
+          eq(articles.workspaceId, workspaceId),
+          eq(articles.projectId, projectId),
+          afterCursor(articles.updatedAt, articles.articleId, options.after),
+        ));
+      const rows = options.limit
+        ? await query.orderBy(desc(articles.updatedAt), desc(articles.articleId)).limit(options.limit + 1)
+        : await query.orderBy(desc(articles.updatedAt));
+      const { items, pagination } = projectListPage(rows, options.limit, (row) => row.articleId);
 
       return context.json({
-        articles: savedArticles.map((article) => ({
+        ...pagination,
+        articles: items.map((article) => ({
           articleId: article.articleId,
           workspaceId: article.workspaceId,
           projectId: article.projectId,
@@ -207,9 +221,11 @@ export function createArticlesRoutes(deps: ArticlesRoutesDeps = {}) {
           boardId: article.boardId,
           publicShareId: article.publicShareId,
           publishedAt: article.publishedAt,
-          embeddedBoardIds: Array.from(
-            new Set([...(article.boardId ? [article.boardId] : []), ...extractEmbeddedBoardIds(article.content)]),
-          ),
+          ...(options.includeReferences && {
+            embeddedBoardIds: Array.from(
+              new Set([...(article.boardId ? [article.boardId] : []), ...extractEmbeddedBoardIds(article.content)]),
+            ),
+          }),
           createdAt: article.createdAt,
           updatedAt: article.updatedAt,
         })),

@@ -1,3 +1,5 @@
+import { useProjectList } from '@/features/home/useProjectList';
+import { LoadMore } from '@/features/home/components/LoadMore';
 import { useAppAuth } from '@/lib/appAuth';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FilePlus2, FileUp, FolderOpen, RefreshCw, Trash2, Users } from 'lucide-react';
@@ -15,7 +17,6 @@ import {
 } from '@/features/collaboration/collaborationApi';
 import { showToast } from '@/lib/notifications';
 import type { Messages } from '@/i18n';
-import type { BoardSummary } from '@/types';
 import { normalizeBoardSnapshot } from '@/features/ai-jobs/aiJobClientHelpers';
 import { getWorkspaceToken } from '../homeUtils';
 import type { BoardHomeProps, HomeViewMode, Scope } from '../types';
@@ -139,24 +140,7 @@ export function SavedBoardList({
   const queryClient = useQueryClient();
   const [status, setStatus] = useState('');
   const [openingBoardId, setOpeningBoardId] = useState<string>();
-  const listUrl = apiEndpoint ? `${apiEndpoint.replace(/\/$/, '')}/boards?workspaceId=${encodeURIComponent(scope.workspaceId)}&projectId=${encodeURIComponent(scope.projectId)}` : undefined;
-
-  const boardsQuery = useQuery({
-    queryKey: ['boards', listUrl, scope.workspaceId, scope.projectId],
-    enabled: Boolean(listUrl),
-    queryFn: async () => {
-      if (!listUrl) return [];
-      const token = await getWorkspaceToken(getToken, scope.workspaceId);
-      const response = await fetch(listUrl, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
-      if (!response.ok) throw new Error('Failed to list boards');
-      const data = (await response.json()) as { boards?: BoardSummary[] };
-      return data.boards ?? [];
-    },
-  });
+  const { items: boards, query: boardsQuery } = useProjectList('boards', { apiEndpoint, ...scope });
 
   const sharedBoardsQuery = useQuery({
     queryKey: ['shared-with-me-boards', apiEndpoint, scope.workspaceId],
@@ -178,16 +162,15 @@ export function SavedBoardList({
     },
   });
 
-  const boards = boardsQuery.data ?? [];
   const sharedBoards = sharedBoardsQuery.data ?? [];
-  const loading = boardsQuery.isPending || boardsQuery.isFetching;
+  const loading = boardsQuery.isPending || boardsQuery.isRefetching;
 
   useEffect(() => {
     if (boardsQuery.isError) showToast(t.loadFailed, 'error');
   }, [boardsQuery.isError, t.loadFailed]);
 
   const loadBoards = () => {
-    if (!listUrl) {
+    if (!apiEndpoint) {
       setStatus(t.noDatabase);
       showToast(t.noDatabase, 'error');
       return;
@@ -296,7 +279,7 @@ export function SavedBoardList({
       {status ? <p className={statusTextClassName}>{status}</p> : null}
 
       <div className={listClassName}>
-        {boardsQuery.isError ? <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">{t.loadFailed}</div> : null}
+        {boardsQuery.isError && !boardsQuery.isFetchNextPageError ? <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">{t.loadFailed}</div> : null}
         {showSkeleton ? <BoardCardSkeleton viewMode={viewMode} /> : null}
         {showEmptyState ? <EmptyListState message={t.noSavedBoards} /> : null}
         {boards.map((board) => (
@@ -362,6 +345,8 @@ export function SavedBoardList({
           </article>
         ))}
       </div>
+
+      <LoadMore query={boardsQuery} t={t} />
 
       <SharedWithMeBoardList
         boards={sharedBoards}

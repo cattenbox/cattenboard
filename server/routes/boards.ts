@@ -1,8 +1,9 @@
 import * as Sentry from '@sentry/bun';
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
 import { canEditBoard } from '../../shared/collaboration';
 import { db } from '../db/client';
+import { afterCursor, cursorTime, parseProjectList, projectListPage } from '../projectList';
 import { withSystemRlsContext } from '../db/rls';
 import {
   boardDrafts,
@@ -205,30 +206,46 @@ export function createBoardsRoutes(deps: BoardsRoutesDeps = {}) {
       const auth = await authenticate(context.req.header('authorization'), context.req.query('workspaceId'));
       if (!auth.ok) return context.json({ error: auth.error }, auth.status);
 
+      const options = parseProjectList(context.req.query());
+      if (!options) return context.json({ error: 'Invalid list parameters' }, 400);
+
       const userId = auth.scope.dataOwnerId;
       const workspaceId = auth.scope.workspaceId;
       const projectId = normalizeProjectId(context.req.query('projectId'));
       await ensureDefaultProject(userId, workspaceId);
-      const savedBoards = await db
+      const query = db
         .select({
           boardId: boards.boardId,
           workspaceId: boards.workspaceId,
           projectId: boards.projectId,
           name: boards.name,
-          referencedArticleIdsJson: referencedArticleIdsExpression(),
+          ...(options.includeReferences ? { referencedArticleIdsJson: referencedArticleIdsExpression() } : {}),
           createdAt: boards.createdAt,
           updatedAt: boards.updatedAt,
+          ...(options.limit ? { cursorTime: cursorTime(boards.updatedAt) } : {}),
         })
         .from(boards)
-        .where(and(eq(boards.userId, userId), eq(boards.workspaceId, workspaceId), eq(boards.projectId, projectId)));
+        .where(and(
+          eq(boards.userId, userId),
+          eq(boards.workspaceId, workspaceId),
+          eq(boards.projectId, projectId),
+          afterCursor(boards.updatedAt, boards.boardId, options.after),
+        ));
+      const rows = options.limit
+        ? await query.orderBy(desc(boards.updatedAt), desc(boards.boardId)).limit(options.limit + 1)
+        : await query;
+      const { items, pagination } = projectListPage(rows, options.limit, (row) => row.boardId);
 
       return context.json({
-        boards: savedBoards.map((board) => ({
+        ...pagination,
+        boards: items.map((board) => ({
           boardId: board.boardId,
           workspaceId: board.workspaceId,
           projectId: board.projectId,
           name: board.name,
-          referencedArticleIds: normalizeReferencedArticleIds(board.referencedArticleIdsJson),
+          ...(options.includeReferences && {
+            referencedArticleIds: normalizeReferencedArticleIds(board.referencedArticleIdsJson),
+          }),
           createdAt: board.createdAt,
           updatedAt: board.updatedAt,
         })),

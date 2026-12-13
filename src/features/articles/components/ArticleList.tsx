@@ -1,5 +1,7 @@
+import { useProjectList } from '@/features/home/useProjectList';
+import { LoadMore } from '@/features/home/components/LoadMore';
 import { useAppAuth } from '@/lib/appAuth';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { FilePlus2, FolderOpen, RefreshCw, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useEffect, useState } from 'react';
@@ -45,26 +47,8 @@ export function ArticleList({
   const [pendingDelete, setPendingDelete] = useState<ArticleSummary | null>(null);
   const getArticleToken = () => (workspaceId && workspaceId !== 'default' ? getToken({ organizationId: workspaceId, skipCache: true }) : getToken());
 
-  const articlesQuery = useQuery({
-    queryKey: ['articles', endpoint, workspaceId, projectId],
-    enabled: Boolean(endpoint),
-    queryFn: async () => {
-      if (!endpoint) return [];
-      const token = await getArticleToken();
-      const query = `workspaceId=${encodeURIComponent(workspaceId)}&projectId=${encodeURIComponent(projectId)}`;
-      const response = await fetch(`${endpoint}/articles?${query}`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
-      if (!response.ok) throw new Error('Failed to load articles');
-      const data = (await response.json()) as { articles?: ArticleSummary[] };
-      return data.articles ?? [];
-    },
-  });
-
-  const articles = articlesQuery.data ?? [];
-  const loading = articlesQuery.isPending || articlesQuery.isFetching;
+  const { items: articles, query: articlesQuery } = useProjectList('articles', { apiEndpoint, workspaceId, projectId });
+  const loading = articlesQuery.isPending || articlesQuery.isRefetching;
 
   useEffect(() => {
     if (articlesQuery.isError) showToast(t.articleLoadFailed, 'error');
@@ -150,7 +134,7 @@ export function ArticleList({
       </div>
       {status ? <p className={statusTextClassName}>{status}</p> : null}
       <div className={listClassName}>
-        {articlesQuery.isError ? <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">{t.articleLoadFailed}</div> : null}
+        {articlesQuery.isError && !articlesQuery.isFetchNextPageError ? <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">{t.articleLoadFailed}</div> : null}
         {showSkeleton ? <ArticleCardSkeleton viewMode={viewMode} /> : null}
         {showEmptyState ? <EmptyListState message={t.noArticles} /> : null}
         {articles.map((article) => (
@@ -235,6 +219,7 @@ export function ArticleList({
           </article>
         ))}
       </div>
+      <LoadMore query={articlesQuery} t={t} />
       {pendingDelete ? (
         <div className="fixed inset-0 z-[150] grid place-items-center bg-slate-950/40 p-5" role="presentation" onMouseDown={() => !deleteArticleMutation.isPending && setPendingDelete(null)}>
           <div

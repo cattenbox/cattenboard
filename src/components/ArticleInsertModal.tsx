@@ -1,10 +1,11 @@
-import { SignedIn, SignedOut, SignInButton, SignUpButton, useAuth } from '@clerk/clerk-react';
+import { SignedIn, SignedOut, SignInButton, SignUpButton } from '@clerk/clerk-react';
 import { FileText, RefreshCw, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useAppContext } from '@/AppContext';
+import { useProjectList } from '@/features/home/useProjectList';
+import { LoadMore } from '@/features/home/components/LoadMore';
 import { Button } from '@/components/ui/button';
-import { showToast, type ToastKind } from '@/lib/notifications';
+import { showToast } from '@/lib/notifications';
 import {
-  cardShellClassName,
   modalBackdropClassName,
   modalHeaderClassName,
   modalPanelClassName,
@@ -47,64 +48,32 @@ function AuthRequired({ showAuthActions = true, t }: { showAuthActions?: boolean
 }
 
 function ArticlePicker({ currentBoardId, apiEndpoint, t, onClose, onInsert }: Omit<ArticleInsertModalProps, 'authEnabled'>) {
-  const { getToken } = useAuth();
-  const endpoint = apiEndpoint?.replace(/\/$/, '');
-  const [articles, setArticles] = useState<ArticleSummary[]>([]);
-  const [status, setStatus] = useState('');
-  const [loading, setLoading] = useState(false);
+  const { workspaceId, projectId } = useAppContext();
+  const { items: availableArticles, query } = useProjectList('articles', {
+    apiEndpoint, workspaceId, projectId, excludeReferenceTo: currentBoardId,
+  });
+  const loading = query.isFetching;
+  const status = !apiEndpoint ? t.noDatabase : query.isError ? t.articleLoadFailed : query.isPending ? t.loading : '';
 
-  const setRequestStatus = (message: string, kind?: ToastKind) => {
-    setStatus(message);
-    if (kind) showToast(message, kind);
+  const refresh = async () => {
+    const result = await query.refetch();
+    if (result.isError) showToast(t.articleLoadFailed, 'error');
+    else showToast(t.loaded, 'success');
   };
-
-  const loadArticles = async ({ notifyResult = false }: { notifyResult?: boolean } = {}) => {
-    if (!endpoint) {
-      setRequestStatus(t.noDatabase, 'error');
-      return;
-    }
-
-    setLoading(true);
-    setStatus(t.loading);
-    try {
-      const token = await getToken();
-      const response = await fetch(`${endpoint}/articles`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
-      if (!response.ok) throw new Error('Failed to load articles');
-
-      const data = (await response.json()) as { articles?: ArticleSummary[] };
-      setArticles(data.articles ?? []);
-      setStatus('');
-      if (notifyResult) showToast(t.loaded, 'success');
-    } catch {
-      setRequestStatus(t.articleLoadFailed, 'error');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    void loadArticles();
-  }, []);
-
-  const availableArticles = articles.filter((article) => !currentBoardId || (article.boardId !== currentBoardId && !article.embeddedBoardIds?.includes(currentBoardId)));
 
   return (
     <>
       <div className="flex items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800/80 pb-3 mb-1">
         <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-          {availableArticles.length === 0 ? t.noAvailableArticles : `${availableArticles.length} ${t.articles}`}
+          {availableArticles.length === 0 ? t.articles : `${availableArticles.length}${query.hasNextPage ? '+' : ''} ${t.articles}`}
         </span>
         <Button
           type="button"
           variant="outline"
           size="sm"
           className="h-8 gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900 border-slate-200/60 dark:border-slate-800/80"
-          disabled={loading}
-          onClick={() => void loadArticles({ notifyResult: true })}
+          disabled={!apiEndpoint || loading}
+          onClick={() => void refresh()}
         >
           <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
           {t.refresh}
@@ -112,7 +81,7 @@ function ArticlePicker({ currentBoardId, apiEndpoint, t, onClose, onInsert }: Om
       </div>
       {status ? <p className={statusTextClassName}>{status}</p> : null}
       <div className="grid gap-3 max-h-[380px] overflow-y-auto pr-1">
-        {availableArticles.length === 0 && !loading ? <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">{articles.length === 0 ? t.noArticles : t.noAvailableArticles}</div> : null}
+        {availableArticles.length === 0 && !status ? <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">{t.noAvailableArticles}</div> : null}
         {availableArticles.map((article) => (
           <Button
             key={article.articleId}
@@ -135,6 +104,7 @@ function ArticlePicker({ currentBoardId, apiEndpoint, t, onClose, onInsert }: Om
             </div>
           </Button>
         ))}
+        <LoadMore query={query} t={t} />
       </div>
     </>
   );

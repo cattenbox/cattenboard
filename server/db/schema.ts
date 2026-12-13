@@ -61,6 +61,9 @@ export const boards = pgTable(
   (table) => ({
     pk: primaryKey({ columns: [table.userId, table.boardId] }),
     projectIdx: index('boards_project_idx').on(table.userId, table.projectId),
+    listIdx: index('boards_project_list_idx').on(
+      table.userId, table.workspaceId, table.projectId, table.updatedAt.desc(), table.boardId.desc(),
+    ),
     publicShareIdIdx: uniqueIndex('boards_public_share_id_unique').on(table.publicShareId),
   }),
 );
@@ -132,6 +135,9 @@ export const articles = pgTable(
     pk: primaryKey({ columns: [table.userId, table.articleId] }),
     publicShareIdIdx: uniqueIndex('articles_public_share_id_unique').on(table.publicShareId),
     projectIdx: index('articles_project_idx').on(table.userId, table.projectId),
+    listIdx: index('articles_project_list_idx').on(
+      table.userId, table.workspaceId, table.projectId, table.updatedAt.desc(), table.articleId.desc(),
+    ),
     publishedIdx: index('articles_published_idx').on(table.publishedAt),
   }),
 );

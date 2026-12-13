@@ -1,22 +1,25 @@
 import { Download, MessageSquare, MessageSquarePlus } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { CanvasBoard } from '@/features/board/components/CanvasBoard';
 import { CommentPinsLayer } from '@/features/board/components/CommentPinsLayer';
 import { DEFAULT_BOARD_STYLE } from '@/features/board/defaultStyle';
 import { getFitViewport } from '@/features/board/canvasGeometry';
 import { scheduleRevokeObjectUrl } from '@/features/board/pngExport';
-import { publicArticleSurfaceClassName } from '@/features/articles/components/PublicArticleView';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { useWorkspaceViewport } from '@/hooks/useWorkspaceViewport';
 import { useAppAuth } from '@/lib/appAuth';
 import { showToast } from '@/lib/notifications';
-import { sanitizeArticleHtml } from '@/lib/sanitizeHtml';
 import type { Messages } from '@/i18n';
 import type { BoardSnapshot, Point } from '@/types';
 
 export const publicBoardPageClassName = 'relative h-screen w-screen overflow-hidden bg-[#f7f8fa]';
 
+const PublicArticleBody = lazy(() =>
+  import('@/features/articles/components/PublicArticleBody').then((mod) => ({ default: mod.PublicArticleBody })),
+);
+
+const articleSkeleton = <div className="h-32 animate-pulse rounded-lg bg-slate-100" />;
 const HEADER_HEIGHT = 48;
 
 type PublicBoard = {
@@ -263,9 +266,13 @@ export function PublicBoardView({ apiEndpoint, shareId, t }: PublicBoardViewProp
             <SheetTitle>{article?.title ?? ''}</SheetTitle>
           </SheetHeader>
           <div className="px-4 pb-8">
-            {!article && !articleError ? <div className="h-32 animate-pulse rounded-lg bg-slate-100" /> : null}
             {articleError ? <p className="text-sm font-semibold text-slate-600">{articleError}</p> : null}
-            {article ? <div className={publicArticleSurfaceClassName} dangerouslySetInnerHTML={{ __html: sanitizeArticleHtml(article.html) }} /> : null}
+            {!article && !articleError ? articleSkeleton : null}
+            {article ? (
+              <Suspense fallback={articleSkeleton}>
+                <PublicArticleBody html={article.html} />
+              </Suspense>
+            ) : null}
           </div>
         </SheetContent>
       </Sheet>
