@@ -27,6 +27,7 @@ import {
   type CollaborationRoomManager,
 } from '../collaboration/roomManager';
 import { buildRlsContextFromAuth, type DbRlsContext } from '../db/rls';
+import { restoreReviewableDraft } from '../jobs/recoverDraft';
 import type { JobDispatcher } from '../jobs/dispatcher';
 import { resolveCallerPremiumStatus } from '../lib/aiUsage';
 import { getAuthScope, resolveScopeDefaultBoardRole, type AuthScope } from '../lib/auth';
@@ -327,36 +328,33 @@ export function createAiJobsRoutes(deps: AiJobsRoutesDeps = {}) {
     let current = job;
     const nowMs = getNow().getTime();
 
-    // Stale-job self-healing (`AC-DW-03`): if a trigger job has been stuck in queued/running
-    // beyond the stale threshold, check Trigger.dev run state and refund idempotently if terminal failed.
+    // Age only triggers a lookup. A missing local run (e.g. after restart) is inconclusive.
+    const runId = job.triggerRunId;
     if (
-      current.executionMode === 'trigger' &&
-      current.triggerRunId &&
-      (current.status === 'queued' || current.status === 'running') &&
-      nowMs - current.updatedAt.getTime() > staleThresholdMs
+      job.executionMode === dispatcher.mode && runId &&
+      (job.status === 'queued' || job.status === 'running') &&
+      nowMs - job.updatedAt.getTime() > staleThresholdMs
     ) {
       try {
-        const runStatus = await dispatcher.getRunStatus(current.triggerRunId);
-        if (runStatus?.isTerminal) {
-          const upperStatus = runStatus.status.toUpperCase();
-          if (TERMINAL_FAILED_RUN_STATUSES.has(upperStatus) || upperStatus !== 'COMPLETED') {
-            const isCanceled = upperStatus === 'CANCELED';
-            const refunded = await service.refundJobOnce(current.jobId, {
-              errorCode: isCanceled ? 'run_canceled' : 'stale_run_failed',
-              errorMessage:
-                runStatus.error || `Trigger run terminated with status ${runStatus.status}`,
-              targetStatus: isCanceled ? 'canceled' : 'refunded',
+        const run = await dispatcher.getRunStatus(runId);
+        if (run?.isTerminal && TERMINAL_FAILED_RUN_STATUSES.has(run.status.toUpperCase())) {
+          const canceled = run.status.toUpperCase() === 'CANCELED';
+          current = await withAiJobLock(job.jobId, async () => {
+            const result = await service.refundJobOnce(job.jobId, {
+              errorCode: canceled ? 'run_canceled' : 'stale_run_failed',
+              errorMessage: run.error || `Run terminated with status ${run.status}`,
+              targetStatus: canceled ? 'canceled' : 'refunded',
+              expectedRun: { runId, status: job.status, revisionCount: job.revisionCount, updatedAt: job.updatedAt },
             });
-            if (refunded.job) {
-              current = refunded.job;
-            }
-          }
+            const settled = result.job ?? job;
+            await restoreReviewableDraft(settled, draftService, roomManager).catch((err) => {
+              logger.warn({ err, jobId: job.jobId }, 'Failed to restore draft after a stalled revision');
+            });
+            return settled;
+          });
         }
       } catch (err) {
-        logger.warn(
-          { err, jobId: current.jobId, triggerRunId: current.triggerRunId },
-          'Failed to reconcile stale Trigger run status',
-        );
+        logger.warn({ err, jobId: job.jobId, runId }, 'Failed to reconcile stale AI run');
       }
     }
 
@@ -569,6 +567,9 @@ export function createAiJobsRoutes(deps: AiJobsRoutesDeps = {}) {
       const cancelResult = await withAiJobLock(jobId, async () => {
         const currentJob = (await service.getJobById(jobId)) ?? job;
         const previousStatus = currentJob.status;
+        if (!isActiveAiJobStatus(previousStatus)) {
+          return { refunded: false, finalJob: currentJob };
+        }
 
         if (currentJob.triggerRunId) {
           await dispatcher.cancelRun(currentJob.triggerRunId).catch((err) => {
@@ -599,7 +600,7 @@ export function createAiJobsRoutes(deps: AiJobsRoutesDeps = {}) {
         const finalJob = refunded.job ?? currentJob;
         const draftBoardOwnerId = finalJob.boardOwnerId ?? finalJob.ownerId;
 
-        if (finalJob.draftId && finalJob.boardId && draftBoardOwnerId) {
+        if (finalJob.status === 'canceled' && finalJob.draftId && finalJob.boardId && draftBoardOwnerId) {
           if (previousStatus === 'waiting_review') {
             // User canceled a job parked in review -> discard the draft and notify peers (no credit refund).
             const discarded = await draftService
@@ -613,27 +614,7 @@ export function createAiJobsRoutes(deps: AiJobsRoutesDeps = {}) {
               });
             }
           } else if (previousStatus === 'running') {
-            // User canceled an in-flight revision (Round 1/2) -> preserve Round 0's intact paid draft!
-            const linkedDraft = await draftService
-              .getDraft(draftBoardOwnerId, finalJob.boardId, finalJob.draftId)
-              .catch(() => null);
-            if (
-              linkedDraft &&
-              (linkedDraft.status === 'changes_requested' || linkedDraft.status === 'editing')
-            ) {
-              const restored = await draftService
-                .updateDraft(draftBoardOwnerId, finalJob.boardId, finalJob.draftId, {
-                  status: 'ready_for_review',
-                })
-                .catch(() => null);
-              if (restored?.ok) {
-                roomManager.broadcastDraftEvent(draftBoardOwnerId, finalJob.boardId, {
-                  action: 'ready_for_review',
-                  draft: restored.summary,
-                  activeDraftCount: restored.activeDraftCount,
-                });
-              }
-            }
+            await restoreReviewableDraft(finalJob, draftService, roomManager);
           }
         }
 

@@ -1,8 +1,8 @@
 # Cattenbox engineering review and optimization roadmap
 
-Reviewed on 2026-12-12 against `main` at `a6e98d5`. The build and workspace changes landed in [PR #80](https://github.com/cattenbox/cattenboard/pull/80). The drag and snap changes landed in [PR #81](https://github.com/cattenbox/cattenboard/pull/81). This revision covers board and article lists and initial route payloads. The next priority is to [verify collaboration recovery](#multiplayer-editing).
+Reviewed on 2026-12-12 against `main` at `a6e98d5`. The build and workspace changes landed in [PR #80](https://github.com/cattenbox/cattenboard/pull/80). The drag and snap changes landed in [PR #81](https://github.com/cattenbox/cattenboard/pull/81). List and initial route optimizations landed in [PR #82](https://github.com/cattenbox/cattenboard/pull/82). This revision covers collaboration recovery and AI job accounting. The next priority is to split MCP routes by tool family.
 
-The original review and estimates follow. The [workspace](#application-shell-and-route-loading), [route payload](#initial-route-payloads), [drag](#canvas-dragging-and-snapping) and [list](#board-and-article-lists) sections record subsequent changes, regression checks and measurements.
+The original review and estimates follow. The [workspace](#application-shell-and-route-loading), [route payload](#initial-route-payloads), [drag](#canvas-dragging-and-snapping), [list](#board-and-article-lists), [multiplayer](#multiplayer-editing) and [AI job](#ai-jobs-and-accounting) sections record subsequent changes, regression checks and measurements.
 
 ## Priorities
 
@@ -189,24 +189,55 @@ The first page with references took 0.58 ms for boards and 1.25 ms for articles.
 
 ### Multiplayer editing
 
-Use the [multiplayer specification](tech-spec-multiplayer-ai-harness.md) and existing [multiplayer scenarios](../e2e/multiplayer.e2e.ts) to exercise the [room manager](../server/collaboration/roomManager.ts), [Yjs persistence](../server/collaboration/yjsPersistence.ts) and [client store](../src/features/collaboration/BoardCollaborationStore.ts).
+The [WebSocket provider](../src/features/collaboration/BunWebSocketProvider.ts) used to clear the pending flag when the socket accepted a frame. Peers could see an edit while it was still waiting for the [Yjs update log](../server/collaboration/yjsPersistence.ts). A server restart in that gap could lose an edit that the sender considered saved.
 
-| Scenario | Expected outcome |
+#### Write confirmation and replay
+
+- The [room manager](../server/collaboration/roomManager.ts) advertises `supportsWriteReceipts` in `session_ready`. An updated client adds a positive variable-length integer after the length-prefixed Yjs update. Board and article messages keep their existing frame types. Older clients can send untagged frames. Clients connected to older servers still use the previous send-based behavior.
+- After a successful append, the server sends `write_persisted` to each writer for its latest ID in that batch and document. A failed append retains the updates and receipts for retry. The [client store](../src/features/collaboration/BoardCollaborationStore.ts) and article channels only clear pending changes when the latest ID matches. This also covers deletions that leave a Yjs state vector unchanged.
+- The server processes a connection’s article frames in order. An interrupted access lookup forces a reconnect so the next edit cannot be acknowledged without its predecessor. On reconnect the client replays dirty documents. Closing an article pane preserves pending edits for the lifetime of the provider. Closing the tab before acknowledgement can still lose those edits.
+- The [status pill](../src/components/collaboration/ConnectionStatusPill.tsx) previously flashed **Synced** as soon as the connection reopened. The provider now controls the flash and waits for the first board sync and all outstanding writes.
+- The default append delay remains 1.5 seconds with a 10-second maximum batching window. A receipt covers the committed update log. Legacy snapshot updates and compaction can finish later.
+
+#### Recovery checks
+
+Run `bun test tests/multiplayerFullStack.test.ts tests/pr70RoomAndPersistenceFixes.test.ts tests/collaborationRoomManager.test.ts tests/boardDraftsRoutes.test.ts`. The [multiplayer specification](tech-spec-multiplayer-ai-harness.md) and [browser scenarios](../e2e/multiplayer.e2e.ts) describe the surrounding workflows.
+
+| Scenario | Observed result |
 | --- | --- |
-| Edit offline, reconnect and reopen | Clients converge and the reopened board contains the merged edits |
-| Restart the server after an acknowledged update | The recovered room includes that update |
-| Edit the same shape from two tabs | Both clients converge without repeated writes |
-| Merge a draft while another editor works | Concurrent edits survive or the user sees a conflict |
-| Revoke editing permission during a session | Subsequent unauthorized writes are rejected |
-| Keep a busy room open for an extended period | Memory and pending updates stay bounded after compaction |
+| Delay or retry a write | A peer saw the edit before it was durable. The sender stayed pending through the failed append, and a late receipt could not clear a newer deletion. |
+| Reconnect with board and article edits | A Chrome test page used the status component, two real providers, test accounts and local PostgreSQL. Reopening the offline pane kept the title. The board confirmed first. The indicator flashed once after the paused article write completed. Both clients retained the merged content after reload. |
+| Restart after acknowledgement | In five runs, a Bun process exited without shutdown or a final flush. A fresh process recovered the shape and article title from PostgreSQL with one log entry each and an unchanged legacy board snapshot. |
+| Edit one shape from two clients | Position and text changes both survived reload. Reconnecting a clean client did not add another log entry. |
+| Merge a draft or revoke access | [Draft tests](../tests/boardDraftsRoutes.test.ts) preserved unrelated human edits and detected conflicts. [Room tests](../tests/collaborationRoomManager.test.ts) rejected writes after downgrade and closed revoked connections. |
 
-Track active rooms, connections, document bytes, pending writes, compaction duration, reconnect success and recovery latency. Use these measurements to select the next persistence or room-management change.
+The restart checks used a 25 ms append delay and a 60 s projection delay. Median time to the first board and article sync in the recovery process was about 22 ms on loopback, including 15 ms polling. This measurement excludes process startup and does not predict production latency.
+
+#### Busy room measurements
+
+One local Bun process ran a room and two WebSocket clients against disposable PostgreSQL. One client moved the same rectangle 60,100 times, in bursts of ten with a 3 ms append delay. Each burst waited for acknowledgement and peer convergence. The run lasted 100 seconds.
+
+- The server compacted every 100 batches. Across 60 compactions, the median database operation took 1.70 ms and p95 took 2.20 ms. The remaining ten log entries replayed over the last snapshot in 2.56 ms and restored the final position. Five clean reconnects left the sequence at 6,010.
+- At nine sample points after acknowledgement, pending updates and receipts were empty. The encoded server document ranged from 504 to 511 bytes. The editing client’s encoded document grew from 740 to 232,655 bytes. Combined process heap after garbage collection grew from 18.6 to 70.2 MB.
+- A separate 10,100-edit run retained one undo step per edit. Clearing the test client’s undo history reduced heap from 26.8 to 18.3 MB. The application still retains undo history. Profile longer sessions with realistic gestures and separate client and server processes before choosing an undo limit. These runs establish recovery across compactions but leave long-term memory bounds open.
 
 ### AI jobs and accounting
 
-Use [shared job definitions](../shared/aiJobs.ts) and the [durable worker specification](tech-spec-trigger-durable-worker.md) as the starting point. Trace transitions across [job storage](../server/aiJobs.ts), [internal routes](../server/routes/internalAiJobs.ts), [worker execution](../trigger/lib/workflowCore.ts) and [client updates](../src/features/ai-jobs/useAiJobStream.ts).
+#### Changes and recovery rules
 
-For both supported execution modes, test duplicate callbacks, retries after a partial commit, cancellation during processing, stalled runs, refresh during review and delayed events after completion. Verify the persisted status, visible result, draft count and usage ledger together. Apply existing refund eligibility rules. Track completion time, retry rate, stalled jobs, cost per successful task and reconciliation failures by task type.
+A failed job update used to leave the generated output in the database. Retrying could create a second draft or apply the same edit twice. The [commit route](../server/routes/internalAiJobs.ts) now locks the job and writes the output rows, result reference, replay key, round history and job status in one PostgreSQL transaction. Room notifications and version checkpoints follow a successful commit. A retry can also reuse a ready draft left by an older server if its source job, owner and board match.
+
+- The [worker](../trigger/lib/workflowCore.ts) returns a completed result on retry. For a draft awaiting review, it reuses the waitpoint key for that round and generates again only on a revision request.
+- [Progress updates](../shared/aiJobs.ts) cannot reopen a completed job or move a draft back into generation in the same round. The [job repository](../server/aiJobs.ts) checks the review round under lock so an old timeout cannot close a new revision. The [progress UI](../src/features/ai-jobs/useAiJobStream.ts) ignores delayed messages and displays the final status even for older rows with stale labels.
+- After five minutes without updates, a [status read](../server/routes/aiJobs.ts) can check the matching dispatcher. A confirmed failure or cancellation can refund an eligible pre-output charge once. The run ID, status, revision and last update must still match the original lookup. A failed revision keeps the previous draft available for review and retains its charge. A missing local run after a restart leaves the job unresolved until its outcome can be confirmed.
+
+#### Verification and limits
+
+Run `TEST_AI_JOBS=1 bun test tests/aiJobs.postgres.test.ts` against a migrated, disposable PostgreSQL database. The [integration tests](../tests/aiJobs.postgres.test.ts) use signed callbacks for both `trigger` and `local_async`. They deliberately fail the job write after saving a draft, editing a board, creating a board, generating an article or recording an image. All ten combinations rolled back the output. Two concurrent retries then produced one output and one charge per job. A stale failure report left a second charge intact, and three concurrent matching reports refunded it once.
+
+The [route](../tests/aiJobsRoutes.test.ts), [worker](../tests/triggerTasks.test.ts) and [client](../tests/aiJobFrontend.test.ts) tests cover cancellation, delayed events and recovery across revisions. In Chrome, a local test page used the real progress component and an isolated database. Reloading during review, replaying progress, submitting a revision twice and expiring review left one draft and one charge. The final status and action both indicated completion after reload.
+
+These checks used simulated worker and model responses. Object storage sits outside the SQL transaction. Retries reuse the default asset ID, but an interrupted upload can leave an unreferenced object. Verify hosted Trigger.dev and storage behavior separately. Track task duration, retries, stalls, cost per successful task and reconciliation failures by task type in production.
 
 ## Phase 4 — Follow-up work
 

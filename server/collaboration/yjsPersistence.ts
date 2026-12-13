@@ -1918,6 +1918,8 @@ type TrackedDocState = {
   compactedSeq: number;
   uncompactedCount: number;
   pendingUpdates: Uint8Array[];
+  // Coalesce acknowledgements per connection, independently for each tracked document.
+  pendingReceipts: Map<string, () => void>;
   lastActorUserId: string;
   dirtyProjection: boolean;
   projectionGeneration: number;
@@ -2297,6 +2299,7 @@ export class YjsPersistenceService {
     const state: TrackedDocState = {
       ...init,
       pendingUpdates: [],
+      pendingReceipts: new Map(),
       lastActorUserId: 'system',
       dirtyProjection: false,
       projectionGeneration: 0,
@@ -2391,6 +2394,7 @@ export class YjsPersistenceService {
     update: Uint8Array;
     actorUserId: string;
     skipProjection?: boolean;
+    receipt?: { connectionId: string; confirm: () => void };
     metaPatch?: Partial<TrackedDocState['legacyMeta']>;
   }): void {
     if (params.update.byteLength === 0) return;
@@ -2416,6 +2420,9 @@ export class YjsPersistenceService {
       state.legacyMeta = { ...state.legacyMeta, ...params.metaPatch };
     }
     state.pendingUpdates.push(new Uint8Array(params.update));
+    if (params.receipt) {
+      state.pendingReceipts.set(params.receipt.connectionId, params.receipt.confirm);
+    }
     state.lastActorUserId = params.actorUserId;
 
     const nowMs = this.getNow().getTime();
@@ -2491,6 +2498,7 @@ export class YjsPersistenceService {
 
     // Snapshot prefix BEFORE awaiting DB so a transient failure NEVER discards updates.
     const batch = state.pendingUpdates.slice();
+    const receipts = new Map(state.pendingReceipts);
     const merged = batch.length === 1 ? batch[0] : Y.mergeUpdates(batch);
     const nextSeq = state.lastSeq + 1;
 
@@ -2519,6 +2527,17 @@ export class YjsPersistenceService {
       state.firstPendingAt = null;
     } else {
       state.firstPendingAt = this.getNow().getTime();
+    }
+
+    // A newer edit can replace the callback during the append. Its receipt belongs
+    // to the next batch. Failed appends retain both the updates and their receipts.
+    for (const [connectionId, confirm] of receipts) {
+      if (state.pendingReceipts.get(connectionId) === confirm) state.pendingReceipts.delete(connectionId);
+      try {
+        confirm();
+      } catch (err) {
+        logger.warn({ err, key: state.key }, 'Failed to send Yjs write receipt');
+      }
     }
 
     if (state.uncompactedCount >= this.compactionUpdateThreshold) {
@@ -2707,6 +2726,7 @@ export class YjsPersistenceService {
       if (!state) return;
       this.clearAllTimers(state);
       state.pendingUpdates.length = 0;
+      state.pendingReceipts.clear();
       state.dirtyProjection = false;
       this.trackedDocs.delete(key);
     });

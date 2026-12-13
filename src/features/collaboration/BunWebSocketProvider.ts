@@ -142,6 +142,7 @@ type ArticleChannel = {
   refCount: number;
   synced: boolean;
   syncedPromise: Promise<void>;
+  lastSyncedStateVector?: Uint8Array;
   resolveSynced: () => void;
   hasUnsyncedLocalEdits: boolean;
   syncStateListeners: Set<(hasUnsyncedEdits: boolean) => void>;
@@ -181,9 +182,10 @@ function encodeBoardSyncStep1(doc: Y.Doc): Uint8Array {
   return encodePrefixedFrame(CollabFrameType.BOARD_SYNC, encoding.toUint8Array(encoder));
 }
 
-function encodeBoardSyncUpdate(update: Uint8Array): Uint8Array {
+function encodeBoardSyncUpdate(update: Uint8Array, writeId?: number): Uint8Array {
   const encoder = encoding.createEncoder();
   syncProtocol.writeUpdate(encoder, update);
+  if (writeId !== undefined) encoding.writeVarUint(encoder, writeId);
   return encodePrefixedFrame(CollabFrameType.BOARD_SYNC, encoding.toUint8Array(encoder));
 }
 
@@ -193,9 +195,10 @@ function encodeArticleSyncStep1(articleId: string, doc: Y.Doc): Uint8Array {
   return encodeArticleSyncFrame(articleId, encoding.toUint8Array(encoder));
 }
 
-function encodeArticleSyncUpdate(articleId: string, update: Uint8Array): Uint8Array {
+function encodeArticleSyncUpdate(articleId: string, update: Uint8Array, writeId?: number): Uint8Array {
   const encoder = encoding.createEncoder();
   syncProtocol.writeUpdate(encoder, update);
+  if (writeId !== undefined) encoding.writeVarUint(encoder, writeId);
   return encodeArticleSyncFrame(articleId, encoding.toUint8Array(encoder));
 }
 
@@ -253,6 +256,12 @@ export class BunWebSocketProvider implements BoardSyncProvider {
   private readonly localArticleCarets: Record<string, ArticleCaretPayload> = {};
   private lastBoardSyncedOnce = false;
   private wasEverDisconnected = false;
+  private supportsWriteReceipts: boolean | undefined;
+  private nextWriteId = 0;
+  // One latest write per document. An undefined key denotes the board.
+  private readonly pendingWrites = new Map<string | undefined, number>();
+  private reconnectFlashPending = false;
+  private receivedBoardState = false;
 
   constructor(options: BunWebSocketProviderOptions) {
     this.options = options;
@@ -517,14 +526,6 @@ export class BunWebSocketProvider implements BoardSyncProvider {
       resolveSynced = resolve;
     });
 
-    const setChannelUnsynced = (channelRef: ArticleChannel, unsynced: boolean) => {
-      if (channelRef.hasUnsyncedLocalEdits === unsynced) return;
-      channelRef.hasUnsyncedLocalEdits = unsynced;
-      for (const listener of channelRef.syncStateListeners) {
-        listener(unsynced);
-      }
-    };
-
     const channel: ArticleChannel = {
       articleId: normalizedId,
       doc,
@@ -539,14 +540,9 @@ export class BunWebSocketProvider implements BoardSyncProvider {
       lastMirroredJson: '',
       handleDocUpdate: (update, origin) => {
         if (this.destroyed || origin === REMOTE_ORIGIN) return;
-        if (this.isSocketOpen() && this.canWrite()) {
-          const sent = this.sendBinary(encodeArticleSyncUpdate(normalizedId, update));
-          if (sent) {
-            setChannelUnsynced(channel, false);
-            return;
-          }
-        }
-        setChannelUnsynced(channel, true);
+        const replay = channel.hasUnsyncedLocalEdits && !this.pendingWrites.has(normalizedId);
+        this.setArticleChannelUnsynced(channel, true);
+        this.sendDocumentUpdate(replay ? undefined : update, channel);
       },
       handleAwarenessChange: (_changes, origin) => {
         if (this.destroyed || origin === REMOTE_ORIGIN) return;
@@ -599,8 +595,12 @@ export class BunWebSocketProvider implements BoardSyncProvider {
         if (released) return;
         released = true;
         channel.refCount -= 1;
-        if (channel.refCount <= 0) {
-          this.articleChannels.delete(channel.articleId);
+        if (channel.refCount === 0) {
+          // Keep an offline draft alive for replay even if the split pane closes.
+          if (channel.hasUnsyncedLocalEdits) {
+            channel.awareness.setLocalState(null);
+            return;
+          }
           this.disposeArticleChannel(channel, true);
         }
       },
@@ -616,6 +616,8 @@ export class BunWebSocketProvider implements BoardSyncProvider {
   }
 
   private disposeArticleChannel(channel: ArticleChannel, notifyServer: boolean): void {
+    this.articleChannels.delete(channel.articleId);
+    this.pendingWrites.delete(channel.articleId);
     channel.doc.off('update', channel.handleDocUpdate);
     channel.awareness.off('change', channel.handleAwarenessChange);
     channel.syncStateListeners.clear();
@@ -785,6 +787,9 @@ export class BunWebSocketProvider implements BoardSyncProvider {
     }
 
     this.ws = socket;
+    this.supportsWriteReceipts = undefined;
+    this.pendingWrites.clear();
+    this.receivedBoardState = false;
 
     socket.onopen = () => {
       if (this.ws !== socket || this.destroyed) {
@@ -797,7 +802,8 @@ export class BunWebSocketProvider implements BoardSyncProvider {
       }
 
       this.connecting = false;
-      const reconnected = this.wasEverDisconnected || this.reconnectAttempts > 0;
+      this.reconnectFlashPending = isReconnect;
+      this.wasEverDisconnected = false;
       this.reconnectAttempts = 0;
 
       // Initiate board Yjs sync handshake.
@@ -813,13 +819,8 @@ export class BunWebSocketProvider implements BoardSyncProvider {
         status: 'connected',
         boardOwnerId: ticketRes.boardOwnerId,
         role: ticketRes.role,
-        showSyncedFlash: reconnected,
+        showSyncedFlash: false,
       });
-
-      if (reconnected) {
-        this.wasEverDisconnected = false;
-        this.triggerSyncedFlash();
-      }
     };
 
     socket.onmessage = (event) => {
@@ -963,6 +964,9 @@ export class BunWebSocketProvider implements BoardSyncProvider {
     }
 
     if (msgType === syncProtocol.messageYjsSyncStep1) {
+      // Receipt-aware sessions replay dirty documents once on SyncStep2. A clean
+      // reconnect must not write the delete set back into the update log.
+      if (this.supportsWriteReceipts) return;
       // Only push local diff back to server if we hold an edit seat AND either we already
       // synced once before (e.g. offline reconnect merge) or have real local edits.
       if (!this.canWrite()) return;
@@ -976,12 +980,8 @@ export class BunWebSocketProvider implements BoardSyncProvider {
       }
       if (encoding.length(replyEncoder) > 0) {
         const replyBytes = encoding.toUint8Array(replyEncoder);
-        const sent = this.sendBinary(encodePrefixedFrame(CollabFrameType.BOARD_SYNC, replyBytes));
-        if (sent) {
-          this.store.markSynced();
-          if (this.state.unsyncedLocalEditCount > 0) {
-            this.updateState({ unsyncedLocalEditCount: 0 });
-          }
+        if (this.sendBinary(encodePrefixedFrame(CollabFrameType.BOARD_SYNC, replyBytes))) {
+          this.markDocumentSynced();
         }
       }
       return;
@@ -1002,19 +1002,12 @@ export class BunWebSocketProvider implements BoardSyncProvider {
         if (!this.state.initialBoardSynced) {
           this.updateState({ initialBoardSynced: true });
         }
-        // If we reconnected with offline edits and hold an edit seat, ensure diff is pushed & marked synced.
-        if (this.canWrite() && this.store.hasUnsyncedLocalChanges()) {
-          const unsynced = this.store.getUnsyncedUpdate();
-          const sent = isEmptyYjsUpdate(unsynced)
-            ? true
-            : this.sendBinary(encodeBoardSyncUpdate(unsynced));
-          if (sent) {
-            this.store.markSynced();
-            if (this.state.unsyncedLocalEditCount > 0) {
-              this.updateState({ unsyncedLocalEditCount: 0 });
-            }
-          }
+        if (!this.receivedBoardState && !this.store.hasUnsyncedLocalChanges()) this.store.markSynced();
+        this.receivedBoardState = true;
+        if (this.canWrite() && this.store.hasUnsyncedLocalChanges() && !this.pendingWrites.has(undefined)) {
+          this.sendDocumentUpdate();
         }
+        this.maybeShowSyncedFlash();
       }
     }
   }
@@ -1036,6 +1029,7 @@ export class BunWebSocketProvider implements BoardSyncProvider {
 
     if (msgType === syncProtocol.messageYjsSyncStep1) {
       if (!this.canWrite()) return;
+      if (this.supportsWriteReceipts) return;
       if (!channel.synced && !channel.hasUnsyncedLocalEdits) return;
 
       const replyEncoder = encoding.createEncoder();
@@ -1049,7 +1043,7 @@ export class BunWebSocketProvider implements BoardSyncProvider {
           encodeArticleSyncFrame(channel.articleId, encoding.toUint8Array(replyEncoder)),
         );
         if (sent) {
-          this.setArticleChannelUnsynced(channel, false);
+          this.markDocumentSynced(channel);
         }
       }
       return;
@@ -1067,17 +1061,12 @@ export class BunWebSocketProvider implements BoardSyncProvider {
       }
       if (msgType === syncProtocol.messageYjsSyncStep2) {
         if (!channel.synced) {
+          if (!channel.hasUnsyncedLocalEdits) channel.lastSyncedStateVector = Y.encodeStateVector(channel.doc);
           channel.synced = true;
           channel.resolveSynced();
         }
-        if (this.canWrite() && channel.hasUnsyncedLocalEdits) {
-          const articleUpdate = Y.encodeStateAsUpdate(channel.doc);
-          const sent = isEmptyYjsUpdate(articleUpdate)
-            ? true
-            : this.sendBinary(encodeArticleSyncUpdate(channel.articleId, articleUpdate));
-          if (sent) {
-            this.setArticleChannelUnsynced(channel, false);
-          }
+        if (this.canWrite() && channel.hasUnsyncedLocalEdits && !this.pendingWrites.has(channel.articleId)) {
+          this.sendDocumentUpdate(undefined, channel);
         }
       }
     }
@@ -1088,7 +1077,18 @@ export class BunWebSocketProvider implements BoardSyncProvider {
     if (!event) return;
 
     switch (event.type) {
+      case 'write_persisted': {
+        if (!this.supportsWriteReceipts || !Number.isSafeInteger(event.writeId)) return;
+        if (this.pendingWrites.get(event.articleId) !== event.writeId) return;
+        const channel = event.articleId === undefined ? undefined : this.articleChannels.get(event.articleId);
+        if (event.articleId !== undefined && !channel) return;
+        this.markDocumentSynced(channel);
+        break;
+      }
       case 'session_ready':
+        this.supportsWriteReceipts = event.supportsWriteReceipts === true;
+        this.applyAuthoritativeSessionState(event);
+        break;
       case 'room_state':
         this.applyAuthoritativeSessionState(event);
         break;
@@ -1284,25 +1284,13 @@ export class BunWebSocketProvider implements BoardSyncProvider {
     if (!this.isSocketOpen() || !this.canWrite()) return;
 
     this.sendBinary(encodeBoardSyncStep1(this.store.doc));
-    const boardUpdate = this.store.encodeStateAsUpdate();
-    if (!isEmptyYjsUpdate(boardUpdate)) {
-      const sent = this.sendBinary(encodeBoardSyncUpdate(boardUpdate));
-      if (sent) {
-        this.store.markSynced();
-        if (this.state.unsyncedLocalEditCount !== 0) {
-          this.updateState({ unsyncedLocalEditCount: 0 });
-        }
-      }
+    if (this.store.hasUnsyncedLocalChanges()) {
+      this.sendDocumentUpdate();
     }
-
     for (const channel of this.articleChannels.values()) {
       this.sendBinary(encodeArticleSyncStep1(channel.articleId, channel.doc));
-      const articleUpdate = Y.encodeStateAsUpdate(channel.doc);
-      if (!isEmptyYjsUpdate(articleUpdate)) {
-        const sent = this.sendBinary(encodeArticleSyncUpdate(channel.articleId, articleUpdate));
-        if (sent) {
-          this.setArticleChannelUnsynced(channel, false);
-        }
+      if (channel.hasUnsyncedLocalEdits) {
+        this.sendDocumentUpdate(undefined, channel);
       }
     }
   }
@@ -1360,17 +1348,46 @@ export class BunWebSocketProvider implements BoardSyncProvider {
 
   private handleLocalBoardUpdate(update: Uint8Array): void {
     if (this.destroyed || isEmptyYjsUpdate(update)) return;
-    if (this.isSocketOpen() && this.canWrite()) {
-      const sent = this.sendBinary(encodeBoardSyncUpdate(update));
-      if (sent) {
-        this.store.markSynced();
-        if (this.state.unsyncedLocalEditCount !== 0) {
-          this.updateState({ unsyncedLocalEditCount: 0 });
-        }
-        return;
-      }
-    }
+    const replay = this.state.unsyncedLocalEditCount > 0 && !this.pendingWrites.has(undefined);
     this.updateState({ unsyncedLocalEditCount: this.state.unsyncedLocalEditCount + 1 });
+    this.sendDocumentUpdate(replay ? undefined : update);
+  }
+
+  private sendDocumentUpdate(update?: Uint8Array, channel?: ArticleChannel): void {
+    // Invalidate the previous receipt even when sending this edit fails.
+    this.pendingWrites.delete(channel?.articleId);
+    if (this.state.showSyncedFlash) this.updateState({ showSyncedFlash: false });
+    if (!this.isSocketOpen() || !this.canWrite() || this.supportsWriteReceipts === undefined) return;
+    // Construct recovery diffs only on a writable connection, never per offline edit.
+    update ??= channel
+      ? Y.encodeStateAsUpdate(channel.doc, channel.lastSyncedStateVector)
+      : this.store.getUnsyncedUpdate();
+    if (isEmptyYjsUpdate(update)) return;
+
+    const writeId = this.supportsWriteReceipts ? ++this.nextWriteId : undefined;
+    const frame = channel
+      ? encodeArticleSyncUpdate(channel.articleId, update, writeId)
+      : encodeBoardSyncUpdate(update, writeId);
+    if (!this.sendBinary(frame)) return;
+    if (writeId !== undefined) {
+      this.pendingWrites.set(channel?.articleId, writeId);
+    } else {
+      // Older servers cannot send receipts. Keep their send-based behavior during rollout.
+      this.markDocumentSynced(channel);
+    }
+  }
+
+  private markDocumentSynced(channel?: ArticleChannel): void {
+    this.pendingWrites.delete(channel?.articleId);
+    if (channel) {
+      channel.lastSyncedStateVector = Y.encodeStateVector(channel.doc);
+      this.setArticleChannelUnsynced(channel, false);
+      if (channel.refCount === 0) this.disposeArticleChannel(channel, true);
+    } else {
+      this.store.markSynced();
+      if (this.state.unsyncedLocalEditCount > 0) this.updateState({ unsyncedLocalEditCount: 0 });
+    }
+    this.maybeShowSyncedFlash();
   }
 
   private sendArticleSubscribeHandshake(channel: ArticleChannel): void {
@@ -1488,7 +1505,11 @@ export class BunWebSocketProvider implements BoardSyncProvider {
     }
   }
 
-  private triggerSyncedFlash(): void {
+  private maybeShowSyncedFlash(): void {
+    if (!this.reconnectFlashPending || !this.receivedBoardState) return;
+    if (this.store.hasUnsyncedLocalChanges() || this.hasUnsyncedArticleChanges()) return;
+    this.reconnectFlashPending = false;
+    this.updateState({ showSyncedFlash: true });
     this.clearSyncedFlashTimer();
     this.syncedFlashTimer = setTimeout(() => {
       this.syncedFlashTimer = null;

@@ -328,6 +328,37 @@ describe('AiJobPublicSummary + Realtime metadata -> CapsuleJobItem mapping', () 
     expect(item.actorName).toBe('Alice');
   });
 
+  test('delayed polling and realtime updates preserve the current review and final result', () => {
+    const running = makeSummary({ status: 'running', currentStep: 1 });
+    const review = makeSummary({ status: 'waiting_review', currentStep: 3, draftId: 'draft-1' });
+    const progress: AiJobMetadataProgress = {
+      jobId: running.jobId, taskType: running.taskType, status: 'running', step: 1,
+      totalSteps: 3, revisionRound: 0, maxRevisions: 2, stepCode: 'generating_llm',
+      updatedAt: running.updatedAt,
+    };
+    expect(mapAiJobToCapsuleItem(review, { progress }).status).toBe('waiting_review');
+    expect(mergeAiJobSummary(review, running).status).toBe('waiting_review');
+    const revised = { ...running, revisionCount: 1 };
+    expect(mergeAiJobSummary(review, revised).status).toBe('running');
+    expect(mergeAiJobSummary(revised, review).revisionCount).toBe(1);
+    const completed = makeSummary({
+      status: 'completed', revisionCount: 1, draftId: 'draft-1', resultRef: { reviewOutcome: 'merged' },
+    });
+    expect(mergeAiJobSummary(completed, revised)).toEqual(completed);
+    expect(deduplicateAiJobs([completed, review, running])).toEqual([completed]);
+  });
+
+  test('a terminal job never shows an earlier review or generation label after refresh', () => {
+    for (const status of ['completed', 'canceled', 'failed', 'refunded'] as const) {
+      for (const stepLabel of ['waiting_review', 'Generating a diagram…']) {
+        const item = mapAiJobToCapsuleItem(makeSummary({ status, stepLabel }));
+        expect(item.stepLabel).toBeUndefined();
+        expect(item.stepCode).toBeUndefined();
+        expect(item.status).toBe(status);
+      }
+    }
+  });
+
   test('authoritative terminal status and newer revision rounds are not overwritten by stale Realtime metadata', () => {
     const completedJob = makeSummary({
       status: 'completed',

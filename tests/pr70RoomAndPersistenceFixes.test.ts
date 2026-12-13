@@ -124,6 +124,57 @@ function makeBoardUpdate(shapeId: string, x: number): Uint8Array {
 }
 
 describe('PR #70 Room Concurrency, Persistence Durability & Shared Articles', () => {
+  test('coalesces article receipts in socket order even when the first access check is slower', async () => {
+    const boardOwnerId = 'order-owner';
+    const boardId = 'order-board';
+    const repo = createInMemoryYjsPersistenceRepository({
+      boards: [{
+        userId: boardOwnerId, boardId, workspaceId: 'default', projectId: 'default',
+        name: 'Order', revision: 1, snapshot: { boardId, shapes: [] }, updatedAt: new Date(),
+      }],
+    });
+    const persistence = createYjsPersistenceService({ repo, updateFlushDebounceMs: 60_000 });
+    let release!: () => void;
+    const slowCheck = new Promise<void>(resolve => { release = resolve; });
+    let checks = 0;
+    const manager = new CollaborationRoomManager({
+      persistence,
+      getEntitlements: async () => buildCollaborationEntitlements(true),
+      subscribePermissionChanges: false,
+      verifyArticleAccess: async () => {
+        if (++checks === 1) await slowCheck;
+        return true;
+      },
+    });
+    const socket = new MockSocket();
+    const doc = new Y.Doc();
+    const send = (id: number) => {
+      const encoder = encoding.createEncoder();
+      syncProtocol.writeUpdate(encoder, Y.encodeStateAsUpdate(doc));
+      encoding.writeVarUint(encoder, id);
+      return manager.handlePeerMessage('writer', encodeArticleSyncFrame('notes', encoding.toUint8Array(encoder)));
+    };
+
+    try {
+      await manager.handlePeerOpen(socket, makePeer({ boardOwnerId, boardId, connId: 'writer', userId: 'alice', role: 'owner' }));
+      doc.getText('title').insert(0, 'A');
+      const first = send(1);
+      doc.getText('title').insert(1, 'B');
+      const second = send(2);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      release();
+      await Promise.all([first, second]);
+      await manager.flushRoomById(boardOwnerId, boardId);
+      expect(socket.controlEvents().filter(e => e.type === 'write_persisted')).toEqual([
+        { type: 'write_persisted', articleId: 'notes', writeId: 2 },
+      ]);
+    } finally {
+      release();
+      doc.destroy();
+      await manager.shutdown();
+    }
+  });
+
   test('transient DB failure in appendUpdate and projectBoardSnapshot retains state and recovers cleanly on retry/flush', async () => {
     const baseRepo = createInMemoryYjsPersistenceRepository({
       boards: [

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, gte, inArray, isNull, lt, notInArray, or, sql } from 'drizzle-orm';
-import type { AiJobPublicSummary } from '../shared/aiJobs';
+import { isStaleAiJobUpdate, type AiJobPublicSummary } from '../shared/aiJobs';
 import { FREE_AI_GENERATION_LIMIT } from './billing';
 import { db } from './db/client';
 import { withRlsContext, withSystemRlsContext, type DbRlsContext } from './db/rls';
@@ -199,6 +199,7 @@ export type AttachDispatchMetadataInput = {
 };
 
 export type UpdateJobProgressInput = {
+  revisionRound?: number;
   status?: AiJobStatus;
   currentStep?: number;
   totalSteps?: number;
@@ -206,6 +207,16 @@ export type UpdateJobProgressInput = {
   stepArtifactsPatch?: Record<string, unknown> | null;
   startedAt?: Date | null;
 };
+
+// Progress reports cannot spend or refund credits, publish results or consume a waitpoint.
+// Check the persisted row inside the write lock, even if the route already read the job.
+function acceptsProgress(job: AiJobRecord, patch: UpdateJobProgressInput): boolean {
+  const round = patch.revisionRound ?? job.revisionCount;
+  const status = patch.status ?? job.status;
+  return round === job.revisionCount &&
+    (status === 'running' || status === 'queued') &&
+    !isStaleAiJobUpdate(job, status, round, patch.currentStep ?? job.currentStep);
+}
 
 export type RecordJobCommitInput = {
   commitKey: string;
@@ -242,6 +253,8 @@ export type RefundJobReason = {
   errorMessage?: string;
   targetStatus?: 'refunded' | 'canceled';
   noRefund?: boolean;
+  /** Only reconcile the exact run snapshot observed before querying the dispatcher. */
+  expectedRun?: { runId: string; status: AiJobStatus; revisionCount: number; updatedAt: Date };
 };
 
 export type RefundJobResult = {
@@ -254,6 +267,11 @@ export type ListActiveJobsOptions = {
 };
 
 export interface AiJobRepository {
+  /** Lock the job before storing related output in the same database transaction. */
+  withLockedJob?<T>(
+    jobId: string,
+    fn: (current: AiJobRecord, tx: typeof db) => Promise<T>,
+  ): Promise<T>;
   reserveAndCharge(
     input: ReserveAndChargeAiJobInput,
     now: Date,
@@ -287,6 +305,7 @@ export interface AiJobRepository {
     jobId: string,
     outcome: WaitpointTerminalOutcome,
     now: Date,
+    expectedRound?: number,
   ): Promise<AiJobRecord | null>;
   refundJobOnce(
     jobId: string,
@@ -416,6 +435,14 @@ export function createPostgresAiJobRepository(
   };
 
   return {
+    async withLockedJob(jobId, fn) {
+      return run(undefined, async (tx) => {
+        const [row] = await tx.select().from(aiJobs).where(eq(aiJobs.jobId, jobId)).for('update').limit(1);
+        if (!row) throw new Error('AI job disappeared before commit');
+        return fn(toAiJobRecord(row), tx);
+      });
+    },
+
     async reserveAndCharge(input, now) {
       const creditCost = Math.max(1, Math.floor(input.creditCost ?? 1));
       const totalSteps = Math.max(1, Math.floor(input.totalSteps ?? 3));
@@ -645,7 +672,7 @@ export function createPostgresAiJobRepository(
           .limit(1);
 
         if (!existing) return null;
-        if (isTerminalAiJobStatus(existing.status)) {
+        if (!acceptsProgress(toAiJobRecord(existing), patch)) {
           return toAiJobRecord(existing);
         }
 
@@ -743,11 +770,7 @@ export function createPostgresAiJobRepository(
             ...(input.stepLabel !== undefined
               ? { stepLabel: input.stepLabel.trim().slice(0, 200) }
               : {}),
-            ...(input.currentStep !== undefined
-              ? { currentStep: input.currentStep }
-              : input.status === 'completed'
-                ? { currentStep: existing.totalSteps }
-                : {}),
+            currentStep: input.currentStep ?? existing.totalSteps,
             completedAt: nextCompletedAt,
             updatedAt: now,
           })
@@ -767,6 +790,8 @@ export function createPostgresAiJobRepository(
           .update(aiJobs)
           .set({
             revisionCount: sql`${aiJobs.revisionCount} + 1`,
+            currentStep: 0,
+            stepLabel: 'revising',
             waitpointTokenId: null,
             status: 'running',
             updatedAt: now,
@@ -821,6 +846,8 @@ export function createPostgresAiJobRepository(
           .update(aiJobs)
           .set({
             status: 'waiting_review',
+            currentStep: aiJobs.totalSteps,
+            stepLabel: 'waiting_review',
             waitpointTokenId: tokenId,
             revisionCount: sql`GREATEST(${aiJobs.revisionCount} - 1, 0)`,
             updatedAt: now,
@@ -839,7 +866,7 @@ export function createPostgresAiJobRepository(
       });
     },
 
-    async completeWaitpointTerminal(jobId, outcome, now) {
+    async completeWaitpointTerminal(jobId, outcome, now, expectedRound) {
       return run(undefined, async (tx) => {
         const [existing] = await tx
           .select()
@@ -849,12 +876,10 @@ export function createPostgresAiJobRepository(
           .limit(1);
 
         if (!existing) return null;
-        if (
-          existing.status === 'failed' ||
-          existing.status === 'refunded' ||
-          existing.status === 'canceled'
-        ) {
-          return toAiJobRecord(existing);
+        if (isTerminalAiJobStatus(existing.status)) return toAiJobRecord(existing);
+        if (expectedRound !== undefined &&
+            (existing.status !== 'waiting_review' || existing.revisionCount !== expectedRound)) {
+          return null;
         }
 
         const mergedResultRef: Record<string, unknown> = {
@@ -867,6 +892,8 @@ export function createPostgresAiJobRepository(
           .set({
             waitpointTokenId: null,
             status: 'completed',
+            currentStep: existing.totalSteps,
+            stepLabel: 'completed',
             resultRef: mergedResultRef,
             completedAt: now,
             updatedAt: now,
@@ -880,6 +907,13 @@ export function createPostgresAiJobRepository(
 
     async refundJobOnce(jobId, reason, now) {
       return run(undefined, async (tx) => {
+        const expected = reason.expectedRun;
+        const sameRun = expected && and(
+          eq(aiJobs.triggerRunId, expected.runId),
+          eq(aiJobs.status, expected.status),
+          eq(aiJobs.revisionCount, expected.revisionCount),
+          eq(aiJobs.updatedAt, expected.updatedAt),
+        );
         const targetChargedStatus = reason.targetStatus === 'canceled' ? 'canceled' : 'refunded';
         const errorMessage = reason.errorMessage?.slice(0, 500) ?? null;
         const releaseIdemKey = reason.errorCode === 'dispatch_failed';
@@ -905,6 +939,7 @@ export function createPostgresAiJobRepository(
             .where(
               and(
                 eq(aiJobs.jobId, jobId),
+                sameRun,
                 eq(aiJobs.charged, true),
                 isNull(aiJobs.refundedAt),
                 inArray(aiJobs.status, ['queued', 'running']),
@@ -944,6 +979,7 @@ export function createPostgresAiJobRepository(
           .where(
             and(
               eq(aiJobs.jobId, jobId),
+              sameRun,
               notInArray(aiJobs.status, ['completed', 'failed', 'refunded', 'canceled']),
             ),
           )
@@ -1322,7 +1358,7 @@ export function createInMemoryAiJobRepository(
     async updateProgress(jobId, patch, now) {
       const existing = jobs.get(jobId);
       if (!existing) return null;
-      if (isTerminalAiJobStatus(existing.status)) {
+      if (!acceptsProgress(existing, patch)) {
         return cloneJobRecord(existing);
       }
 
@@ -1381,11 +1417,7 @@ export function createInMemoryAiJobRepository(
       if (input.stepLabel !== undefined) {
         existing.stepLabel = input.stepLabel.trim().slice(0, 200);
       }
-      if (input.currentStep !== undefined) {
-        existing.currentStep = input.currentStep;
-      } else if (input.status === 'completed') {
-        existing.currentStep = existing.totalSteps;
-      }
+      existing.currentStep = input.currentStep ?? existing.totalSteps;
       if (input.completedAt !== undefined) {
         existing.completedAt = input.completedAt ? new Date(input.completedAt.getTime()) : null;
       } else if (input.status === 'completed') {
@@ -1408,6 +1440,8 @@ export function createInMemoryAiJobRepository(
         existing.revisionCount < existing.maxRevisions
       ) {
         existing.revisionCount += 1;
+        existing.currentStep = 0;
+        existing.stepLabel = 'revising';
         existing.waitpointTokenId = null;
         existing.status = 'running';
         existing.updatedAt = new Date(now.getTime());
@@ -1444,25 +1478,27 @@ export function createInMemoryAiJobRepository(
         return null;
       }
       existing.status = 'waiting_review';
+      existing.currentStep = existing.totalSteps;
+      existing.stepLabel = 'waiting_review';
       existing.waitpointTokenId = tokenId;
       existing.revisionCount = Math.max(0, existing.revisionCount - 1);
       existing.updatedAt = new Date(now.getTime());
       return cloneJobRecord(existing);
     },
 
-    async completeWaitpointTerminal(jobId, outcome, now) {
+    async completeWaitpointTerminal(jobId, outcome, now, expectedRound) {
       const existing = jobs.get(jobId);
       if (!existing) return null;
-      if (
-        existing.status === 'failed' ||
-        existing.status === 'refunded' ||
-        existing.status === 'canceled'
-      ) {
-        return cloneJobRecord(existing);
+      if (isTerminalAiJobStatus(existing.status)) return cloneJobRecord(existing);
+      if (expectedRound !== undefined &&
+          (existing.status !== 'waiting_review' || existing.revisionCount !== expectedRound)) {
+        return null;
       }
 
       existing.waitpointTokenId = null;
       existing.status = 'completed';
+      existing.currentStep = existing.totalSteps;
+      existing.stepLabel = 'completed';
       existing.resultRef = {
         ...(existing.resultRef ?? {}),
         reviewOutcome: outcome,
@@ -1476,6 +1512,15 @@ export function createInMemoryAiJobRepository(
       const existing = jobs.get(jobId);
       if (!existing) {
         return { refunded: false, job: null };
+      }
+
+      const expected = reason.expectedRun;
+      if (expected && (
+        existing.triggerRunId !== expected.runId || existing.status !== expected.status ||
+        existing.revisionCount !== expected.revisionCount ||
+        existing.updatedAt.getTime() !== expected.updatedAt.getTime()
+      )) {
+        return { refunded: false, job: cloneJobRecord(existing) };
       }
 
       const errorMessage = reason.errorMessage?.slice(0, 500) ?? null;
@@ -1634,8 +1679,9 @@ export function createAiJobService(
     completeWaitpointTerminal(
       jobId: string,
       outcome: WaitpointTerminalOutcome,
+      expectedRound?: number,
     ): Promise<AiJobRecord | null> {
-      return repo.completeWaitpointTerminal(jobId, outcome, getNow());
+      return repo.completeWaitpointTerminal(jobId, outcome, getNow(), expectedRound);
     },
 
     refundJobOnce(jobId: string, reason: RefundJobReason): Promise<RefundJobResult> {
@@ -1702,7 +1748,8 @@ export const rollbackWaitpointConsumption = (jobId: string, tokenId: string) =>
 export const completeWaitpointTerminal = (
   jobId: string,
   outcome: WaitpointTerminalOutcome,
-) => defaultAiJobService.completeWaitpointTerminal(jobId, outcome);
+  expectedRound?: number,
+) => defaultAiJobService.completeWaitpointTerminal(jobId, outcome, expectedRound);
 
 export const refundJobOnce = (jobId: string, reason: RefundJobReason) =>
   defaultAiJobService.refundJobOnce(jobId, reason);

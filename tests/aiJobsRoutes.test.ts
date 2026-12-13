@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Hono } from 'hono';
-import type { DraftWaitpointDecision } from '../shared/aiJobs';
+import type { AiJobPublicSummary, DraftWaitpointDecision } from '../shared/aiJobs';
 import {
   CollabFrameType,
   decodeControlFrame,
@@ -168,6 +168,7 @@ function createMockDispatcher(options: {
 }
 
 function createRouteHarness(options: {
+  mode?: 'trigger' | 'local_async';
   initialNow?: Date;
   aiLimit?: number;
   aiCount?: number;
@@ -292,7 +293,7 @@ function createRouteHarness(options: {
   const versionRepo = createInMemoryBoardVersionRepository();
   const versionService = createBoardVersionService(versionRepo, { now });
 
-  const mockDisp = createMockDispatcher({ failEnqueue: options.failEnqueue });
+  const mockDisp = createMockDispatcher({ mode: options.mode, failEnqueue: options.failEnqueue });
   const savedArticles: InternalArticleUpsertInput[] = [];
   const savedAssets: InternalAssetInsertInput[] = [];
   const uploadedS3Keys: Array<{ key: string; mimeType: string; bytes: number }> = [];
@@ -799,6 +800,167 @@ describe('Async Channel 2 AI Endpoints (202 Accepted, Idempotency, Quota, Safety
     expect(jobs).toHaveLength(1);
     expect(jobs[0].status).toBe('refunded');
     expect(jobs[0].errorCode).toBe('dispatch_failed');
+  });
+});
+
+describe('AI job recovery across worker callbacks', () => {
+  async function start(mode: 'trigger' | 'local_async') {
+    const h = createRouteHarness({ mode });
+    const headers = { Authorization: 'Bearer owner', 'Content-Type': 'application/json' };
+    const response = await h.app.request('/api/boards/generate-content', {
+      method: 'POST',
+      headers: { ...headers, 'X-AI-Execution-Mode': 'async', 'Idempotency-Key': 'recovery' },
+      body: JSON.stringify({ boardId: 'board_1', prompt: 'Draw a queue', preferDraft: true }),
+    });
+    expect(response.status).toBe(202);
+    const { job } = (await response.json()) as { job: { jobId: string; runId: string; mode: string } };
+    expect(job.mode).toBe(mode);
+    const path = `/api/ai-jobs/${job.jobId}`;
+    const post = (action: string, body: Record<string, unknown>) =>
+      h.signedInternalRequest('POST', `/api/internal/ai-jobs/${job.jobId}/${action}`, body);
+    return {
+      ...h, ...job, post,
+      commit: (patch: Record<string, unknown> = {}) => post('commit', {
+        commitKey: 'first', round: 0, kind: 'board-ai-generate', waitpointTokenId: 'review-0',
+        payload: { draftShapes: [{ id: 'queue', type: 'rectangle', x: 25, y: 20 }] },
+        ...patch,
+      }),
+      get: () => h.aiJobService.getJobById(job.jobId),
+      poll: async () => {
+        const res = await h.app.request(path, { headers });
+        expect(res.status).toBe(200);
+        return ((await res.json()) as { job: AiJobPublicSummary }).job;
+      },
+      cancel: () => h.app.request(path + '/cancel', { method: 'POST', headers, body: '{}' }),
+      charge: () => h.aiJobRepo.getBilling('org_a').aiCount,
+      drafts: () => h.draftService.countActiveDrafts('org_a', 'board_1'),
+    };
+  }
+
+  for (const mode of ['trigger', 'local_async'] as const) {
+    test(`${mode} reuses a saved draft if recording the job fails, including a concurrent retry`, async () => {
+      const h = await start(mode);
+      const record = h.aiJobRepo.recordCommit;
+      h.aiJobRepo.recordCommit = async () => {
+        h.aiJobRepo.recordCommit = record;
+        throw new Error('Interrupted after draft insert');
+      };
+      expect((await h.commit()).status).toBe(500);
+      const first = await h.draftService.findBySourceJobId(h.jobId);
+      expect(first?.status).toBe('ready_for_review');
+
+      const retries = await Promise.all([h.commit(), h.commit()]);
+      expect(retries.map(r => r.status)).toEqual([200, 200]);
+      expect(await h.drafts()).toBe(1);
+      const visible = await h.poll();
+      expect(visible.status).toBe('waiting_review');
+      expect(visible.draftId).toBe(first?.draftId);
+      expect(visible.resultRef?.draftId).toBe(first?.draftId);
+      expect(h.charge()).toBe(1);
+    });
+
+    test(`${mode} rejects delayed progress and waitpoint expiry across review rounds`, async () => {
+      const h = await start(mode);
+      expect((await h.commit()).status).toBe(200);
+      const review = await h.poll();
+      expect(review.status).toBe('waiting_review');
+      await h.post('progress', { status: 'running', currentStep: 1, revisionRound: 0 });
+      expect((await h.poll()).status).toBe('waiting_review');
+      expect((await h.commit({ commitKey: 'early', round: 1 })).status).toBe(409);
+
+      expect((await h.aiJobService.consumeWaitpointForRevision(h.jobId, 'review-0')).ok).toBe(true);
+      await h.post('progress', { status: 'waiting_review', revisionRound: 0, stepLabel: 'stale' });
+      expect((await h.get())?.status).toBe('running');
+      expect((await h.commit({ commitKey: 'expired', reviewOutcome: 'waitpoint_expired' })).status).toBe(409);
+      expect((await h.commit({ commitKey: 'second', round: 1, waitpointTokenId: 'review-1' })).status).toBe(200);
+      expect((await h.commit({ commitKey: 'expired', reviewOutcome: 'waitpoint_expired' })).status).toBe(409);
+      const current = await h.get();
+      expect(current?.status).toBe('waiting_review');
+      expect(current?.waitpointTokenId).toBe('review-1');
+      expect(current?.draftId).toBe(review.draftId);
+      expect(await h.drafts()).toBe(1);
+      expect(h.charge()).toBe(1);
+    });
+
+    test(`${mode} cannot expire a review consumed just before the write`, async () => {
+      const h = await start(mode);
+      await h.commit();
+      const close = h.aiJobRepo.completeWaitpointTerminal;
+      h.aiJobRepo.completeWaitpointTerminal = async (...args) => {
+        h.aiJobRepo.completeWaitpointTerminal = close;
+        const revision = await h.aiJobService.consumeWaitpointForRevision(h.jobId, 'review-0');
+        expect(revision.ok).toBe(true);
+        return close(...args);
+      };
+      const expire = (round: number) => h.commit({
+        commitKey: 'expired-' + round, round, reviewOutcome: 'waitpoint_expired',
+      });
+      expect((await expire(0)).status).toBe(409);
+      expect(await h.get()).toMatchObject({ status: 'running', revisionCount: 1, waitpointTokenId: null });
+      expect((await h.commit({ commitKey: 'second', round: 1, waitpointTokenId: 'review-1' })).status).toBe(200);
+      expect((await expire(1)).status).toBe(200);
+      expect((await expire(1)).status).toBe(200);
+      expect(await h.poll()).toMatchObject({
+        status: 'completed', stepLabel: 'completed', resultRef: { reviewOutcome: 'waitpoint_expired' },
+      });
+      expect(await h.drafts()).toBe(1);
+      expect(h.charge()).toBe(1);
+    });
+
+    test(`${mode} reconciles a confirmed stalled run once and ignores late cancellation and progress`, async () => {
+      const h = await start(mode);
+      await h.post('progress', { status: 'running', revisionRound: 0, currentStep: 2 });
+      h.setNow(new Date(h.now().getTime() + 360_000));
+      expect((await h.poll()).status).toBe('running');
+      h.mockDisp.runStatuses.set(h.runId, { status: 'FAILED', isTerminal: true });
+      const results = await Promise.all([h.poll(), h.poll()]);
+      expect(results.map(j => j.status)).toEqual(['refunded', 'refunded']);
+      await h.cancel();
+      await h.post('progress', { status: 'running', currentStep: 3 });
+      expect((await h.commit()).status).toBe(409);
+      expect((await h.get())?.status).toBe('refunded');
+      expect(h.mockDisp.cancelCalls).toEqual([]);
+      expect(await h.drafts()).toBe(0);
+      expect(h.charge()).toBe(0);
+    });
+
+    test(`${mode} keeps the paid draft when a stalled revision fails`, async () => {
+      const h = await start(mode);
+      await h.commit();
+      const initial = await h.poll();
+      await h.aiJobService.consumeWaitpointForRevision(h.jobId, 'review-0');
+      await h.draftService.updateDraft('org_a', 'board_1', initial.draftId!, { status: 'changes_requested' });
+      h.setNow(new Date(h.now().getTime() + 360_000));
+      h.mockDisp.runStatuses.set(h.runId, { status: 'FAILED', isTerminal: true });
+      expect((await h.poll()).status).toBe('failed');
+      const draft = await h.draftService.findBySourceJobId(h.jobId);
+      expect(draft?.status).toBe('ready_for_review');
+      expect(draft?.draftId).toBe(initial.draftId);
+      expect(h.charge()).toBe(1);
+    });
+  }
+
+  test('a stale dispatcher response cannot fail a job that entered review during the lookup', async () => {
+    const h = await start('trigger');
+    h.setNow(new Date(h.now().getTime() + 360_000));
+    h.mockDisp.dispatcher.getRunStatus = async () => {
+      expect((await h.commit()).status).toBe(200);
+      return { status: 'CRASHED', isTerminal: true };
+    };
+    expect((await h.poll()).status).toBe('waiting_review');
+    expect((await h.get())?.waitpointTokenId).toBe('review-0');
+    expect(h.charge()).toBe(1);
+  });
+
+  test('progress alone cannot complete or refund a job', async () => {
+    const h = await start('local_async');
+    for (const status of ['completed', 'refunded', 'failed', 'waiting_review', 'canceled']) {
+      await h.post('progress', { status, currentStep: 3 });
+      expect((await h.get())?.status).toBe('queued');
+    }
+    expect(h.charge()).toBe(1);
+    expect((await h.cancel()).status).toBe(200);
+    expect(h.charge()).toBe(0);
   });
 });
 

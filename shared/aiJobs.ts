@@ -56,6 +56,20 @@ export function isTerminalAiJobStatus(status: AiJobStatus): boolean {
   return TERMINAL_AI_JOB_STATUSES.includes(status);
 }
 
+/** A new review round may start at step one. Within a round, progress only advances. */
+export function isStaleAiJobUpdate(
+  current: { status: AiJobStatus; revisionCount: number; currentStep: number },
+  status: AiJobStatus,
+  round: number,
+  step: number,
+): boolean {
+  if (isTerminalAiJobStatus(current.status)) return true;
+  if (round !== current.revisionCount) return round < current.revisionCount;
+  if (status === current.status) return step < current.currentStep;
+  if (status === 'queued') return true;
+  return current.status === 'waiting_review' && status === 'running';
+}
+
 export const AI_JOB_EXECUTION_MODES = ['trigger', 'local_async'] as const;
 export type AiJobExecutionMode = (typeof AI_JOB_EXECUTION_MODES)[number];
 
@@ -71,6 +85,13 @@ export const AI_JOB_COMMITTED_MODES = [
   'asset',
 ] as const;
 export type AiJobCommittedMode = (typeof AI_JOB_COMMITTED_MODES)[number];
+
+export function isAiJobCommittedMode(value: unknown): value is AiJobCommittedMode {
+  return (
+    typeof value === 'string' &&
+    (AI_JOB_COMMITTED_MODES as readonly string[]).includes(value)
+  );
+}
 
 /** Maximum number of free human-rejected revision loops per Draft job (0 extra credit cost). */
 export const DEFAULT_MAX_DRAFT_REVISIONS = 2;
