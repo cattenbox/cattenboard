@@ -161,6 +161,8 @@ export function useBoardPresence(
   const collabUserId = collabRuntimeState?.userId ?? userId ?? null;
   const collabColor = collabRuntimeState?.color ?? null;
   const collabStatus: CollaborationConnectionStatus = collabRuntimeState?.status ?? 'connected';
+  const collabPendingWrites = (collabRuntimeState?.unsyncedLocalEditCount ?? 0) > 0 ||
+    (collabRuntimeState?.unsyncedArticleCount ?? 0) > 0;
   const collabShowSyncedFlash = collabRuntimeState?.showSyncedFlash ?? false;
   const collabSeatMode: SeatMode = collabRuntimeState?.seatMode ?? (collabReadOnly ? 'readonly_role' : 'editing');
   const collabCanClaimSeat = collabRuntimeState?.canClaimSeat ?? false;
@@ -278,7 +280,7 @@ export function useBoardPresence(
     closeRecovery: () => setRecoveryDialog((prev) => ({ ...prev, open: false })),
     activeDraftCount: collabRuntimeState?.activeDraftCount ?? 0,
     context: {
-      collabProvider, collabCanComment, collabSeatMode, collabStatus, collabShowSyncedFlash,
+      collabProvider, collabCanComment, collabSeatMode, collabStatus, collabShowSyncedFlash, collabPendingWrites,
       collabCanClaimSeat, collabClaimingSeat, collabSeatLimit, collabUserId, collabColor,
       collabDisplayName, collabOnlineCollaborators, followingUserId, followedCollaborator,
       onToggleFollowCollaborator: handleToggleFollowCollaborator,

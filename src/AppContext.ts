@@ -48,6 +48,7 @@ export type AppContextValue = {
   collabEffectiveMode: EffectiveMode;
   collabStatus: CollaborationConnectionStatus;
   collabShowSyncedFlash: boolean;
+  collabPendingWrites: boolean;
   collabCanClaimSeat: boolean;
   collabClaimingSeat: boolean;
   collabSeatLimit: number | null;

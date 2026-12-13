@@ -681,7 +681,7 @@ export function DraftReviewDrawer({
 
               {showCanvasItems
                 ? diffResult.items.map((item) => {
-                    const included = selectedShapeIds.has(item.shapeId);
+                    const included = mode === 'version' || selectedShapeIds.has(item.shapeId);
                     const resolution = conflictResolutions[item.shapeId];
                     const isFocused = focusedShapeId === item.shapeId;
                     const label = extractShapeLabel(item.draftShape ?? item.mainShape ?? item.baseShape);
@@ -793,7 +793,7 @@ export function DraftReviewDrawer({
 
               {showArticleItems
                 ? articleDiffs.map((entry) => {
-                    const accepted = selectedArticleIds.has(entry.articleId);
+                    const accepted = mode === 'version' || selectedArticleIds.has(entry.articleId);
                     return (
                       <div
                         key={entry.articleId}
@@ -803,7 +803,7 @@ export function DraftReviewDrawer({
                           !accepted && 'opacity-55',
                         )}
                       >
-                        {onToggleArticleIncluded ? (
+                        {mode === 'draft' && onToggleArticleIncluded ? (
                           <label className="flex size-11 shrink-0 cursor-pointer items-center justify-center">
                             <input
                               type="checkbox"
@@ -956,7 +956,7 @@ export function DraftReviewDrawer({
         <div className="flex items-center justify-between gap-2 border-b border-[color:var(--line)] px-3.5 py-2.5">
           <div className="flex items-center gap-2">
             <span className="text-xs font-extrabold text-slate-900 dark:text-slate-100">
-              {t.draftSelectedCount(selectedShapeCount, diffResult.items.length)}
+              {mode === 'version' ? t.versionDiffPreviewTitle : t.draftSelectedCount(selectedShapeCount, diffResult.items.length)}
             </span>
           </div>
           <div className="flex items-center gap-1">
@@ -1002,7 +1002,7 @@ export function DraftReviewDrawer({
           ) : null}
 
           {diffResult.items.map((item) => {
-            const included = selectedShapeIds.has(item.shapeId);
+            const included = mode === 'version' || selectedShapeIds.has(item.shapeId);
             const resolution = conflictResolutions[item.shapeId];
             const isFocused = focusedShapeId === item.shapeId;
             const label = extractShapeLabel(item.draftShape ?? item.mainShape ?? item.baseShape);
@@ -1141,7 +1141,7 @@ export function DraftReviewDrawer({
                 {t.draftStatArticles(articleDiffs.length)}
               </div>
               {articleDiffs.map((entry) => {
-                const accepted = selectedArticleIds.has(entry.articleId);
+                const accepted = mode === 'version' || selectedArticleIds.has(entry.articleId);
                 return (
                   <div
                     key={entry.articleId}
@@ -1152,7 +1152,7 @@ export function DraftReviewDrawer({
                     )}
                   >
                     <div className="flex min-w-0 items-center gap-2">
-                      {onToggleArticleIncluded ? (
+                      {mode === 'draft' && onToggleArticleIncluded ? (
                         <input
                           type="checkbox"
                           aria-label={entry.title}

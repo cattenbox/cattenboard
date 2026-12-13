@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { makeRectShape as makeRectangle } from './helpers/rectangle';
 import type { BoardShape } from '../src/types';
 
 type CollabActor = {
@@ -187,27 +188,8 @@ async function readStatusObjectCount(page: Page): Promise<number> {
   return Number(match[1]);
 }
 
-function makeRectShape(
-  id: string,
-  overrides: Partial<Extract<BoardShape, { type: 'rectangle' }>> = {},
-): Extract<BoardShape, { type: 'rectangle' }> {
-  return {
-    id,
-    type: 'rectangle',
-    x: -200,
-    y: -80,
-    width: 180,
-    height: 100,
-    fill: '#e0f2fe',
-    stroke: '#0284c7',
-    strokeWidth: 2,
-    opacity: 1,
-    text: id,
-    textColor: '#0f172a',
-    fontFamily: 'Inter',
-    fontSize: 16,
-    ...overrides,
-  };
+function makeRectShape(id: string, overrides: Parameters<typeof makeRectangle>[1] = {}) {
+  return makeRectangle(id, { x: -200, y: -80, ...overrides });
 }
 
 const FREE_ALICE: CollabActor = {

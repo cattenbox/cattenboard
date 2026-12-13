@@ -171,6 +171,7 @@ test.describe('Phase 1 Multiplayer Collaboration E2E', () => {
       fill: '#e0f2fe',
       stroke: '#0284c7',
       strokeWidth: 2,
+      opacity: 1,
       text: 'Legacy Node',
       textColor: '#0f172a',
       fontFamily: 'Inter',

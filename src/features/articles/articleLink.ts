@@ -18,3 +18,13 @@ export function normalizeLinkUrl(input: string): NormalizedLink {
     return { kind: 'invalid' };
   }
 }
+
+export function boardFromArticle(
+  boardId: string,
+  source: { boardId?: string; owner?: string; share?: string },
+) {
+  const search = source.boardId === boardId
+    ? { owner: source.owner, share: source.share }
+    : {};
+  return { to: '/boards/$boardId' as const, params: { boardId }, search };
+}

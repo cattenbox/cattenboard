@@ -61,6 +61,7 @@ export type CollabRoomRuntimeState = {
   isPremium: boolean;
   initialBoardSynced: boolean;
   unsyncedLocalEditCount: number;
+  unsyncedArticleCount: number;
   accessRevokedReason: string | null;
   activeDraftCount: number;
 };
@@ -293,6 +294,7 @@ export class BunWebSocketProvider implements BoardSyncProvider {
       isPremium: false,
       initialBoardSynced: false,
       unsyncedLocalEditCount: 0,
+      unsyncedArticleCount: 0,
       accessRevokedReason: null,
       activeDraftCount: 0,
     };
@@ -610,6 +612,7 @@ export class BunWebSocketProvider implements BoardSyncProvider {
   private setArticleChannelUnsynced(channel: ArticleChannel, unsynced: boolean): void {
     if (channel.hasUnsyncedLocalEdits === unsynced) return;
     channel.hasUnsyncedLocalEdits = unsynced;
+    this.updateState({ unsyncedArticleCount: this.getUnsyncedArticleCount() });
     for (const listener of channel.syncStateListeners) {
       listener(unsynced);
     }

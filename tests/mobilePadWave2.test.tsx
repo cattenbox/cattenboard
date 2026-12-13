@@ -572,6 +572,15 @@ describe('Wave 2.3: 3-Way Visual Diff Touch Loop (Spec §4.3 B/C/D)', () => {
     expect(fullHtml).toContain('data-slot="draft-filter-article"');
     expect(fullHtml).toContain('data-slot="draft-ai-rationale"');
     expect(fullHtml).toContain(sampleDraftDetail.summary);
+
+    const versionHtml = renderWithViewport(
+      phoneTouchViewport,
+      React.createElement(DraftReviewDrawer, {
+        ...baseProps, mode: 'version', snap: 'full', onRestoreVersion: () => {},
+      }),
+    );
+    expect(versionHtml).toContain('恢复整个画板');
+    expect(versionHtml).not.toContain('type="checkbox"');
   });
 
   test('DraftReviewDrawer on pad-landscape auto-collapses into 44px vertical narrow rail when splitPaneOpen is true', () => {
@@ -623,6 +632,33 @@ describe('Wave 2.3: 3-Way Visual Diff Touch Loop (Spec §4.3 B/C/D)', () => {
     );
     expect(expandedHtml).toContain('w-[320px]');
     expect(expandedHtml).toContain('data-slot="draft-drawer-collapse-button"');
+  });
+
+  test('version comparisons show full changes without per-item draft actions on phone and pad', () => {
+    for (const [viewport, slot] of [
+      [phoneTouchViewport, 'canvas-diff-comparison-card'],
+      [padPortraitTouchViewport, 'diff-comparison-popover'],
+    ] as const) {
+      const html = renderWithViewport(
+        viewport,
+        React.createElement(CanvasDiffOverlay, {
+          mode: 'version',
+          items: sampleDiffItems,
+          selectedIds: new Set<string>(),
+          focusedShapeId: 's-mod',
+          viewport: { x: 0, y: 0, scale: 1 },
+          canReview: true,
+          t: messages.zh,
+          onKeepItem: () => {},
+          onRejectItem: () => {},
+        }),
+      );
+      expect(html).toContain(`data-slot="${slot}"`);
+      expect(html).toContain(messages.zh.versionDiffPreviewTitle);
+      expect(html).not.toContain('data-included="false"');
+      expect(html).not.toContain(messages.zh.draftKeepItem);
+      expect(html).not.toContain(messages.zh.draftRejectItem);
+    }
   });
 
   test('CanvasDiffOverlay enforces pointer-events-none on diff frames, 44x44px badges, Phone bottom card, and Pad clamped 320px popover', () => {

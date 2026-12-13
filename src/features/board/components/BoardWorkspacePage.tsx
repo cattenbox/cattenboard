@@ -20,6 +20,7 @@ import {
 } from '@/components/collaboration';
 import { ArticleDiffView } from '@/features/articles/components/ArticleDiffView';
 import { createArticleId } from '@/features/articles/articleContent';
+import { boardFromArticle } from '@/features/articles/articleLink';
 import { getFitViewport } from '@/features/board/canvasGeometry';
 import { getOrderedFrames } from '@/features/board/frames';
 import { ZOOM_STEP, zoomAroundPoint } from '@/features/board/viewportMath';
@@ -395,15 +396,24 @@ export function BoardWorkspacePage({
     return null;
   };
 
+  const connection = {
+    status: ctx.collabStatus,
+    pending: ctx.collabPendingWrites,
+    showSyncedFlash: ctx.collabShowSyncedFlash,
+    t: ctx.t,
+  };
   const compactCollabStack = ctx.remoteSyncActive ? (
-    <CollaboratorsAvatarStack
-      collaborators={ctx.collabOnlineCollaborators}
-      currentUserId={ctx.collabUserId}
-      followingUserId={ctx.followingUserId}
-      maxVisible={3}
-      onToggleFollow={ctx.onToggleFollowCollaborator}
-      t={ctx.t}
-    />
+    <>
+      <ConnectionStatusPill {...connection} compact />
+      <CollaboratorsAvatarStack
+        collaborators={ctx.collabOnlineCollaborators}
+        currentUserId={ctx.collabUserId}
+        followingUserId={ctx.followingUserId}
+        maxVisible={3}
+        onToggleFollow={ctx.onToggleFollowCollaborator}
+        t={ctx.t}
+      />
+    </>
   ) : null;
 
   const topbarNode = !ctx.presenting ? (
@@ -464,11 +474,7 @@ export function BoardWorkspacePage({
       collabControls={
         ctx.remoteSyncActive ? (
           <>
-            <ConnectionStatusPill
-              status={ctx.collabStatus}
-              showSyncedFlash={ctx.collabShowSyncedFlash}
-              t={ctx.t}
-            />
+            <ConnectionStatusPill {...connection} />
             <CollaboratorsAvatarStack
               collaborators={ctx.collabOnlineCollaborators}
               currentUserId={ctx.collabUserId}
@@ -579,7 +585,11 @@ export function BoardWorkspacePage({
         if (fullscreenInCompact) setCompactViewMode('canvas');
       }}
       onNotify={ctx.notify}
-      onOpenBoard={(bId) => void navigate({ to: '/boards/$boardId', params: { boardId: bId } })}
+      onOpenBoard={(id) => void navigate(boardFromArticle(id, {
+        boardId: routeBoardId,
+        owner: ctx.activeBoardOwnerId,
+        share: ctx.activeShareToken,
+      }))}
       onUsageLimitExceeded={ctx.onUsageLimitExceeded}
       onSendSelectionToCanvas={ctx.onSendArticleSelectionToCanvas}
       onConvertSelectionToDiagram={ctx.onConvertArticleSelectionToDiagram}
@@ -683,6 +693,7 @@ export function BoardWorkspacePage({
 
             {ctx.draftReviewOpen && ctx.activeDiffResult && !ctx.presenting ? (
               <CanvasDiffOverlay
+                mode={ctx.draftReviewMode}
                 items={ctx.activeDiffResult.items}
                 selectedIds={ctx.selectedDiffShapeIds}
                 conflictResolutions={ctx.diffConflictResolutions}
