@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { makeRectShape as makeRectangle } from './helpers/rectangle';
 import type { BoardShape } from '../src/types';
 
 type SeedResponse = {
@@ -145,27 +146,8 @@ async function readStatusObjectCount(page: Page): Promise<number> {
   return Number(match[1]);
 }
 
-function makeRectShape(
-  id: string,
-  overrides: Partial<Extract<BoardShape, { type: 'rectangle' }>> = {},
-): Extract<BoardShape, { type: 'rectangle' }> {
-  return {
-    id,
-    type: 'rectangle',
-    x: 48,
-    y: 48,
-    width: 192,
-    height: 96,
-    fill: '#e0f2fe',
-    stroke: '#0284c7',
-    strokeWidth: 2,
-    opacity: 1,
-    text: id,
-    textColor: '#0f172a',
-    fontFamily: 'Inter',
-    fontSize: 14,
-    ...overrides,
-  };
+function makeRectShape(id: string, overrides: Parameters<typeof makeRectangle>[1] = {}) {
+  return makeRectangle(id, { x: 48, y: 48, width: 192, height: 96, fontSize: 14, ...overrides });
 }
 
 type McpContentBlock =

@@ -26,7 +26,7 @@ import { createArticleId, makeExcerpt, textToArticleBlocks } from '@/features/ar
 import { applyAiClustersToShapes, enforceFrameStackingOrder, getOrderedFrames, type AiClusterGroupInput } from '@/features/board/frames';
 import { looksLikeMermaid, parseMermaidToShapes } from '@/features/board/mermaidImport';
 import { wouldCreateBoardCycle } from '@/features/board/boardCircularRefs';
-import { createId as createShapeId } from '@/features/board/canvasGeometry';
+import { createId as createShapeId, getFitViewport } from '@/features/board/canvasGeometry';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { toast } from 'sonner';
@@ -1958,6 +1958,23 @@ export function App({ children, commandPaletteOpen, setCommandPaletteOpen }: Wor
     },
   ];
 
+  const focusBoardShape = (shapeId: string) => {
+    if (!boardRouteActive || draftReviewOpen) return;
+    const shape = getShapes().find(item => item.id === shapeId);
+    if (!shape) return;
+    const inset = articles.context.splitArticleId ? splitPaneWidth + 24 : 0;
+    const fit = getFitViewport([shape], {
+      width: Math.max(320, window.innerWidth - inset),
+      height: window.innerHeight,
+    }, { maxScale: Math.max(1, editor.context.scale) });
+    if (!fit) return;
+    editor.setFollowingUserId(null);
+    editor.setActiveTool('select');
+    setSelectedId(shapeId);
+    editor.setPosition(fit.position);
+    editor.setScale(fit.scale);
+  };
+
   const handleOpenSearchResult = (result: WorkspaceSearchResult) => {
     if (result.kind === 'board') {
       const targetId = result.meta?.boardId || result.id;
@@ -2096,6 +2113,8 @@ export function App({ children, commandPaletteOpen, setCommandPaletteOpen }: Wor
           workspaceId={workspaceId}
           projectId={projectId}
           commands={paletteCommands}
+          boardShapes={boardRouteActive && !draftReviewOpen && !editor.context.presenting ? shapes : undefined}
+          onFocusShape={focusBoardShape}
           t={t}
           onOpenSearchResult={handleOpenSearchResult}
         />

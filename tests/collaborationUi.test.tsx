@@ -429,6 +429,21 @@ describe('ViewportFollowBanner & ConnectionStatusPill (AC-05, AC-06)', () => {
     expect(active).toContain(messages.zh.collabClickOrEscToExit);
   });
 
+  test('pending writes take precedence over the synced flash and compact mode exposes the status', () => {
+    const pending = renderToStaticMarkup(
+      <ConnectionStatusPill status="connected" pending showSyncedFlash t={messages.zh} />,
+    );
+    expect(pending).toContain('data-status="syncing"');
+    expect(pending).toContain('正在同步');
+    expect(pending).not.toContain('已同步');
+    const offline = renderToStaticMarkup(
+      <ConnectionStatusPill status="offline" pending compact t={messages.en} />,
+    );
+    expect(offline).toContain('data-status="offline"');
+    expect(offline).toContain(messages.en.collabStatusOffline);
+    expect(offline).not.toContain('edits are saved');
+  });
+
   test('ConnectionStatusPill stays hidden when connected, shows amber warning on disconnect, and green Synced flash', () => {
     const hidden = renderToStaticMarkup(
       <ConnectionStatusPill status="connected" t={messages.zh} />,

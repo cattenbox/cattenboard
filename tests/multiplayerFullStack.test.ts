@@ -760,10 +760,12 @@ describe('Phase 1 Full-Stack Multiplayer Integration (BunWebSocketProvider + Roo
       await waitFor(() => peerArticle.doc.getText('title').toString() === 'Notes offline' &&
         bob.store.getShapes().length === 1 && !alice.store.hasUnsyncedLocalChanges());
       expect(reopened.hasUnsyncedEdits()).toBe(true);
+      expect(alice.provider.getState().unsyncedArticleCount).toBe(1);
       expect(alice.provider.getState().showSyncedFlash).toBe(false);
 
       release();
       await waitFor(() => !reopened.hasUnsyncedEdits() && alice.provider.getState().showSyncedFlash);
+      expect(alice.provider.getState().unsyncedArticleCount).toBe(0);
       const restored = createYjsPersistenceService({ repo: stack.yjsRepo });
       const board = await restored.loadOrMigrateBoardDoc('org_team', boardId);
       const notes = await restored.loadOrMigrateArticleDoc('org_team', articleId);

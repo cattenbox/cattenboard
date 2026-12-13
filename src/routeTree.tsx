@@ -9,6 +9,7 @@ import {
   useNavigate,
 } from '@tanstack/react-router';
 import { useAppContext } from './AppContext';
+import { boardFromArticle } from './features/articles/articleLink';
 import { Toaster } from '@/components/ui/sonner';
 import { authRoutePageClassName } from '@/features/home/components/homeStyles';
 import type { Language } from './types';
@@ -419,9 +420,7 @@ const articleRoute = createRoute({
             onOpenArticle={(id) =>
               void navigate({ to: '/articles/$articleId', params: { articleId: id } })
             }
-            onOpenBoard={(id) =>
-              void navigate({ to: '/boards/$boardId', params: { boardId: id } })
-            }
+            onOpenBoard={(id) => void navigate(boardFromArticle(id, { boardId, owner, share }))}
             onLanguageChange={ctx.onLanguageChange}
             onUsageLimitExceeded={ctx.onUsageLimitExceeded}
           />

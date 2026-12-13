@@ -1,12 +1,13 @@
 import { useQuery } from '@tanstack/react-query';
-import { Bot, Command, FileText, ImageIcon, Loader2, PanelsTopLeft, Search } from 'lucide-react';
+import { Bot, Command, Crosshair, FileText, ImageIcon, Loader2, PanelsTopLeft, Search } from 'lucide-react';
 import { Dialog } from 'radix-ui';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Input } from '@/components/ui/input';
 import { buildWorkspaceSearchUrl } from '@/features/home/search';
 import { useAppAuth } from '@/lib/appAuth';
 import type { Messages } from '@/i18n';
-import type { WorkspaceSearchResult, WorkspaceSearchResultKind } from '@/types';
+import { buildBoardIndex, searchBoardItems } from '@/features/board/boardSearch';
+import type { BoardShape, WorkspaceSearchResult, WorkspaceSearchResultKind } from '@/types';
 
 export type PaletteCommandItem = {
   id: string;
@@ -33,6 +34,8 @@ type CommandPaletteProps = {
   workspaceId: string;
   projectId: string;
   commands: readonly PaletteCommandItem[];
+  boardShapes?: readonly BoardShape[];
+  onFocusShape?: (shapeId: string) => void;
   t: Messages;
   onOpenSearchResult: (result: WorkspaceSearchResult) => void;
 };
@@ -51,6 +54,8 @@ export function CommandPalette({
   workspaceId,
   projectId,
   commands,
+  boardShapes,
+  onFocusShape,
   t,
   onOpenSearchResult,
 }: CommandPaletteProps) {
@@ -87,12 +92,24 @@ export function CommandPalette({
   });
 
   const filteredCommands = useMemo(() => filterPaletteCommands(commands, query), [commands, query]);
+  const searchBoard = open && Boolean(query.trim());
+  const boardIndex = useMemo(
+    () => searchBoard && boardShapes ? buildBoardIndex(boardShapes) : [],
+    [searchBoard, boardShapes],
+  );
+  const boardResults = useMemo(() => searchBoardItems(boardIndex, query), [boardIndex, query]);
   const workspaceResults = searchQuery.data ?? [];
-  const totalCount = filteredCommands.length + workspaceResults.length;
-
+  const workspaceStart = filteredCommands.length + boardResults.length;
+  const totalCount = workspaceStart + workspaceResults.length;
+  const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    setActiveIndex(0);
-  }, [query, totalCount]);
+    listRef.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex, open]);
+
+  // Workspace results arrive after local matches. Preserve keyboard navigation when they append.
+  useEffect(() => {
+    setActiveIndex(index => index < totalCount ? index : 0);
+  }, [totalCount]);
 
   const triggerIndex = (index: number) => {
     if (index < filteredCommands.length) {
@@ -103,7 +120,13 @@ export function CommandPalette({
       }
       return;
     }
-    const result = workspaceResults[index - filteredCommands.length];
+    if (index < workspaceStart) {
+      const item = boardResults[index - filteredCommands.length];
+      onOpenChange(false);
+      onFocusShape?.(item.id);
+      return;
+    }
+    const result = workspaceResults[index - workspaceStart];
     if (result) {
       onOpenChange(false);
       onOpenSearchResult(result);
@@ -118,6 +141,7 @@ export function CommandPalette({
           aria-label={t.commandPalette}
           className="fixed left-1/2 top-[16vh] z-[140] w-[min(580px,calc(100vw-28px))] -translate-x-1/2 overflow-hidden rounded-2xl glass-strong shadow-xl"
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
             if (event.key === 'ArrowDown') {
               event.preventDefault();
               if (totalCount > 0) setActiveIndex((prev) => (prev + 1) % totalCount);
@@ -136,14 +160,17 @@ export function CommandPalette({
             <Input
               autoFocus
               value={query}
-              placeholder={t.commandPalettePlaceholder}
-              onChange={(e) => setQuery(e.target.value)}
+              placeholder={boardShapes ? t.boardPalettePlaceholder : t.commandPalettePlaceholder}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setActiveIndex(0);
+              }}
               className="border-0 bg-transparent px-0 text-sm shadow-none focus-visible:ring-0"
             />
             {searchQuery.isFetching ? <Loader2 size={14} className="animate-spin text-slate-400" /> : null}
           </div>
 
-          <div className="max-h-[380px] overflow-y-auto p-2">
+          <div ref={listRef} className="max-h-[min(380px,65dvh)] overflow-y-auto p-2">
             {totalCount === 0 ? (
               <p className="px-3 py-6 text-center text-sm text-slate-500">{t.commandPaletteNoCommands}</p>
             ) : null}
@@ -159,6 +186,7 @@ export function CommandPalette({
                     <button
                       key={cmd.id}
                       type="button"
+                      data-active={active}
                       onMouseEnter={() => setActiveIndex(idx)}
                       onClick={() => triggerIndex(idx)}
                       className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-sm transition-colors ${
@@ -176,19 +204,23 @@ export function CommandPalette({
               </div>
             ) : null}
 
-            {workspaceResults.length > 0 ? (
-              <div>
+            {[
+              { title: t.boardPaletteResults, items: boardResults, start: filteredCommands.length },
+              { title: t.searchWorkspace, items: workspaceResults, start: workspaceStart },
+            ].map(group => group.items.length > 0 ? (
+              <div key={group.title}>
                 <div className="px-2.5 py-1 text-[11px] font-black uppercase tracking-wider text-slate-400">
-                  {t.searchWorkspace}
+                  {group.title}
                 </div>
-                {workspaceResults.map((item, offset) => {
-                  const idx = filteredCommands.length + offset;
+                {group.items.map((item, offset) => {
+                  const idx = group.start + offset;
                   const active = idx === activeIndex;
-                  const Icon = resultIcon(item.kind);
+                  const Icon = 'kind' in item ? resultIcon(item.kind) : Crosshair;
                   return (
                     <button
-                      key={`${item.kind}-${item.id}`}
+                      key={`${'kind' in item ? item.kind : 'shape'}-${item.id}`}
                       type="button"
+                      data-active={active}
                       onMouseEnter={() => setActiveIndex(idx)}
                       onClick={() => triggerIndex(idx)}
                       className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-sm transition-colors ${
@@ -199,12 +231,14 @@ export function CommandPalette({
                         <Icon size={14} className="shrink-0 opacity-65" />
                         <span className="truncate">{item.title}</span>
                       </span>
-                      <span className="shrink-0 text-xs text-slate-400">{item.description}</span>
+                      {'description' in item ? (
+                        <span className="shrink-0 text-xs text-slate-400">{item.description}</span>
+                      ) : null}
                     </button>
                   );
                 })}
               </div>
-            ) : null}
+            ) : null)}
           </div>
         </Dialog.Content>
       </Dialog.Portal>

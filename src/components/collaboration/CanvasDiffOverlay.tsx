@@ -17,6 +17,7 @@ import {
 } from './collaborationHelpers';
 
 export type CanvasDiffOverlayProps = {
+  mode?: 'draft' | 'version';
   items: readonly ShapeDiffItem[];
   /** Shape IDs currently checked for inclusion in merge. Unchecked items dim/hide their proposed change. */
   selectedIds: ReadonlySet<string>;
@@ -141,6 +142,7 @@ function collectDisplayFields(item: ShapeDiffItem): string[] {
 }
 
 export function CanvasDiffOverlay({
+  mode = 'draft',
   items,
   selectedIds,
   conflictResolutions = {},
@@ -154,6 +156,7 @@ export function CanvasDiffOverlay({
   className,
 }: CanvasDiffOverlayProps) {
   const workspaceViewport = useWorkspaceViewport();
+  const canSelectItems = mode === 'draft' && canReview;
   const [pinnedShapeId, setPinnedShapeId] = useState<string | null>(null);
   const [dismissedFocusedId, setDismissedFocusedId] = useState<string | null>(null);
   const overlayLayerRef = useRef<HTMLDivElement | null>(null);
@@ -162,7 +165,7 @@ export function CanvasDiffOverlay({
     const out: ProjectedDiffOverlayItem[] = [];
 
     for (const item of items) {
-      const included = selectedIds.has(item.shapeId);
+      const included = mode === 'version' || selectedIds.has(item.shapeId);
       const resolution = conflictResolutions[item.shapeId];
 
       const originalShape = item.mainShape ?? item.baseShape;
@@ -206,7 +209,7 @@ export function CanvasDiffOverlay({
     }
 
     return out;
-  }, [conflictResolutions, items, selectedIds, viewport]);
+  }, [conflictResolutions, items, mode, selectedIds, viewport]);
 
   if (projectedItems.length === 0) {
     return null;
@@ -314,7 +317,8 @@ export function CanvasDiffOverlay({
       <div
         ref={overlayLayerRef}
         data-slot="canvas-diff-overlay"
-        aria-label={t.draftReviewModeTitle}
+        role="group"
+        aria-label={mode === 'version' ? t.versionDiffPreviewTitle : t.draftReviewModeTitle}
         className={cn(
           'pointer-events-none absolute inset-0 z-[10] overflow-hidden select-none',
           className,
@@ -501,7 +505,7 @@ export function CanvasDiffOverlay({
             </div>
 
             <div className="flex shrink-0 items-center gap-2 border-t border-[color:var(--line)] bg-[color:var(--surface)] px-3 py-2">
-              {canReview && onKeepItem ? (
+              {canSelectItems && onKeepItem ? (
                 <button
                   type="button"
                   data-slot="diff-card-keep-button"
@@ -516,7 +520,7 @@ export function CanvasDiffOverlay({
                 </button>
               ) : null}
 
-              {canReview && onRejectItem ? (
+              {canSelectItems && onRejectItem ? (
                 <button
                   type="button"
                   data-slot="diff-card-reject-button"
@@ -608,7 +612,7 @@ export function CanvasDiffOverlay({
 
                 {renderFieldDiffBody(activeComparisonProjected)}
 
-                {canReview && (onKeepItem || onRejectItem) ? (
+                {canSelectItems && (onKeepItem || onRejectItem) ? (
                   <div className="mt-2.5 flex items-center gap-1.5 border-t border-[color:var(--line)] pt-2">
                     {onKeepItem ? (
                       <button

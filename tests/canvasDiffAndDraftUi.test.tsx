@@ -658,6 +658,18 @@ describe('CanvasDiffOverlay, DraftReviewDrawer & Topbar Draft UI', () => {
     expect(resolvedHtml).toContain('data-slot="draft-merge-button"');
     expect(resolvedHtml).not.toMatch(/<button[^>]*data-slot="draft-merge-button"[^>]*disabled=""/);
 
+    const versionHtml = renderToStaticMarkup(
+      React.createElement(DraftReviewDrawer, {
+        open: true, mode: 'version', activeDraft: draftDetail, diffResult,
+        selectedShapeIds: selectedAll, conflictResolutions: {}, canReview: true, t: messages.en,
+        onToggleShapeIncluded: () => {}, onToggleAllShapes: () => {}, onResolveConflict: () => {},
+        onFocusShape: () => {}, onMerge: () => {}, onExit: () => {}, onRestoreVersion: () => {},
+      }),
+    );
+    expect(versionHtml).toContain('Restore entire board');
+    expect(versionHtml).not.toContain('type="checkbox"');
+    expect(versionHtml).not.toContain(messages.en.draftSelectedCount(selectedAll.size, diffResult.items.length));
+
     // Viewer / readOnly reviewer sees read-only notice and no mutating Merge button
     const viewerHtml = renderToStaticMarkup(
       React.createElement(DraftReviewDrawer, {

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import type { ShareLinkRole } from '../src/types/collaboration';
+import { makeRectShape } from './helpers/rectangle';
 import type { BoardShape } from '../src/types';
 
 type SeedResponse = {
@@ -140,29 +141,6 @@ async function drawRectangle(
   await page.mouse.down();
   await page.mouse.move(box.x + to.x, box.y + to.y, { steps: 6 });
   await page.mouse.up();
-}
-
-function makeRectShape(
-  id: string,
-  overrides: Partial<Extract<BoardShape, { type: 'rectangle' }>> = {},
-): Extract<BoardShape, { type: 'rectangle' }> {
-  return {
-    id,
-    type: 'rectangle',
-    x: 40,
-    y: 40,
-    width: 180,
-    height: 100,
-    fill: '#e0f2fe',
-    stroke: '#0284c7',
-    strokeWidth: 2,
-    opacity: 1,
-    text: id,
-    textColor: '#0f172a',
-    fontFamily: 'Inter',
-    fontSize: 16,
-    ...overrides,
-  };
 }
 
 async function callMcpTool(
@@ -836,6 +814,14 @@ test.describe('Phase 2 Human-AI Collaboration Harness E2E (AC-12 ~ AC-16, AC-20)
       const diffBanner = alice.page.locator('[data-slot="draft-review-banner"]');
       await expect(diffBanner).toBeVisible({ timeout: 10_000 });
       await expect(diffBanner).toContainText('Initial Seed');
+
+      const versionOverlay = alice.page.locator('[data-slot="canvas-diff-overlay"]');
+      await expect(versionOverlay).toHaveAccessibleName('Version Diff Preview');
+      await alice.page.locator('[data-slot="diff-status-badge"]').first().click();
+      await expect(alice.page.locator('[data-slot="diff-comparison-popover"]')).toBeVisible();
+      await expect(alice.page.locator('[data-slot="diff-card-keep-button"]')).toHaveCount(0);
+      await expect(alice.page.locator('[data-slot="diff-card-reject-button"]')).toHaveCount(0);
+      await expect(alice.page.getByRole('button', { name: 'Restore entire board' })).toBeVisible();
 
       // AC-20 Keyboard Accessibility: Escape cleanly exits diff preview mode.
       await alice.page.keyboard.press('Escape');

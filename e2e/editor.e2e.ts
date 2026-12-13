@@ -20,6 +20,28 @@ test('opens the real editor without Clerk and without page errors', async ({ pag
   expect(errors).toEqual([]);
 });
 
+test('board search selects the matched sticky and keeps it editable with the keyboard', async ({ page }) => {
+  const { errors } = await openEditor(page);
+  const canvas = page.getByRole('region', { name: 'Whiteboard canvas' });
+  const before = await exportBoardJson(page);
+  const sticky = before.shapes.find(shape => shape.id === 'sticky-1');
+  if (sticky?.type !== 'sticky') throw new Error('Expected the kickoff sticky on the seed board');
+
+  await canvas.press('Control+k');
+  const palette = page.getByRole('dialog', { name: 'Command palette' });
+  await palette.getByRole('textbox').fill('owners kickoff');
+  await expect(palette.getByRole('button', { name: /Kickoff/ })).toBeVisible();
+  await palette.getByRole('textbox').press('Enter');
+  await expect(palette).toHaveCount(0);
+
+  await canvas.press('ArrowRight');
+  const after = await exportBoardJson(page);
+  expect(after.shapes.find(shape => shape.id === sticky.id)).toMatchObject({ x: sticky.x + 1, y: sticky.y });
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  expect((await exportBoardJson(page)).shapes).toEqual(before.shapes);
+  expect(errors).toEqual([]);
+});
+
 test('a cold landing page can open a template with its paired article', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('link', { name: 'Open workspace', exact: true }).press('Control+k');

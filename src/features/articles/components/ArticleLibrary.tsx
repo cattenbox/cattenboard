@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useProjectList } from '@/features/home/useProjectList';
 import { LoadMore } from '@/features/home/components/LoadMore';
 import { SignedIn, SignedOut, UserButton } from '@clerk/clerk-react';
@@ -108,7 +109,9 @@ function WorkspaceArticlesSwitcher({
 
 export function ArticleLibrary(props: ArticleLibraryProps) {
   const { authEnabled, language, onBack, onLanguageChange, t } = props;
-  const resolvedArticleId = props.articleId || createArticleId();
+  const { workspaceId } = useAppContext();
+  const [newArticleId] = useState(createArticleId);
+  const resolvedArticleId = props.articleId || newArticleId;
 
   if (!authEnabled) {
     return (
@@ -189,6 +192,7 @@ export function ArticleLibrary(props: ArticleLibraryProps) {
                 </header>
                 <div className={subpageContentClassName}>
                   <ArticleEditor
+                    key={JSON.stringify([workspaceId, props.boardOwnerId, props.boardId, resolvedArticleId])}
                     articleId={resolvedArticleId}
                     boardId={props.boardId}
                     boardOwnerId={props.boardOwnerId}

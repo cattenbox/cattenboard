@@ -1,6 +1,6 @@
 # Cattenbox engineering review and optimization roadmap
 
-Reviewed on 2026-12-12 against `main` at `a6e98d5`. The build and workspace changes landed in [PR #80](https://github.com/cattenbox/cattenboard/pull/80). The drag and snap changes landed in [PR #81](https://github.com/cattenbox/cattenboard/pull/81). List and initial route optimizations landed in [PR #82](https://github.com/cattenbox/cattenboard/pull/82). This revision covers collaboration recovery and AI job accounting. The next priority is to split MCP routes by tool family.
+Reviewed on 2026-12-12 against `main` at `a6e98d5`. The build and workspace changes landed in [PR #80](https://github.com/cattenbox/cattenboard/pull/80). The drag and snap changes landed in [PR #81](https://github.com/cattenbox/cattenboard/pull/81). List and initial route optimizations landed in [PR #82](https://github.com/cattenbox/cattenboard/pull/82). Commit `82afb82` covers collaboration recovery and AI job accounting. The [Phase 4 changes](#phase-4--follow-up-work) cover the remaining engineering priority and three navigation and sync improvements. The [Chrome checks](#chrome-regression-checks) cover search, article navigation, synchronization and version previews.
 
 The original review and estimates follow. The [workspace](#application-shell-and-route-loading), [route payload](#initial-route-payloads), [drag](#canvas-dragging-and-snapping), [list](#board-and-article-lists), [multiplayer](#multiplayer-editing) and [AI job](#ai-jobs-and-accounting) sections record subsequent changes, regression checks and measurements.
 
@@ -146,7 +146,7 @@ Mousemove durations cover 32 events per version and size, measured from window c
 
 - [Snap tests](../tests/alignmentSnap.test.ts) and [drag tests](../tests/dragAlignment.test.ts) cover edge priority, guide spans, zoom, modifiers, frame children, rotation, article layout and target order. Two in-memory Yjs stores exercise peer moves, additions and deletions during a local preview.
 - A separate comparison against `a0c2ffc` produced identical offsets and ordered guides for 20,000 generated inputs. Chrome checks covered single and group drops, undo and redo. Live multiplayer sessions were outside this comparison.
-- Bun passed 928 tests across 132 files. The production build and frontend, server, worker, editor and canvas type checks passed. The full `tsconfig.e2e.json` check reported the same 41 errors in five unrelated test files on both revisions.
+- Bun passed 928 tests across 132 files. The production build and frontend, server, worker, editor and canvas type checks passed. The full `tsconfig.e2e.json` check reported the same 41 errors in five unrelated test files on both revisions. [Phase 4](#phase-4--follow-up-work) fixes these fixtures and adds the check to CI.
 
 ### Board and article lists
 
@@ -241,6 +241,47 @@ These checks used simulated worker and model responses. Object storage sits outs
 
 ## Phase 4 — Follow-up work
 
-Split [MCP routes](../server/routes/mcp.ts) by tool family while keeping authorization, validation and draft policy consistent. Extract [article editor](../src/features/articles/components/ArticleEditor.tsx) features behind independently testable boundaries. Protect tool schemas, draft review, undo history and collaborative editing with regression tests.
+### MCP and article editing
 
-For product work, prioritize direct navigation between linked boards and articles, visible offline and sync status, and easier navigation on large boards. Evaluate selection-scoped AI edits, partial version recovery and mobile review workflows against observed user friction. Reassess broader features such as template libraries and presentation mode after the core workflows have measurable baselines.
+The [MCP route](../server/routes/mcp.ts) handles HTTP, authentication and JSON-RPC. The [registry](../server/routes/mcp/registry.ts) builds the published catalog and dispatch table from five families covering workspace search, boards, articles, drafts and inspection. It rejects duplicate names and checks workspace scope before invoking a handler. [Access checks](../server/routes/mcp/access.ts) and draft policy remain shared.
+
+All 14 serialized tool definitions matched the catalog from `82afb82` byte for byte, including order. A missing arguments object still defaults to an empty object. Explicit `null`, arrays and strings now return invalid parameters (`-32602`). The [protocol](../tests/mcpServer.test.ts) and [draft](../tests/mcpDraftTools.test.ts) tests cover malformed calls, token scope, review and publication.
+
+The [article editor](../src/features/articles/components/ArticleEditor.tsx) delegates [document loading and saving](../src/features/articles/useArticleDocument.ts), [extension setup](../src/features/articles/articleEditorSetup.ts), [AI actions](../src/features/articles/useArticleAssistant.ts) and [slash commands](../src/features/articles/useArticleSlashMenu.ts). [Session tests](../tests/articleSession.test.ts) check that undo stops at the loaded content, Yjs owns collaborative history, and late sync and generated text cannot update a closed article.
+
+### Navigation and sync
+
+- **Linked boards** — A full-page article offers a return action when it has a source board. It saves pending changes before leaving. A failed save or a newer edit keeps the article open. [Board links](../src/features/articles/articleLink.ts) carry owner and share parameters only to the matching source board.
+- **Sync state** — The [status indicator](../src/components/collaboration/ConnectionStatusPill.tsx) tracks pending board and article writes even when connected. The offline message asks users to keep the tab open. The [multiplayer tests](../tests/multiplayerFullStack.test.ts) cover a pending article write with a delayed acknowledgement.
+- **Large boards** — Open the [command palette](../src/components/CommandPalette.tsx) with Cmd+K or Ctrl+K and type words from a label, title or excerpt. Choosing a result centers and selects the object. [Local search](../src/features/board/boardSearch.ts) indexes visible text when a query is present, excludes asset URLs and IDs, and shows up to 12 results. Exact matches come first, followed by prefixes and then matches containing all words.
+
+The [large-board case](../tests/boardNavigation.test.ts) places an exact match after 10,000 prefix matches. With Bun 1.4.5, five warm-ups and 50 measured iterations, index construction took 0.74 ms at the median and 1.06 ms at p95. Searching for `map` took 0.05 ms and 0.36 ms respectively. These local timings exclude rendering, network requests and viewport movement.
+
+### Product assessment
+
+| Workflow | Evidence and recommendation |
+| --- | --- |
+| Selection-scoped AI | The board supports clustering selected items. Article rewrites check the selected text again before applying a result. Track rejected previews and edits made while waiting before expanding direct edits. |
+| Partial version recovery | The [restore service](../server/boardVersions.ts) saves a checkpoint and restores a whole board. The [review drawer](../src/components/collaboration/DraftReviewDrawer.tsx) states the restore scope. Both the drawer and the [canvas comparison](../src/components/collaboration/CanvasDiffOverlay.tsx) reserve selection controls for drafts. Investigate recovery requests involving individual objects before adding a partial restore. Any trial needs to cover frame children, connector endpoints and concurrent edits. |
+| Mobile review | [Compact review tests](../tests/mobilePadWave2.test.tsx) cover the sheet sizes, filters and full-board restore label. Check tap targets and the path from preview to approval on a real phone before changing the layout. |
+| Templates and presentation | The [template gallery](../src/features/templates/TemplateGalleryModal.tsx) and [presentation controls](../src/features/board/components/PresentationOverlay.tsx) already exist. Measure time to the first useful edit and the share of presentations reaching a second frame before extending these workflows. |
+
+The assessment uses code and local regression cases. Production usage and physical device behavior remain unmeasured.
+
+### Verification on 2026-12-13
+
+- Bun 1.4.5 passed 982 tests across 137 files with `TEST_PROJECT_LISTS=1` and `TEST_AI_JOBS=1` against a migrated, disposable PostgreSQL database.
+- Frontend, server, worker and E2E TypeScript checks passed. The [shared rectangle fixture](../e2e/helpers/rectangle.ts) and missing opacity values resolve the 41 earlier errors. [CI](../.github/workflows/ci.yml) now checks the complete E2E project.
+- Production builds with and without Clerk passed all five route payload budgets. Vite still warns about the 534 kB minified editor chunk.
+
+#### Chrome regression checks
+
+The Codex Chrome extension drove the local development app in an existing Chrome profile. The no-login build used seed boards. Collaboration used the [in-memory test server](../e2e/helpers/collabTestServer.ts), test identities and a local substitute for the article library's Clerk controls. These were targeted browser checks. The complete Playwright suite, production authentication and physical mobile devices were outside this run.
+
+| Scenario | Result |
+| --- | --- |
+| [Board search](../e2e/editor.e2e.ts) | Reversed Chinese and English search terms selected the expected sticky. Searching centered it without creating an undo entry. ArrowRight moved it one canvas unit. Undo restored the original minimap geometry. |
+| Article editing | A new template opened its paired article. Undo stopped at the loaded content. Redo and an immediate close and reopen preserved both the edited text and title. |
+| Linked board | A simulated HTTP 503 kept the dirty article open. Editing during a delayed save also prevented navigation. The newer title survived reload. A successful return kept the original board and owner, and the split editor showed the latest title. |
+| Collaboration | Holding acknowledgements kept the indicator pending for both a board edit and an article-only edit. An edit made during a WebSocket interruption appeared once after reconnect and reload. Two tabs shared changes and each could undo its own input independently. |
+| [Version and draft review](../e2e/aiHarnessDraft.e2e.ts) | Chrome exposed draft actions in a historical comparison popover. After the fix, desktop and 390 × 844 previews showed the full-board restore action without per-item controls. Rejecting and reselecting a draft item changed the count from one to zero and back. No restore or merge was performed. |

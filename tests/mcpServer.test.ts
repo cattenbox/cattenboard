@@ -143,6 +143,46 @@ describe('POST /mcp Streamable HTTP JSON-RPC 2.0 server', () => {
     ]);
   });
 
+  test('invalid arguments never dispatch a tool, while an omitted object permits a listing', async () => {
+    const { callRpc } = await createTestMcpClient();
+    const call = (name: string, args?: unknown) => ({
+      jsonrpc: '2.0', id: name, method: 'tools/call', params: { name, arguments: args },
+    });
+    const batch = await callRpc([
+      call('list_boards', []), call('list_articles', 'all'), call('search_workspace', null),
+      call('constructor'), call('__proto__'), call('list_boards'),
+    ]);
+    const replies = (await batch.json()) as Array<{ id: string; error?: { code: number }; result?: unknown }>;
+    expect(replies.slice(0, 5).map(r => r.error?.code)).toEqual([-32602, -32602, -32602, -32602, -32602]);
+    expect(replies[5].result).toMatchObject({ structuredContent: { boards: [] } });
+  });
+
+  test('every advertised tool enforces the same token scope before accessing a different workspace', async () => {
+    const { callRpc } = await createTestMcpClient();
+    const res = await callRpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    const { result } = (await res.json()) as {
+      result: { tools: Array<{ name: string; inputSchema: { properties: object; required?: string[] } }> };
+    };
+    const names = result.tools.map(tool => tool.name);
+    expect(new Set(names).size).toBe(14);
+    for (const tool of result.tools) {
+      for (const required of tool.inputSchema.required ?? []) {
+        expect(Object.hasOwn(tool.inputSchema.properties, required)).toBe(true);
+      }
+    }
+    const batch = await callRpc(names.map(name => ({
+      jsonrpc: '2.0', id: name, method: 'tools/call', params: { name, arguments: { boardOwnerId: 'foreign' } },
+    })));
+    const replies = (await batch.json()) as Array<{
+      id: string; result: { isError: boolean; content: Array<{ text: string }> };
+    }>;
+    expect(replies.map(reply => reply.id)).toEqual(names);
+    for (const { result } of replies) {
+      expect(result.isError).toBe(true);
+      expect(JSON.parse(result.content[0].text).error).toContain('Forbidden');
+    }
+  });
+
   test('executes all 8 workspace, board, and article MCP tools end-to-end', async () => {
     const { callRpc } = await createTestMcpClient();
 
