@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useRealtimeRunWithStreams } from '@trigger.dev/react-hooks';
 import {
-  AI_JOB_COMMITTED_MODES,
+  isAiJobCommittedMode,
   AI_JOB_STEP_CODES,
   isAiJobStatus,
   isAiJobTaskType,
+  isStaleAiJobUpdate,
   isTerminalAiJobStatus,
   type AiJobCommittedMode,
   type AiJobMetadataProgress,
@@ -64,13 +65,6 @@ export type UseAiJobStreamResult = {
 
 function isAiJobStepCode(value: unknown): value is AiJobStepCode {
   return typeof value === 'string' && (AI_JOB_STEP_CODES as readonly string[]).includes(value);
-}
-
-function isAiJobCommittedMode(value: unknown): value is AiJobCommittedMode {
-  return (
-    typeof value === 'string' &&
-    (AI_JOB_COMMITTED_MODES as readonly string[]).includes(value)
-  );
 }
 
 export function isTriggerTerminalRunStatus(status: unknown): boolean {
@@ -187,20 +181,8 @@ function shouldApplyLiveProgress(
   job: AiJobPublicSummary,
   progress: AiJobMetadataProgress | null | undefined,
 ): progress is AiJobMetadataProgress {
-  if (!progress) return false;
-  // Authoritative terminal status from whiteboard-api always wins.
-  if (isTerminalAiJobStatus(job.status)) return false;
-  // Never let stale metadata from an earlier revision round overwrite a newer reject/resume round.
-  if (progress.revisionRound < job.revisionCount) return false;
-  // Same round: avoid regressing a running job back to queued.
-  if (
-    progress.revisionRound === job.revisionCount &&
-    job.status === 'running' &&
-    progress.status === 'queued'
-  ) {
-    return false;
-  }
-  return true;
+  return Boolean(progress && progress.jobId === job.jobId &&
+    !isStaleAiJobUpdate(job, progress.status, progress.revisionRound, progress.step));
 }
 
 export function mapAiJobToCapsuleItem(
@@ -226,7 +208,8 @@ export function mapAiJobToCapsuleItem(
   let stepCode: string | undefined = effectiveProgress?.stepCode;
   let stepLabel: string | undefined = effectiveProgress?.stepMessage?.trim() || undefined;
 
-  if (!stepCode && !stepLabel) {
+  // Older terminal rows can retain the last in-flight label. Let the capsule localize the final status.
+  if (!stepCode && !stepLabel && !isTerminalAiJobStatus(status)) {
     const rawStepLabel = job.stepLabel?.trim();
     if (rawStepLabel) {
       if (isAiJobStepCode(rawStepLabel)) {

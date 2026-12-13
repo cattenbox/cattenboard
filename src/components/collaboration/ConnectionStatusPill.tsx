@@ -1,5 +1,4 @@
 import { CheckCircle2, Loader2, WifiOff } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
 import type { Messages } from '@/i18n';
 import { cn } from '@/lib/utils';
 
@@ -12,9 +11,7 @@ export type CollaborationConnectionStatus =
 export type ConnectionStatusPillProps = {
   /** Current real-time collaboration connection status. */
   status: CollaborationConnectionStatus;
-  /** How long the green "Synced" confirmation stays visible after reconnecting (ms). Defaults to 2000. */
-  syncedFlashDurationMs?: number;
-  /** Optional override to force displaying the transient "Synced" pill (useful for previews/tests). */
+  /** The provider controls this flash after replay and write confirmation. */
   showSyncedFlash?: boolean;
   t: Messages;
   className?: string;
@@ -22,41 +19,12 @@ export type ConnectionStatusPillProps = {
 
 export function ConnectionStatusPill({
   status,
-  syncedFlashDurationMs = 2000,
   showSyncedFlash = false,
   t,
   className,
 }: ConnectionStatusPillProps) {
-  const previousStatusRef = useRef<CollaborationConnectionStatus>(status);
-  const [recentlySynced, setRecentlySynced] = useState(showSyncedFlash);
-
-  useEffect(() => {
-    if (showSyncedFlash) {
-      setRecentlySynced(true);
-      return;
-    }
-
-    const previous = previousStatusRef.current;
-    previousStatusRef.current = status;
-
-    if (status === 'connected' && (previous === 'reconnecting' || previous === 'offline')) {
-      setRecentlySynced(true);
-      const timer = setTimeout(() => {
-        setRecentlySynced(false);
-      }, syncedFlashDurationMs);
-      return () => clearTimeout(timer);
-    }
-
-    if (status !== 'connected') {
-      setRecentlySynced(false);
-    }
-  }, [status, syncedFlashDurationMs, showSyncedFlash]);
-
-  if (status === 'connected' && !recentlySynced) {
-    return null;
-  }
-
-  if (status === 'connected' && recentlySynced) {
+  if (status === 'connected') {
+    if (!showSyncedFlash) return null;
     return (
       <div
         role="status"

@@ -262,6 +262,8 @@ export function isCollabFrameType(byte: number): byte is CollabFrameTypeValue {
 
 export type SessionReadyControlEvent = {
   type: 'session_ready';
+  /** Client updates may append a varUint write ID after the length-prefixed Yjs payload. */
+  supportsWriteReceipts?: boolean;
   boardId: string;
   boardOwnerId: string;
   role: BoardRole;
@@ -282,6 +284,14 @@ export type SessionReadyControlEvent = {
 
 export type RoomStateControlEvent = Omit<SessionReadyControlEvent, 'type'> & {
   type: 'room_state';
+};
+
+// Private to the sending socket. A receipt covers this document through writeId,
+// including deletion-only edits that do not advance a Yjs state vector.
+export type WritePersistedControlEvent = {
+  type: 'write_persisted';
+  writeId: number;
+  articleId?: string;
 };
 
 export type BoardSavedControlEvent = {
@@ -411,6 +421,7 @@ export type CollabControlEvent =
   | SessionReadyControlEvent
   | RoomStateControlEvent
   | BoardSavedControlEvent
+  | WritePersistedControlEvent
   | CommentControlEvent
   | PermissionChangedControlEvent
   | AccessRevokedControlEvent

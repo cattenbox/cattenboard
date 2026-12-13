@@ -128,6 +128,93 @@ async function waitForCondition(
 }
 
 describe('AC-DW-01: Step checkpoint prevents OpenRouter re-burn on Step 3 retry', () => {
+  test('a retry after completion returns the recorded result without running the model or opening a waitpoint', async () => {
+    const resultRef = { committedMode: 'draft', draftId: 'draft-1', reviewOutcome: 'merged' };
+    const context = createBaseContext({ status: 'completed', draftId: 'draft-1', revisionCount: 1 });
+    const progress: string[] = [];
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected work on a finished job'); };
+    const result = await executeBoardAiGenerateWorkflow({
+      jobId: context.jobId, ownerId: context.ownerId, userId: context.userId,
+      workspaceId: 'default', projectId: 'default', boardId: 'board_1', prompt: 'Orders',
+    }, {
+      fetchJobContext: async () => ({ ...context, job: { resultRef } }),
+      updateProgress: async event => { progress.push(event.status); },
+      commitJobResult: unexpected, callLlmComplete: unexpected,
+      callLlmGenerateImage: unexpected, createWaitpointToken: unexpected,
+    });
+    expect(result.status).toBe('completed');
+    expect(result.roundsExecuted).toBe(2);
+    expect(result.resultRef).toEqual(resultRef);
+    expect(progress).not.toContain('running');
+  });
+
+  test('a retry at review waits on the same key and generates only the requested revision', async () => {
+    const context = createBaseContext({ status: 'waiting_review', draftId: 'draft-1' });
+    const keys: string[] = [];
+    const generated: number[] = [];
+    const commits: number[] = [];
+    const result = await executeBoardAiGenerateWorkflow({
+      jobId: context.jobId, ownerId: context.ownerId, userId: context.userId,
+      workspaceId: 'default', projectId: 'default', boardId: 'board_1', prompt: 'Orders',
+    }, {
+      fetchJobContext: async () => ({
+        ...context, job: { revisionCount: 0, resultRef: { committedMode: 'draft' } },
+      }),
+      createWaitpointToken: async ({ idempotencyKey }) => {
+        keys.push(idempotencyKey);
+        const first = keys.length === 1;
+        return {
+          tokenId: idempotencyKey,
+          waitForDecision: async () => first
+            ? { ok: true, output: { action: 'revise', reviewNote: 'Add a reader', actorUserId: context.userId } }
+            : { ok: true, output: { action: 'merged', actorUserId: context.userId } },
+        };
+      },
+      callLlmComplete: async params => {
+        generated.push(params.round);
+        if (params.round === 1) expect(JSON.stringify(params.messages)).toContain('Add a reader');
+        return { content: REVISED_FLOWCHART_JSON, model: 'test' };
+      },
+      callLlmGenerateImage: async () => { throw new Error('unused'); },
+      commitJobResult: async (_jobId, body) => {
+        commits.push(body.round);
+        return { ok: true, status: 'waiting_review', committedMode: 'draft', draftId: context.draftId };
+      },
+    });
+    expect(keys).toEqual([`review:${context.jobId}:r0`, `review:${context.jobId}:r1`]);
+    expect(generated).toEqual([1]);
+    expect(commits).toEqual([1]);
+    expect(result.reviewOutcome).toBe('merged');
+  });
+
+  test('cancellation during generation stops before the commit callback', async () => {
+    const context = createBaseContext({ preferDraft: false });
+    let canceled = false;
+    let commits = 0;
+    const execution = executeBoardAiGenerateWorkflow({
+      jobId: context.jobId, ownerId: context.ownerId, userId: context.userId,
+      workspaceId: 'default', projectId: 'default', boardId: 'board_1', prompt: 'Orders',
+    }, {
+      fetchJobContext: async () => context,
+      isCanceled: () => canceled,
+      createWaitpointToken: async () => ({
+        tokenId: 'unused',
+        waitForDecision: async () => { throw new Error('unused'); },
+      }),
+      callLlmComplete: async () => {
+        canceled = true;
+        return { content: VALID_FLOWCHART_JSON, model: 'test' };
+      },
+      commitJobResult: async () => {
+        commits++;
+        return { ok: true, status: 'completed', committedMode: 'direct' };
+      },
+      callLlmGenerateImage: async () => { throw new Error('unused'); },
+    });
+    await expect(execution).rejects.toBeInstanceOf(AbortTaskRunError);
+    expect(commits).toBe(0);
+  });
+
   test('retries transient 503 commit failure in board-ai-generate without calling OpenRouter twice and repairs overlapping shapes', async () => {
     const dispatcher = new LocalAsyncJobDispatcher({ useGlobalRegistry: false });
 

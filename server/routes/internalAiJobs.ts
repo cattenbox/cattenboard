@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import * as Sentry from '@sentry/bun';
 import { and, eq, sql } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
@@ -16,6 +15,8 @@ import {
 } from '../../shared/aiJobs';
 import type { ArticleDraftDiffEntry } from '../../shared/collaboration';
 import {
+  createAiJobService,
+  createPostgresAiJobRepository,
   serializeAiJobPublicSummary,
   withAiJobLock,
   type AiJobRecord,
@@ -23,7 +24,10 @@ import {
 } from '../aiJobs';
 import { resolveAssetType, type AssetType } from '../assetTypes';
 import {
+  createBoardDraftService,
+  createDrizzleBoardDraftRepository,
   defaultBoardDraftService,
+  serializeBoardDraftSummary,
   normalizeArticleDraftDiffs,
   type BoardDraftService,
 } from '../boardDrafts';
@@ -66,6 +70,7 @@ import {
   normalizeAssetId,
   normalizeBoardId,
 } from '../lib/validation';
+import { restoreReviewableDraft } from '../jobs/recoverDraft';
 import { logger } from '../logger';
 import { isStorageEnabled, publicUrl, storageKeyForAsset, uploadAsset } from '../storage';
 
@@ -137,8 +142,21 @@ const ALLOWED_REMOTE_IMAGE_TYPES: Record<string, AssetType> = {
   'image/webp': { kind: 'image', mimeType: 'image/webp', extension: 'webp' },
 };
 
-async function defaultInternalSaveBoard(input: SaveBoardInput): Promise<SaveBoardResult> {
-  return withSystemRlsContext(async (tx) => {
+type JobOutput = {
+  committedMode: AiJobCommittedMode;
+  resultRef: Record<string, unknown>;
+  draftId?: string;
+  waitpointTokenId?: string | null;
+  activeDraftCount?: number;
+  afterCommit?: () => void | Promise<void>;
+};
+
+function runOutputWrite<T>(tx: typeof db | undefined, write: (database: typeof db) => Promise<T>) {
+  return tx ? write(tx) : withSystemRlsContext(transaction => write(transaction as unknown as typeof db));
+}
+
+async function defaultInternalSaveBoard(input: SaveBoardInput, transaction?: typeof db): Promise<SaveBoardResult> {
+  return runOutputWrite(transaction, async (tx) => {
     const now = new Date();
     await tx
       .insert(projects)
@@ -150,7 +168,7 @@ async function defaultInternalSaveBoard(input: SaveBoardInput): Promise<SaveBoar
         updatedAt: now,
       })
       .onConflictDoNothing();
-    const txSaver = createBoardSaver(tx as unknown as typeof db, {
+    const txSaver = createBoardSaver(tx, {
       onSaved: async () => {},
     });
     return txSaver(input);
@@ -221,8 +239,8 @@ async function defaultLoadBoardFromDb(
   });
 }
 
-async function defaultUpsertInternalArticle(input: InternalArticleUpsertInput): Promise<void> {
-  await withSystemRlsContext(async (tx) => {
+async function defaultUpsertInternalArticle(input: InternalArticleUpsertInput, transaction?: typeof db): Promise<void> {
+  await runOutputWrite(transaction, async (tx) => {
     await tx
       .insert(projects)
       .values({
@@ -264,8 +282,8 @@ async function defaultUpsertInternalArticle(input: InternalArticleUpsertInput): 
   });
 }
 
-async function defaultInsertInternalAsset(input: InternalAssetInsertInput): Promise<void> {
-  await withSystemRlsContext(async (tx) => {
+async function defaultInsertInternalAsset(input: InternalAssetInsertInput, transaction?: typeof db): Promise<void> {
+  await runOutputWrite(transaction, async (tx) => {
     await tx.insert(assets).values({
       userId: input.userId,
       assetId: input.assetId,
@@ -763,6 +781,26 @@ async function fetchSafeRemoteImageBytes(
   return { ok: false, status: 400, error: 'Too many redirects while fetching image' };
 }
 
+function cachedCommitResponse(job: AiJobRecord): InternalJobCommitResponse {
+  const cachedMode =
+    (typeof job.resultRef?.committedMode === 'string'
+      ? (job.resultRef.committedMode as AiJobCommittedMode)
+      : null) ?? (job.draftId ? 'draft' : 'direct');
+  const activeDraftCount =
+    typeof job.resultRef?.activeDraftCount === 'number'
+      ? job.resultRef.activeDraftCount
+      : undefined;
+  return {
+    ok: true,
+    deduplicated: true,
+    committedMode: cachedMode,
+    status: job.status,
+    draftId: job.draftId,
+    ...(activeDraftCount !== undefined ? { activeDraftCount } : {}),
+    resultRef: job.resultRef,
+  };
+}
+
 export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) {
   const service = deps.aiJobService ?? defaultAiJobService;
   const draftService = deps.draftService ?? defaultBoardDraftService;
@@ -1019,6 +1057,7 @@ export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) 
 
       const updated = await service.updateJobProgress(jobId, {
         status: isAiJobStatus(body.status) ? body.status : 'running',
+        revisionRound: typeof body.revisionRound === 'number' ? body.revisionRound : 0,
         ...(typeof body.currentStep === 'number' && Number.isFinite(body.currentStep)
           ? { currentStep: Math.max(0, Math.floor(body.currentStep)) }
           : {}),
@@ -1075,24 +1114,24 @@ export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) 
 
         // 1. Exact commitKey idempotent replay check: never double-create Drafts or double-apply shapes.
         if (job.lastCommitKey === commitKey) {
-          const cachedMode =
-            (typeof job.resultRef?.committedMode === 'string'
-              ? (job.resultRef.committedMode as AiJobCommittedMode)
-              : null) ?? (job.draftId ? 'draft' : 'direct');
-          const activeDraftCount =
-            typeof job.resultRef?.activeDraftCount === 'number'
-              ? job.resultRef.activeDraftCount
-              : undefined;
-          const cachedResponse: InternalJobCommitResponse = {
-            ok: true,
-            deduplicated: true,
-            committedMode: cachedMode,
-            status: job.status,
-            draftId: job.draftId,
-            ...(activeDraftCount !== undefined ? { activeDraftCount } : {}),
-            resultRef: job.resultRef,
-          };
-          return context.json(cachedResponse);
+          return context.json(cachedCommitResponse(job));
+        }
+
+        const round = body.round ?? job.revisionCount;
+        const committedRound =
+          typeof job.stepArtifacts?.committedRound === 'number' &&
+          Number.isFinite(job.stepArtifacts.committedRound)
+            ? Math.floor(job.stepArtifacts.committedRound)
+            : -1;
+        if (round < committedRound) {
+          return context.json(
+            { error: 'stale_commit_round', committedRound, round },
+            409,
+          );
+        }
+
+        if (!Number.isSafeInteger(round) || round !== job.revisionCount) {
+          return context.json({ error: 'unexpected_commit_round', expected: job.revisionCount, round }, 409);
         }
 
         // 2. Handle terminal Waitpoint timeout/completion callback (e.g. 7d waitpoint_expired).
@@ -1117,14 +1156,22 @@ export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) 
               409,
             );
           }
-          const closed = await service.completeWaitpointTerminal(job.jobId, body.reviewOutcome);
+          if (job.status !== 'waiting_review' || !job.draftId || (body.draftId && body.draftId !== job.draftId)) {
+            return context.json({ error: 'review_not_pending' }, 409);
+          }
+          // Another API instance can accept a revision between the read and the row lock.
+          const closed = await service.completeWaitpointTerminal(job.jobId, body.reviewOutcome, round);
+          if (closed?.status !== 'completed' || closed.revisionCount !== round ||
+              closed.resultRef?.reviewOutcome !== body.reviewOutcome) {
+            return context.json({ error: 'review_not_pending' }, 409);
+          }
           return context.json({
             ok: true,
             deduplicated: false,
             committedMode: 'draft' as AiJobCommittedMode,
-            status: closed?.status ?? 'completed',
-            draftId: closed?.draftId ?? job.draftId,
-            resultRef: closed?.resultRef ?? job.resultRef,
+            status: closed.status,
+            draftId: closed.draftId,
+            resultRef: closed.resultRef,
           } satisfies InternalJobCommitResponse);
         }
 
@@ -1136,24 +1183,8 @@ export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) 
           );
         }
 
-        // 4. Round monotonicity & per-round cached idempotency check.
-        const round =
-          typeof body.round === 'number' && Number.isFinite(body.round)
-            ? Math.floor(body.round)
-            : job.revisionCount;
-        const committedRound =
-          typeof job.stepArtifacts?.committedRound === 'number' &&
-          Number.isFinite(job.stepArtifacts.committedRound)
-            ? Math.floor(job.stepArtifacts.committedRound)
-            : -1;
+        // 4. Replay an output already committed in this round.
         const existingCommitsByRound = asObject(job.stepArtifacts?.commitsByRound) ?? {};
-
-        if (round < committedRound) {
-          return context.json(
-            { error: 'stale_commit_round', committedRound, round },
-            409,
-          );
-        }
 
         const cachedForRound = asObject(existingCommitsByRound[String(round)]);
         if (cachedForRound) {
@@ -1194,12 +1225,6 @@ export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) 
           body.stepArtifacts && typeof body.stepArtifacts === 'object' && !Array.isArray(body.stepArtifacts)
             ? (body.stepArtifacts as Record<string, unknown>)
             : null;
-        if (extraStepArtifacts) {
-          await service.updateJobProgress(job.jobId, {
-            stepArtifactsPatch: extraStepArtifacts,
-          });
-        }
-
         const buildRoundArtifactsPatch = (entry: {
           committedMode: AiJobCommittedMode;
           status: AiJobRecord['status'];
@@ -1226,6 +1251,49 @@ export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) 
         const kind: AiJobTaskType = isAiJobTaskType(body.kind) ? body.kind : job.taskType;
         const payload = asObject(body.payload) ?? {};
         const now = getNow();
+
+        // Keep output rows, the result reference and the replay key in one transaction.
+        // Uploads happen before the lock. Room events and version checkpoints run after commit.
+        const commitOutput = async (
+          write: (tx: typeof db | undefined, jobs: AiJobService) => Promise<JobOutput | Response>,
+        ) => {
+          const persist = async (current: AiJobRecord, tx?: typeof db) => {
+            if (current.lastCommitKey === commitKey) return { response: context.json(cachedCommitResponse(current)) };
+            if (isTerminalAiJobStatus(current.status) || current.revisionCount !== round ||
+                current.lastCommitKey !== job.lastCommitKey || current.draftId !== job.draftId) {
+              return { response: context.json({ ok: false, status: current.status, error: 'job_changed' }, 409) };
+            }
+            const jobs = tx ? createAiJobService(createPostgresAiJobRepository(tx), { now: getNow }) : service;
+            const output = await write(tx, jobs);
+            if (output instanceof Response) return { response: output };
+
+            const { committedMode, resultRef, activeDraftCount, afterCommit } = output;
+            const status = output.waitpointTokenId ? 'waiting_review' : 'completed';
+            const draftId = output.draftId ?? null;
+            const recorded = await jobs.recordJobCommit(job.jobId, {
+              commitKey, status, draftId, waitpointTokenId: output.waitpointTokenId ?? null,
+              resultRef, stepLabel: status,
+              stepArtifactsPatch: {
+                ...extraStepArtifacts,
+                ...buildRoundArtifactsPatch({ committedMode, status, draftId, activeDraftCount, resultRef }),
+              },
+              ...(status === 'completed' ? { completedAt: now } : {}),
+            });
+            if (!recorded.job || recorded.job.lastCommitKey !== commitKey) {
+              throw new Error('Failed to record AI job output');
+            }
+            const response: InternalJobCommitResponse = {
+              ok: true, deduplicated: recorded.deduplicated, committedMode,
+              status: recorded.job.status, draftId, activeDraftCount, resultRef: recorded.job.resultRef,
+            };
+            return { response: context.json(response), afterCommit };
+          };
+          const result = service.repo.withLockedJob
+            ? await service.repo.withLockedJob(job.jobId, persist)
+            : await persist(job);
+          await result.afterCommit?.();
+          return result.response;
+        };
 
         // ── 1. Board-targeting tasks (re-evaluate live collaboration policy at commit time) ──
         const isBoardTargetTask =
@@ -1280,15 +1348,22 @@ export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) 
               ? job.stepArtifacts.actorName.trim()
               : 'Cattenbox AI';
 
-          const existingDraftId =
-            (typeof body.draftId === 'string' && body.draftId.trim() ? body.draftId.trim() : null) ??
-            job.draftId ??
-            null;
+          const existingDraftId = job.draftId;
+          if (body.draftId && body.draftId !== existingDraftId) {
+            return context.json({ error: 'unexpected_draft' }, 409);
+          }
+          // An earlier server may have inserted a draft before recording its job.
+          // Reuse that snapshot even if the room has since returned to solo editing.
+          const recoveredDraft = !existingDraftId ? await draftService.findBySourceJobId(job.jobId) : null;
+          if (recoveredDraft && (recoveredDraft.boardOwnerId !== boardOwnerId ||
+              recoveredDraft.boardId !== boardId || recoveredDraft.status !== 'ready_for_review')) {
+            return context.json({ error: 'draft_not_editable', terminal: true }, 409);
+          }
           const policy = evaluateBuiltInAiDraftPolicy({
             activeHumanPeers,
             preferDraft: effectivePreferDraft,
           });
-          const shouldUseDraft = Boolean(existingDraftId) || policy.routeToDraft;
+          const shouldUseDraft = Boolean(existingDraftId || recoveredDraft) || policy.routeToDraft;
 
           if (shouldUseDraft) {
             const draftSnapshot: Record<string, unknown> = {
@@ -1301,112 +1376,57 @@ export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) 
               shapes: nextShapes,
             };
 
-            let savedDraftSummary: Awaited<ReturnType<typeof draftService.createDraft>> extends infer R
-              ? R extends { ok: true; summary: infer S }
-                ? S
-                : never
-              : never;
-            let savedDraftId: string;
-            let activeDraftCount: number;
-
-            if (existingDraftId) {
-              const updated = await draftService.updateDraft(boardOwnerId, boardId, existingDraftId, {
-                draftSnapshot,
-                ...(articleDiffs !== null ? { articleDiffs } : {}),
-                title,
-                summary,
-                status: 'ready_for_review',
-                layoutReport: body.layoutReport ?? null,
-                reviewNote: null,
-              });
-              if (!updated.ok) {
-                // Never fall back to createDraft if the draft was already merged/discarded!
-                return context.json(
-                  { ok: false, terminal: true, error: updated.error },
-                  409,
-                );
+            const waitpointTokenId = typeof body.waitpointTokenId === 'string'
+              ? body.waitpointTokenId.trim() || null
+              : null;
+            return commitOutput(async (tx) => {
+              const drafts = tx
+                ? createBoardDraftService(createDrizzleBoardDraftRepository(tx), { now: getNow })
+                : draftService;
+              const saved = recoveredDraft
+                ? {
+                    ok: true as const,
+                    summary: serializeBoardDraftSummary(recoveredDraft),
+                    activeDraftCount: await drafts.countActiveDrafts(boardOwnerId, boardId),
+                  }
+                : existingDraftId
+                  ? await drafts.updateDraft(boardOwnerId, boardId, existingDraftId, {
+                      draftSnapshot, title, summary, status: 'ready_for_review',
+                      ...(articleDiffs !== null ? { articleDiffs } : {}),
+                      layoutReport: body.layoutReport ?? null,
+                      reviewNote: null,
+                    })
+                  : await drafts.createDraft({
+                      boardOwnerId, boardId, baseRevision, baseSnapshot, draftSnapshot,
+                      articleDiffs, title, summary, status: 'ready_for_review',
+                      actorType: draftActorType, actorUserId: job.userId, actorName: draftActorName,
+                      layoutReport: body.layoutReport ?? null, sourceJobId: job.jobId,
+                      // A collaborator joining mid-run must not discard paid output.
+                      maxActiveDrafts: null,
+                    });
+              if (!saved.ok) {
+                return saved.status === 402
+                  ? context.json({ error: saved.error, code: saved.error }, 402)
+                  : context.json({ ok: false, terminal: true, error: saved.error }, 409);
               }
-              savedDraftId = updated.record.draftId;
-              savedDraftSummary = updated.summary;
-              activeDraftCount = updated.activeDraftCount;
-            } else {
-              const created = await draftService.createDraft({
-                boardOwnerId,
-                boardId,
-                baseRevision,
-                baseSnapshot,
-                draftSnapshot,
-                articleDiffs,
-                title,
-                summary,
-                status: 'ready_for_review',
-                actorType: draftActorType,
-                actorUserId: job.userId,
-                actorName: draftActorName,
-                layoutReport: body.layoutReport ?? null,
-                sourceJobId: job.jobId,
-                // Mid-run collaborator join must safely isolate into Draft without discarding paid AI output.
-                maxActiveDrafts: null,
-              });
-              if (!created.ok) {
-                return context.json({ error: created.error, code: created.error }, 402);
-              }
-              savedDraftId = created.record.draftId;
-              savedDraftSummary = created.summary;
-              activeDraftCount = created.activeDraftCount;
-            }
 
-            roomManager.broadcastDraftEvent(boardOwnerId, boardId, {
-              action: 'ready_for_review',
-              draft: savedDraftSummary,
-              activeDraftCount,
+              const { draftId, layoutReport, summary: savedSummary } = saved.summary;
+              const { activeDraftCount } = saved;
+              const resultRef = {
+                committedMode: 'draft', draftId, activeDraftCount, round, boardId, boardOwnerId,
+                draftReason: existingDraftId ? 'revision' : policy.reason,
+                ...(layoutReport ? { layoutReport } : {}),
+                ...(savedSummary ? { summary: savedSummary } : {}),
+              };
+              return {
+                committedMode: 'draft', resultRef, draftId, waitpointTokenId, activeDraftCount,
+                afterCommit: () => {
+                  roomManager.broadcastDraftEvent(boardOwnerId, boardId, {
+                    action: 'ready_for_review', draft: saved.summary, activeDraftCount,
+                  });
+                },
+              };
             });
-
-            const waitpointTokenId =
-              typeof body.waitpointTokenId === 'string' && body.waitpointTokenId.trim()
-                ? body.waitpointTokenId.trim()
-                : null;
-            const nextStatus = waitpointTokenId ? 'waiting_review' : 'completed';
-
-            const resultRef: Record<string, unknown> = {
-              committedMode: 'draft',
-              draftId: savedDraftId,
-              activeDraftCount,
-              round,
-              boardId,
-              boardOwnerId,
-              draftReason: existingDraftId ? 'revision' : policy.reason,
-              ...(body.layoutReport ? { layoutReport: body.layoutReport } : {}),
-              ...(summary ? { summary } : {}),
-            };
-
-            const recorded = await service.recordJobCommit(job.jobId, {
-              commitKey,
-              status: nextStatus,
-              draftId: savedDraftId,
-              waitpointTokenId,
-              resultRef,
-              stepArtifactsPatch: buildRoundArtifactsPatch({
-                committedMode: 'draft',
-                status: nextStatus,
-                draftId: savedDraftId,
-                activeDraftCount,
-                resultRef,
-              }),
-              stepLabel: waitpointTokenId ? 'waiting_review' : 'completed',
-              ...(nextStatus === 'completed' ? { completedAt: now } : {}),
-            });
-
-            const responseBody: InternalJobCommitResponse = {
-              ok: true,
-              deduplicated: recorded.deduplicated,
-              committedMode: 'draft',
-              status: recorded.job?.status ?? nextStatus,
-              draftId: savedDraftId,
-              activeDraftCount,
-              resultRef: recorded.job?.resultRef ?? resultRef,
-            };
-            return context.json(responseBody);
           }
 
           // Direct commit (solo user, !preferDraft, Round 0) — non-destructive delta write with 1 conflict retry.
@@ -1459,33 +1479,9 @@ export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) 
             };
           };
 
-          let attempt = buildDirectWriteAttempt(loadedBoard);
-          let saveRes = await saveBoard({
-            userId: boardOwnerId,
-            workspaceId: attempt.workspaceId,
-            projectId: attempt.projectId,
-            boardId,
-            name: attempt.boardName,
-            snapshot: attempt.snapshot,
-            baseRevision: attempt.baseRevision,
-          });
-
-          if (!saveRes.ok) {
-            // Concurrent revision bump: reload authoritative board ONCE and re-apply delta cleanly.
-            const reloadedBoard = await loadAuthoritativeBoard(boardOwnerId, boardId);
-            if (!reloadedBoard) {
-              await service.refundJobOnce(job.jobId, {
-                errorCode: 'board_not_found',
-                errorMessage: 'Target board was deleted during commit',
-                noRefund: true,
-              });
-              return context.json(
-                { ok: false, error: 'board_not_found', terminal: true },
-                404,
-              );
-            }
-            attempt = buildDirectWriteAttempt(reloadedBoard);
-            saveRes = await saveBoard({
+          return commitOutput(async (tx, jobs) => {
+            let attempt = buildDirectWriteAttempt(loadedBoard);
+            let saveRes = await saveBoard({
               userId: boardOwnerId,
               workspaceId: attempt.workspaceId,
               projectId: attempt.projectId,
@@ -1493,147 +1489,144 @@ export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) 
               name: attempt.boardName,
               snapshot: attempt.snapshot,
               baseRevision: attempt.baseRevision,
-            });
-          }
+            }, tx);
 
-          if (!saveRes.ok) {
-            return context.json(
-              {
-                error: 'board_conflict',
-                revision: saveRes.revision,
-                updatedAt: saveRes.updatedAt.toISOString(),
-              },
-              409,
-            );
-          }
+            if (!saveRes.ok) {
+              // Concurrent revision bump: reload authoritative board ONCE and re-apply delta cleanly.
+              const reloadedBoard = await loadAuthoritativeBoard(boardOwnerId, boardId);
+              if (!reloadedBoard) {
+                await jobs.refundJobOnce(job.jobId, {
+                  errorCode: 'board_not_found',
+                  errorMessage: 'Target board was deleted during commit',
+                  noRefund: true,
+                });
+                return context.json(
+                  { ok: false, error: 'board_not_found', terminal: true },
+                  404,
+                );
+              }
+              attempt = buildDirectWriteAttempt(reloadedBoard);
+              saveRes = await saveBoard({
+                userId: boardOwnerId,
+                workspaceId: attempt.workspaceId,
+                projectId: attempt.projectId,
+                boardId,
+                name: attempt.boardName,
+                snapshot: attempt.snapshot,
+                baseRevision: attempt.baseRevision,
+              }, tx);
+            }
 
-          const persistedArticles: Array<{
-            articleId: string;
-            title: string;
-            excerpt: string;
-          }> = [];
+            if (!saveRes.ok) {
+              return context.json(
+                {
+                  error: 'board_conflict',
+                  revision: saveRes.revision,
+                  updatedAt: saveRes.updatedAt.toISOString(),
+                },
+                409,
+              );
+            }
 
-          for (const entry of attempt.articleDiffs ?? []) {
-            const articleId = normalizeArticleId(entry.articleId);
-            const content =
-              entry.draftContentJson && typeof entry.draftContentJson === 'object'
-                ? entry.draftContentJson
-                : textToArticleContent(entry.draftMarkdown);
-            const html = articleContentToHtml(entry.draftMarkdown);
-            const excerpt = makeExcerpt(entry.draftMarkdown);
-            await upsertArticle({
-              userId: boardOwnerId,
-              workspaceId: attempt.workspaceId,
-              projectId: attempt.projectId,
-              boardId,
-              articleId,
-              title: entry.title,
-              excerpt,
-              content,
-              html,
-              now,
-            });
-            persistedArticles.push({ articleId, title: entry.title, excerpt });
+            const articleUpdates: Array<Pick<InternalArticleUpsertInput, 'articleId' | 'title' | 'excerpt' | 'content' | 'html'>> = [];
 
-            try {
-              await roomManager.applyExternalArticleUpdate(boardOwnerId, articleId, {
+            for (const entry of attempt.articleDiffs ?? []) {
+              const articleId = normalizeArticleId(entry.articleId);
+              const content =
+                entry.draftContentJson && typeof entry.draftContentJson === 'object'
+                  ? entry.draftContentJson
+                  : textToArticleContent(entry.draftMarkdown);
+              const html = articleContentToHtml(entry.draftMarkdown);
+              const excerpt = makeExcerpt(entry.draftMarkdown);
+              await upsertArticle({
+                userId: boardOwnerId,
+                workspaceId: attempt.workspaceId,
+                projectId: attempt.projectId,
+                boardId,
+                articleId,
                 title: entry.title,
                 excerpt,
                 content,
                 html,
-                boardId,
-                actorUserId: job.userId,
-              });
-            } catch (syncErr) {
-              logger.warn({ err: syncErr, boardId, articleId }, 'Failed to sync direct AI article into room');
+                now,
+              }, tx);
+              articleUpdates.push({ articleId, title: entry.title, excerpt, content, html });
             }
-          }
 
-          try {
-            await roomManager.applyServerSnapshotToRoom(boardOwnerId, boardId, attempt.snapshot, {
-              workspaceId: attempt.workspaceId,
-              projectId: attempt.projectId,
-              name: attempt.boardName,
-              actorUserId: job.userId,
-              revision: saveRes.revision,
-              skipProjection: true,
-            });
-          } catch (syncErr) {
-            logger.warn({ err: syncErr, boardId, jobId }, 'Failed to sync direct AI board snapshot into active room');
-          }
-
-          try {
-            await versionService.recordCheckpointIfNeeded({
-              userId: boardOwnerId,
-              boardId,
-              revision: saveRes.revision,
-              snapshot: attempt.snapshot,
-              checkpointLabel: `AI: ${title}`.slice(0, 120),
-              actorType: 'ai_builtin',
-              actorUserId: job.userId,
-              actorName: 'Cattenbox AI',
-              changeSummary: {
-                added: attempt.addedShapeIds.length,
-                modified: Object.keys(attempt.previousShapesById).length,
-                deleted: 0,
-                ...(persistedArticles.length > 0 ? { articlesChanged: persistedArticles.length } : {}),
-              },
-              force: true,
-              now,
-            });
-          } catch (versionErr) {
-            logger.warn({ err: versionErr, boardId, jobId }, 'Failed to record direct AI version checkpoint');
-          }
-
-          const resultRef: Record<string, unknown> = {
-            committedMode: 'direct',
-            boardId,
-            boardOwnerId,
-            revision: saveRes.revision,
-            addedShapeIds: attempt.addedShapeIds,
-            previousShapesById: attempt.previousShapesById,
-            ...(body.layoutReport ? { layoutReport: body.layoutReport } : {}),
-            ...(payload.board ? { board: payload.board } : {}),
-            ...(Array.isArray(payload.clusters)
-              ? {
-                  clusters: payload.clusters,
-                  summary: payload.summary,
-                  actionItems: payload.actionItems,
-                }
-              : {}),
-            ...(persistedArticles.length > 0
-              ? {
-                  articleIds: persistedArticles.map((a) => a.articleId),
-                  article: persistedArticles[0],
-                }
-              : {}),
-          };
-
-          const recorded = await service.recordJobCommit(job.jobId, {
-            commitKey,
-            status: 'completed',
-            draftId: null,
-            waitpointTokenId: null,
-            resultRef,
-            stepArtifactsPatch: buildRoundArtifactsPatch({
+            const persistedArticles = articleUpdates.map(({ articleId, title, excerpt }) => ({ articleId, title, excerpt }));
+            const resultRef: Record<string, unknown> = {
               committedMode: 'direct',
-              status: 'completed',
-              draftId: null,
-              resultRef,
-            }),
-            stepLabel: 'completed',
-            completedAt: now,
-          });
+              boardId,
+              boardOwnerId,
+              revision: saveRes.revision,
+              addedShapeIds: attempt.addedShapeIds,
+              previousShapesById: attempt.previousShapesById,
+              ...(body.layoutReport ? { layoutReport: body.layoutReport } : {}),
+              ...(payload.board ? { board: payload.board } : {}),
+              ...(Array.isArray(payload.clusters)
+                ? {
+                    clusters: payload.clusters,
+                    summary: payload.summary,
+                    actionItems: payload.actionItems,
+                  }
+                : {}),
+              ...(persistedArticles.length > 0
+                ? {
+                    articleIds: persistedArticles.map((a) => a.articleId),
+                    article: persistedArticles[0],
+                  }
+                : {}),
+            };
 
-          const responseBody: InternalJobCommitResponse = {
-            ok: true,
-            deduplicated: recorded.deduplicated,
-            committedMode: 'direct',
-            status: recorded.job?.status ?? 'completed',
-            draftId: null,
-            resultRef: recorded.job?.resultRef ?? resultRef,
-          };
-          return context.json(responseBody);
+            const afterCommit = async () => {
+              for (const { articleId, ...article } of articleUpdates) {
+                try {
+                  await roomManager.applyExternalArticleUpdate(boardOwnerId, articleId, {
+                    ...article, boardId, actorUserId: job.userId,
+                  });
+                } catch (err) {
+                  logger.warn({ err, boardId, articleId }, 'Failed to sync direct AI article into room');
+                }
+              }
+
+              try {
+                await roomManager.applyServerSnapshotToRoom(boardOwnerId, boardId, attempt.snapshot, {
+                  workspaceId: attempt.workspaceId,
+                  projectId: attempt.projectId,
+                  name: attempt.boardName,
+                  actorUserId: job.userId,
+                  revision: saveRes.revision,
+                  skipProjection: true,
+                });
+              } catch (syncErr) {
+                logger.warn({ err: syncErr, boardId, jobId }, 'Failed to sync direct AI board snapshot into active room');
+              }
+
+              try {
+                await versionService.recordCheckpointIfNeeded({
+                  userId: boardOwnerId,
+                  boardId,
+                  revision: saveRes.revision,
+                  snapshot: attempt.snapshot,
+                  checkpointLabel: `AI: ${title}`.slice(0, 120),
+                  actorType: 'ai_builtin',
+                  actorUserId: job.userId,
+                  actorName: 'Cattenbox AI',
+                  changeSummary: {
+                    added: attempt.addedShapeIds.length,
+                    modified: Object.keys(attempt.previousShapesById).length,
+                    deleted: 0,
+                    ...(persistedArticles.length > 0 ? { articlesChanged: persistedArticles.length } : {}),
+                  },
+                  force: true,
+                  now,
+                });
+              } catch (versionErr) {
+                logger.warn({ err: versionErr, boardId, jobId }, 'Failed to record direct AI version checkpoint');
+              }
+            };
+            return { committedMode: 'direct', resultRef, afterCommit };
+          });
         }
 
         // ── 2. New Board (`board-ai-generate` or `article-selection-to-diagram` without `boardId`) ──
@@ -1644,7 +1637,7 @@ export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) 
               ? payload.boardId.trim()
               : typeof boardObj.boardId === 'string' && boardObj.boardId.trim()
                 ? boardObj.boardId.trim()
-                : `board-${randomUUID()}`,
+                : `board-${job.jobId}`,
           );
           const boardName =
             (typeof boardObj.name === 'string' && boardObj.name.trim()) ||
@@ -1689,59 +1682,37 @@ export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) 
             viewport: { position: { x: 0, y: 0 }, scale: 1 },
           };
 
-          const saveRes = await saveBoard({
-            userId: job.ownerId,
-            workspaceId: job.workspaceId,
-            projectId: job.projectId,
-            boardId: newBoardId,
-            name: boardName,
-            snapshot,
-            baseRevision: undefined,
-          });
-
-          if (!saveRes.ok) {
-            return context.json({ error: 'board_conflict', revision: saveRes.revision }, 409);
-          }
-
-          const resultRef: Record<string, unknown> = {
-            committedMode: 'new_board',
-            boardId: newBoardId,
-            boardOwnerId: job.ownerId,
-            revision: saveRes.revision,
-            snapshot,
-            board: {
-              ...boardObj,
+          return commitOutput(async (tx) => {
+            const saveRes = await saveBoard({
+              userId: job.ownerId,
+              workspaceId: job.workspaceId,
+              projectId: job.projectId,
               boardId: newBoardId,
               name: boardName,
-            },
-            ...(body.layoutReport ? { layoutReport: body.layoutReport } : {}),
-          };
+              snapshot,
+              baseRevision: undefined,
+            }, tx);
 
-          const recorded = await service.recordJobCommit(job.jobId, {
-            commitKey,
-            status: 'completed',
-            draftId: null,
-            waitpointTokenId: null,
-            resultRef,
-            stepArtifactsPatch: buildRoundArtifactsPatch({
+            if (!saveRes.ok) {
+              return context.json({ error: 'board_conflict', revision: saveRes.revision }, 409);
+            }
+
+            const resultRef: Record<string, unknown> = {
               committedMode: 'new_board',
-              status: 'completed',
-              draftId: null,
-              resultRef,
-            }),
-            stepLabel: 'completed',
-            completedAt: now,
-          });
+              boardId: newBoardId,
+              boardOwnerId: job.ownerId,
+              revision: saveRes.revision,
+              snapshot,
+              board: {
+                ...boardObj,
+                boardId: newBoardId,
+                name: boardName,
+              },
+              ...(body.layoutReport ? { layoutReport: body.layoutReport } : {}),
+            };
 
-          const responseBody: InternalJobCommitResponse = {
-            ok: true,
-            deduplicated: recorded.deduplicated,
-            committedMode: 'new_board',
-            status: recorded.job?.status ?? 'completed',
-            draftId: null,
-            resultRef: recorded.job?.resultRef ?? resultRef,
-          };
-          return context.json(responseBody);
+            return { committedMode: 'new_board', resultRef };
+          });
         }
 
         // ── 3. Document (`article-generate-document` or detached `board-ai-synthesize-article`) ──
@@ -1750,7 +1721,7 @@ export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) 
           const articleId = normalizeArticleId(
             typeof articleObj.articleId === 'string' && articleObj.articleId.trim()
               ? articleObj.articleId.trim()
-              : `generated-${randomUUID()}`,
+              : `generated-${job.jobId}`,
           );
           const markdown =
             (typeof articleObj.markdown === 'string' && articleObj.markdown.trim()) ||
@@ -1774,57 +1745,35 @@ export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) 
               : articleContentToHtml(markdown);
 
           const targetOwnerId = job.boardId && job.boardOwnerId ? job.boardOwnerId : job.ownerId;
-          await upsertArticle({
-            userId: targetOwnerId,
-            workspaceId: job.workspaceId,
-            projectId: job.projectId,
-            boardId: job.boardId ?? null,
-            articleId,
-            title,
-            excerpt,
-            content,
-            html,
-            now,
-          });
+          return commitOutput(async (tx) => {
+            await upsertArticle({
+              userId: targetOwnerId,
+              workspaceId: job.workspaceId,
+              projectId: job.projectId,
+              boardId: job.boardId ?? null,
+              articleId,
+              title,
+              excerpt,
+              content,
+              html,
+              now,
+            }, tx);
 
-          const articleSummary = {
-            articleId,
-            title,
-            excerpt,
-            createdAt: now.toISOString(),
-            updatedAt: now.toISOString(),
-          };
+            const articleSummary = {
+              articleId,
+              title,
+              excerpt,
+              createdAt: now.toISOString(),
+              updatedAt: now.toISOString(),
+            };
 
-          const resultRef: Record<string, unknown> = {
-            committedMode: 'article',
-            article: articleSummary,
-          };
-
-          const recorded = await service.recordJobCommit(job.jobId, {
-            commitKey,
-            status: 'completed',
-            draftId: null,
-            waitpointTokenId: null,
-            resultRef,
-            stepArtifactsPatch: buildRoundArtifactsPatch({
+            const resultRef: Record<string, unknown> = {
               committedMode: 'article',
-              status: 'completed',
-              draftId: null,
-              resultRef,
-            }),
-            stepLabel: 'completed',
-            completedAt: now,
-          });
+              article: articleSummary,
+            };
 
-          const responseBody: InternalJobCommitResponse = {
-            ok: true,
-            deduplicated: recorded.deduplicated,
-            committedMode: 'article',
-            status: recorded.job?.status ?? 'completed',
-            draftId: null,
-            resultRef: recorded.job?.resultRef ?? resultRef,
-          };
-          return context.json(responseBody);
+            return { committedMode: 'article', resultRef };
+          });
         }
 
         // ── 4. Image Asset (`asset-generate-image`) ──
@@ -1837,7 +1786,7 @@ export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) 
           const assetId = normalizeAssetId(
             typeof assetObj.assetId === 'string' && assetObj.assetId.trim()
               ? assetObj.assetId.trim()
-              : `generated-${randomUUID()}`,
+              : `generated-${job.jobId}`,
           );
           const name =
             (typeof assetObj.name === 'string' && assetObj.name.trim().slice(0, 60)) ||
@@ -1915,60 +1864,38 @@ export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) 
             return context.json({ error: 'Image commit requires dataUrl, https url, or storageKey' }, 400);
           }
 
-          await insertAsset({
-            userId: job.ownerId,
-            assetId,
-            kind: 'image',
-            name,
-            mimeType,
-            dataUrl: dataUrlToStore,
-            storageKey,
-            prompt: promptText,
-            now,
-          });
+          return commitOutput(async (tx) => {
+            await insertAsset({
+              userId: job.ownerId,
+              assetId,
+              kind: 'image',
+              name,
+              mimeType,
+              dataUrl: dataUrlToStore,
+              storageKey,
+              prompt: promptText,
+              now,
+            }, tx);
 
-          const assetSummary = {
-            assetId,
-            kind: 'image' as const,
-            name,
-            mimeType,
-            dataUrl: storageKey ? '' : dataUrlToStore,
-            url: resolvedUrl,
-            prompt: promptText,
-            createdAt: now.toISOString(),
-            updatedAt: now.toISOString(),
-          };
+            const assetSummary = {
+              assetId,
+              kind: 'image' as const,
+              name,
+              mimeType,
+              dataUrl: storageKey ? '' : dataUrlToStore,
+              url: resolvedUrl,
+              prompt: promptText,
+              createdAt: now.toISOString(),
+              updatedAt: now.toISOString(),
+            };
 
-          const resultRef: Record<string, unknown> = {
-            committedMode: 'asset',
-            asset: assetSummary,
-          };
-
-          const recorded = await service.recordJobCommit(job.jobId, {
-            commitKey,
-            status: 'completed',
-            draftId: null,
-            waitpointTokenId: null,
-            resultRef,
-            stepArtifactsPatch: buildRoundArtifactsPatch({
+            const resultRef: Record<string, unknown> = {
               committedMode: 'asset',
-              status: 'completed',
-              draftId: null,
-              resultRef,
-            }),
-            stepLabel: 'completed',
-            completedAt: now,
-          });
+              asset: assetSummary,
+            };
 
-          const responseBody: InternalJobCommitResponse = {
-            ok: true,
-            deduplicated: recorded.deduplicated,
-            committedMode: 'asset',
-            status: recorded.job?.status ?? 'completed',
-            draftId: null,
-            resultRef: recorded.job?.resultRef ?? resultRef,
-          };
-          return context.json(responseBody);
+            return { committedMode: 'asset', resultRef };
+          });
         }
 
         return context.json({ error: `Unsupported commit kind: ${kind}` }, 400);
@@ -2018,31 +1945,7 @@ export function createInternalAiJobsRoutes(deps: InternalAiJobsRoutesDeps = {}) 
           return context.json({ error: 'Job not found' }, 404);
         }
 
-        // If a Round 1/2 revision failed while a paid Round 0 draft exists, restore the draft
-        // to `ready_for_review` so the user can still review or merge Round 0's intact snapshot!
-        if (result.job.draftId && result.job.boardId) {
-          const draftBoardOwnerId = result.job.boardOwnerId ?? result.job.ownerId;
-          const existingDraft = await draftService
-            .getDraft(draftBoardOwnerId, result.job.boardId, result.job.draftId)
-            .catch(() => null);
-          if (
-            existingDraft &&
-            (existingDraft.status === 'changes_requested' || existingDraft.status === 'editing')
-          ) {
-            const restored = await draftService
-              .updateDraft(draftBoardOwnerId, result.job.boardId, result.job.draftId, {
-                status: 'ready_for_review',
-              })
-              .catch(() => null);
-            if (restored?.ok) {
-              roomManager.broadcastDraftEvent(draftBoardOwnerId, result.job.boardId, {
-                action: 'ready_for_review',
-                draft: restored.summary,
-                activeDraftCount: restored.activeDraftCount,
-              });
-            }
-          }
-        }
+        await restoreReviewableDraft(result.job, draftService, roomManager);
 
         return context.json({
           ok: true,

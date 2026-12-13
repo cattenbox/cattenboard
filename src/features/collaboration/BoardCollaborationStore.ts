@@ -1451,7 +1451,11 @@ export class BoardCollaborationStore {
     if (origin === REMOTE_ORIGIN || origin === HYDRATE_ORIGIN) {
       return;
     }
-    this.unsyncedLocalChanges = true;
+    if (!this.unsyncedLocalChanges) {
+      // Yjs emits the update after the transaction snapshot was published.
+      this.unsyncedLocalChanges = true;
+      this.refreshStateAndNotify();
+    }
     for (const listener of this.localUpdateListeners) {
       listener(update, origin);
     }

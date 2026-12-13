@@ -668,6 +668,7 @@ export function createLocalInternalApiFromRoutes(
         `/internal/ai-jobs/${encodeURIComponent(jobId)}/progress`,
         {
           status: progress.status,
+          revisionRound: progress.revisionRound,
           currentStep: progress.step,
           totalSteps: progress.totalSteps,
           stepLabel: progress.stepCode,

@@ -114,6 +114,7 @@ type RoomPeer = {
   isAuthenticated: boolean;
   via?: BoardAccessVia;
   subscribedArticles: Set<string>;
+  articleSyncTail?: Promise<void>;
   awarenessClientIds: Set<number>;
   lastPongAt: number;
   awarenessWindowStart: number;
@@ -229,6 +230,19 @@ export type ApplyDraftMergeResult = {
   updateByteLength: number;
   articlesSynced: number;
 };
+
+function readWriteReceipt(decoder: decoding.Decoder, peer: RoomPeer, articleId?: string) {
+  if (!decoding.hasContent(decoder)) return;
+  const writeId = decoding.readVarUint(decoder);
+  if (!Number.isSafeInteger(writeId) || writeId <= 0 || decoding.hasContent(decoder)) {
+    throw new Error('Invalid write ID');
+  }
+  const { ws, connId } = peer;
+  return {
+    connectionId: connId,
+    confirm: () => safeSend(ws, encodeControlFrame({ type: 'write_persisted', writeId, articleId })),
+  };
+}
 
 function isEmptyYjsUpdate(update: Uint8Array): boolean {
   return update.byteLength === 0 || (update.byteLength === 2 && update[0] === 0 && update[1] === 0);
@@ -718,6 +732,7 @@ export class CollaborationRoomManager {
 
       const sessionReady: SessionReadyControlEvent = {
         type: 'session_ready',
+        supportsWriteReceipts: true,
         boardId: room.boardId,
         boardOwnerId: room.boardOwnerId,
         role: peer.role,
@@ -824,9 +839,24 @@ export class CollaborationRoomManager {
       case CollabFrameType.AWARENESS:
         this.handleAwarenessFrame(room, peer, bytes.subarray(1));
         break;
-      case CollabFrameType.ARTICLE_SYNC:
-        await this.handleArticleSyncFrame(room, peer, bytes);
+      case CollabFrameType.ARTICLE_SYNC: {
+        // Article authorization awaits I/O. Apply each peer's frames in socket order
+        // so a later receipt cannot cover an edit that is still being checked.
+        const previous = peer.articleSyncTail ?? Promise.resolve();
+        peer.articleSyncTail = previous.then(async () => {
+          if (room.destroyed || room.peers.get(connId) !== peer) return;
+          try {
+            await this.handleArticleSyncFrame(room, peer, bytes);
+          } catch (err) {
+            // A later Yjs delta may depend on this one. Keep the queue rejected
+            // until reconnect so the client replays the entire unconfirmed diff.
+            safeClose(peer.ws, 1011, 'article_sync_interrupted');
+            throw err;
+          }
+        });
+        await peer.articleSyncTail;
         break;
+      }
       case CollabFrameType.CONTROL:
         await this.handleControlFrame(room, peer, bytes);
         break;
@@ -956,8 +986,12 @@ export class CollaborationRoomManager {
       syncMsgType === syncProtocol.messageYjsUpdate
     ) {
       let update: Uint8Array;
+      let receipt: ReturnType<typeof readWriteReceipt>;
       try {
         update = decoding.readVarUint8Array(decoder);
+        if (syncMsgType === syncProtocol.messageYjsUpdate) {
+          receipt = readWriteReceipt(decoder, peer);
+        }
       } catch {
         safeSend(peer.ws, encodeControlFrame({ type: 'error', code: 'malformed_sync_update' }));
         return;
@@ -1016,6 +1050,7 @@ export class CollaborationRoomManager {
         doc: room.boardDoc,
         update,
         actorUserId: peer.userId,
+        receipt,
       });
     }
   }
@@ -1325,6 +1360,7 @@ export class CollaborationRoomManager {
     }
 
     const articleState = await this.ensureArticleLoaded(room, peer, decoded.articleId);
+    if (room.destroyed || room.peers.get(peer.connId) !== peer) return;
     if (!articleState) {
       safeSend(
         peer.ws,
@@ -1371,8 +1407,12 @@ export class CollaborationRoomManager {
       syncMsgType === syncProtocol.messageYjsUpdate
     ) {
       let update: Uint8Array;
+      let receipt: ReturnType<typeof readWriteReceipt>;
       try {
         update = decoding.readVarUint8Array(decoder);
+        if (syncMsgType === syncProtocol.messageYjsUpdate) {
+          receipt = readWriteReceipt(decoder, peer, articleState.articleId);
+        }
       } catch {
         safeSend(peer.ws, encodeControlFrame({ type: 'error', code: 'malformed_article_sync' }));
         return;
@@ -1438,6 +1478,7 @@ export class CollaborationRoomManager {
         doc: articleState.doc,
         update,
         actorUserId: peer.userId,
+        receipt,
       });
     }
   }

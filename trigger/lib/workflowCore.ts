@@ -10,6 +10,8 @@ import { buildDiagramShapesForBoard } from '../../server/lib/mermaidBoard';
 import { extractJsonObject } from '../../server/lib/neonAiGateway';
 import {
   DEFAULT_MAX_DRAFT_REVISIONS,
+  isAiJobCommittedMode,
+  isTerminalAiJobStatus,
   type AiJobCommittedMode,
   type AiJobMetadataProgress,
   type AiJobStepCode,
@@ -755,6 +757,7 @@ function summarizeLlmArtifact(content: string): string {
 
 type ExtendedJobContext = InternalJobContextResponse & {
   job?: {
+    resultRef?: Record<string, unknown> | null;
     revisionCount?: number;
     draftId?: string | null;
     stepArtifacts?: Record<string, unknown> | null;
@@ -798,6 +801,78 @@ function resolveJobIsPremium(
   if (typeof ext.job?.queueName === 'string') return ext.job.queueName === 'ai-premium';
   if (typeof runtime.isPremium === 'boolean') return runtime.isPremium;
   return false;
+}
+
+function throwIfCanceled(runtime: WorkflowRuntime) {
+  if (runtime.isCanceled?.()) throw new AbortTaskRunError('AI job canceled');
+}
+
+function reviewWaitpoint(runtime: WorkflowRuntime, jobId: string, round: number) {
+  return runtime.createWaitpointToken({
+    idempotencyKey: `review:${jobId}:r${round}`,
+    timeout: '7d',
+    tags: [`job:${jobId}`, `round:${round}`],
+  });
+}
+
+// A retry may start after the previous attempt committed but lost the HTTP response.
+async function startWorkflow(
+  runtime: WorkflowRuntime,
+  jobId: string,
+  taskType: AiJobTaskType,
+  totalSteps: number,
+  requestedMaxRevisions?: number,
+): Promise<{ context: InternalJobContextResponse; result?: WorkflowExecutionResult }> {
+  throwIfCanceled(runtime);
+  const context: ExtendedJobContext = await runtime.fetchJobContext(jobId);
+  const maxRevisions = resolveMaxRevisions(requestedMaxRevisions, context.maxRevisions);
+  if (isTerminalAiJobStatus(context.status)) {
+    const resultRef = context.job?.resultRef;
+    const committedMode = resultRef?.committedMode;
+    if (context.status !== 'completed' || !isAiJobCommittedMode(committedMode)) {
+      throw new AbortTaskRunError(`AI job already ended with status ${context.status}`);
+    }
+    const outcome = resultRef?.reviewOutcome;
+    return {
+      context,
+      result: {
+        jobId, taskType, committedMode, status: 'completed',
+        draftId: context.draftId, roundsExecuted: context.revisionCount + 1, resultRef,
+        ...(outcome === 'merged' || outcome === 'discarded' || outcome === 'waitpoint_expired'
+          ? { reviewOutcome: outcome } : {}),
+      },
+    };
+  }
+  throwIfCanceled(runtime);
+  if (context.status === 'waiting_review') {
+    // The draft is durable. Rejoin the original waitpoint before doing any further model work.
+    const round = context.revisionCount;
+    const decision = await handleCommittedRoundAndWaitpoint({
+      runtime, jobId, taskType, round, maxRevisions, totalSteps,
+      waitpoint: await reviewWaitpoint(runtime, jobId, round),
+      commitRes: {
+        ok: true, status: 'waiting_review', committedMode: 'draft',
+        draftId: context.draftId, resultRef: context.job?.resultRef,
+      },
+    });
+    if (!decision.continueLoop) return { context, result: decision.result };
+    throwIfCanceled(runtime);
+    const revisionCount = round + 1;
+    const stepArtifacts = {
+      ...(context.job?.stepArtifacts ?? context.stepArtifacts),
+      [`reviewNote_r${revisionCount}`]: decision.reviewNote,
+    };
+    const revised: ExtendedJobContext = {
+      ...context, status: 'running', revisionCount, stepArtifacts,
+      job: { ...context.job, revisionCount, stepArtifacts },
+    };
+    return { context: revised };
+  }
+  await emitProgress(runtime, {
+    jobId, taskType, status: 'running', step: 1, totalSteps, stepCode: 'loading_context',
+    revisionRound: context.revisionCount, maxRevisions,
+  });
+  return { context };
 }
 
 function resolveResumeState(
@@ -976,7 +1051,7 @@ async function handleCommittedRoundAndWaitpoint(params: {
 
   const draftId = commitRes.draftId ?? null;
 
-  if (commitRes.committedMode !== 'draft' || !waitpoint) {
+  if (commitRes.committedMode !== 'draft' || !waitpoint || commitRes.status === 'completed') {
     if (waitpoint?.completeIfUnused) {
       await waitpoint.completeIfUnused().catch(() => {});
     }
@@ -1190,20 +1265,11 @@ export async function executeBoardAiGenerateWorkflow(
   }
 
   const totalSteps = 3;
-  const initialMaxRevisions = resolveMaxRevisions(payload.maxRevisions, undefined);
 
-  await emitProgress(runtime, {
-    jobId: payload.jobId,
-    taskType: 'board-ai-generate',
-    status: 'running',
-    step: 1,
-    totalSteps,
-    stepCode: 'loading_context',
-    revisionRound: 0,
-    maxRevisions: initialMaxRevisions,
-  });
-
-  const context = await runtime.fetchJobContext(payload.jobId);
+  const { context, result } = await startWorkflow(
+    runtime, payload.jobId, 'board-ai-generate', totalSteps, payload.maxRevisions,
+  );
+  if (result) return result;
   const maxRevisions = resolveMaxRevisions(payload.maxRevisions, context.maxRevisions);
   const isPremium = resolveJobIsPremium(payload, context, runtime);
   const baseShapes = Array.isArray(context.baseShapes) ? context.baseShapes : [];
@@ -1322,13 +1388,8 @@ export async function executeBoardAiGenerateWorkflow(
       draftId: currentDraftId ?? undefined,
     });
 
-    const waitpoint = hasTargetBoard
-      ? await runtime.createWaitpointToken({
-          idempotencyKey: `review:${payload.jobId}:r${round}`,
-          timeout: '7d',
-          tags: [`job:${payload.jobId}`, `round:${round}`],
-        })
-      : null;
+    throwIfCanceled(runtime);
+    const waitpoint = hasTargetBoard ? await reviewWaitpoint(runtime, payload.jobId, round) : null;
 
     const boardPayload = {
       name: generatedBoard.name,
@@ -1348,6 +1409,7 @@ export async function executeBoardAiGenerateWorkflow(
       ? buildAddedShapesDirectDelta(baseShapes, finalAutoFix.shapes)
       : undefined;
 
+    throwIfCanceled(runtime);
     const commitRes = await runtime.commitJobResult(payload.jobId, {
       commitKey: `commit:${payload.jobId}:r${round}`,
       round,
@@ -1423,20 +1485,11 @@ export async function executeBoardAiClusterWorkflow(
   }
 
   const totalSteps = 3;
-  const initialMaxRevisions = resolveMaxRevisions(payload.maxRevisions, undefined);
 
-  await emitProgress(runtime, {
-    jobId: payload.jobId,
-    taskType: 'board-ai-cluster',
-    status: 'running',
-    step: 1,
-    totalSteps,
-    stepCode: 'loading_context',
-    revisionRound: 0,
-    maxRevisions: initialMaxRevisions,
-  });
-
-  const context = await runtime.fetchJobContext(payload.jobId);
+  const { context, result } = await startWorkflow(
+    runtime, payload.jobId, 'board-ai-cluster', totalSteps, payload.maxRevisions,
+  );
+  if (result) return result;
   const maxRevisions = resolveMaxRevisions(payload.maxRevisions, context.maxRevisions);
   const isPremium = resolveJobIsPremium(payload, context, runtime);
   const baseShapes = Array.isArray(context.baseShapes) ? context.baseShapes : [];
@@ -1538,18 +1591,14 @@ export async function executeBoardAiClusterWorkflow(
       draftId: currentDraftId ?? undefined,
     });
 
-    const waitpoint = hasTargetBoard
-      ? await runtime.createWaitpointToken({
-          idempotencyKey: `review:${payload.jobId}:r${round}`,
-          timeout: '7d',
-          tags: [`job:${payload.jobId}`, `round:${round}`],
-        })
-      : null;
+    throwIfCanceled(runtime);
+    const waitpoint = hasTargetBoard ? await reviewWaitpoint(runtime, payload.jobId, round) : null;
 
     const directDelta = hasTargetBoard
       ? buildClusterDirectDelta(baseShapes, layoutResult.shapes, normalized)
       : undefined;
 
+    throwIfCanceled(runtime);
     const commitRes = await runtime.commitJobResult(payload.jobId, {
       commitKey: `commit:${payload.jobId}:r${round}`,
       round,
@@ -1621,20 +1670,11 @@ export async function executeBoardAiSynthesizeArticleWorkflow(
   }
 
   const totalSteps = 3;
-  const initialMaxRevisions = resolveMaxRevisions(payload.maxRevisions, undefined);
 
-  await emitProgress(runtime, {
-    jobId: payload.jobId,
-    taskType: 'board-ai-synthesize-article',
-    status: 'running',
-    step: 1,
-    totalSteps,
-    stepCode: 'loading_context',
-    revisionRound: 0,
-    maxRevisions: initialMaxRevisions,
-  });
-
-  const context = await runtime.fetchJobContext(payload.jobId);
+  const { context, result } = await startWorkflow(
+    runtime, payload.jobId, 'board-ai-synthesize-article', totalSteps, payload.maxRevisions,
+  );
+  if (result) return result;
   const maxRevisions = resolveMaxRevisions(payload.maxRevisions, context.maxRevisions);
   const isPremium = resolveJobIsPremium(payload, context, runtime);
   const baseShapes = Array.isArray(context.baseShapes) ? context.baseShapes : [];
@@ -1758,18 +1798,14 @@ export async function executeBoardAiSynthesizeArticleWorkflow(
     stableArticleId = built.articleId;
     const layoutResult = autoFixBoardLayout(built.draftShapes);
 
-    const waitpoint = hasTargetBoard
-      ? await runtime.createWaitpointToken({
-          idempotencyKey: `review:${payload.jobId}:r${round}`,
-          timeout: '7d',
-          tags: [`job:${payload.jobId}`, `round:${round}`],
-        })
-      : null;
+    throwIfCanceled(runtime);
+    const waitpoint = hasTargetBoard ? await reviewWaitpoint(runtime, payload.jobId, round) : null;
 
     const directDelta = hasTargetBoard
       ? buildAddedShapesDirectDelta(baseShapes, layoutResult.shapes)
       : undefined;
 
+    throwIfCanceled(runtime);
     const commitRes = await runtime.commitJobResult(payload.jobId, {
       commitKey: `commit:${payload.jobId}:r${round}`,
       round,
@@ -1842,20 +1878,11 @@ export async function executeArticleSelectionToDiagramWorkflow(
   }
 
   const totalSteps = 3;
-  const initialMaxRevisions = resolveMaxRevisions(payload.maxRevisions, undefined);
 
-  await emitProgress(runtime, {
-    jobId: payload.jobId,
-    taskType: 'article-selection-to-diagram',
-    status: 'running',
-    step: 1,
-    totalSteps,
-    stepCode: 'loading_context',
-    revisionRound: 0,
-    maxRevisions: initialMaxRevisions,
-  });
-
-  const context = await runtime.fetchJobContext(payload.jobId);
+  const { context, result } = await startWorkflow(
+    runtime, payload.jobId, 'article-selection-to-diagram', totalSteps, payload.maxRevisions,
+  );
+  if (result) return result;
   const maxRevisions = resolveMaxRevisions(payload.maxRevisions, context.maxRevisions);
   const isPremium = resolveJobIsPremium(payload, context, runtime);
   const baseShapes = Array.isArray(context.baseShapes) ? context.baseShapes : [];
@@ -1965,18 +1992,14 @@ export async function executeArticleSelectionToDiagramWorkflow(
       draftId: currentDraftId ?? undefined,
     });
 
-    const waitpoint = hasTargetBoard
-      ? await runtime.createWaitpointToken({
-          idempotencyKey: `review:${payload.jobId}:r${round}`,
-          timeout: '7d',
-          tags: [`job:${payload.jobId}`, `round:${round}`],
-        })
-      : null;
+    throwIfCanceled(runtime);
+    const waitpoint = hasTargetBoard ? await reviewWaitpoint(runtime, payload.jobId, round) : null;
 
     const directDelta = hasTargetBoard
       ? buildAddedShapesDirectDelta(baseShapes, finalAutoFix.shapes)
       : undefined;
 
+    throwIfCanceled(runtime);
     const commitRes = await runtime.commitJobResult(payload.jobId, {
       commitKey: `commit:${payload.jobId}:r${round}`,
       round,
@@ -2058,18 +2081,10 @@ export async function executeArticleGenerateDocumentWorkflow(
 
   const totalSteps = 3;
 
-  await emitProgress(runtime, {
-    jobId: payload.jobId,
-    taskType: 'article-generate-document',
-    status: 'running',
-    step: 1,
-    totalSteps,
-    stepCode: 'loading_context',
-    revisionRound: 0,
-    maxRevisions: 0,
-  });
-
-  const context = await runtime.fetchJobContext(payload.jobId);
+  const { context, result } = await startWorkflow(
+    runtime, payload.jobId, 'article-generate-document', totalSteps, 0,
+  );
+  if (result) return result;
   const isPremium = resolveJobIsPremium(payload, context, runtime);
   const agentInstruction = context.agentPrompt?.trim() || DEFAULT_AGENT_INSTRUCTION;
   const language = resolveLanguageLabel(
@@ -2144,6 +2159,7 @@ export async function executeArticleGenerateDocumentWorkflow(
     maxRevisions: 0,
   });
 
+  throwIfCanceled(runtime);
   const commitRes = await runtime.commitJobResult(payload.jobId, {
     commitKey: `commit:${payload.jobId}:r0`,
     round: 0,
@@ -2224,18 +2240,10 @@ export async function executeAssetGenerateImageWorkflow(
 
   const totalSteps = 3;
 
-  await emitProgress(runtime, {
-    jobId: payload.jobId,
-    taskType: 'asset-generate-image',
-    status: 'running',
-    step: 1,
-    totalSteps,
-    stepCode: 'loading_context',
-    revisionRound: 0,
-    maxRevisions: 0,
-  });
-
-  const context = await runtime.fetchJobContext(payload.jobId);
+  const { context, result } = await startWorkflow(
+    runtime, payload.jobId, 'asset-generate-image', totalSteps, 0,
+  );
+  if (result) return result;
   const isPremium = resolveJobIsPremium(payload, context, runtime);
 
   await emitProgress(runtime, {
@@ -2310,6 +2318,7 @@ export async function executeAssetGenerateImageWorkflow(
     maxRevisions: 0,
   });
 
+  throwIfCanceled(runtime);
   const commitRes = await runtime.commitJobResult(payload.jobId, {
     commitKey: `commit:${payload.jobId}:r0`,
     round: 0,

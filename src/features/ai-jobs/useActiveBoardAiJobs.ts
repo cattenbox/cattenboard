@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  isStaleAiJobUpdate,
   isTerminalAiJobStatus,
   type AiJobPublicSummary,
 } from '../../../shared/aiJobs';
@@ -134,6 +135,13 @@ export function mergeAiJobSummary(
   incoming: AiJobPublicSummary,
 ): AiJobPublicSummary {
   if (!existing) return incoming;
+  // Polling, the enqueue response and a refresh after review can arrive out of order.
+  const newer = Date.parse(incoming.updatedAt) > Date.parse(existing.updatedAt);
+  const rolledBack = newer && existing.status === 'running' && incoming.status === 'waiting_review' &&
+    incoming.revisionCount === existing.revisionCount - 1;
+  if (!rolledBack && isStaleAiJobUpdate(existing, incoming.status, incoming.revisionCount, incoming.currentStep)) {
+    return existing;
+  }
   return {
     ...existing,
     ...incoming,

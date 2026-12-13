@@ -25,6 +25,7 @@ import {
   ARTICLE_XML_FRAGMENT_KEY,
   createInMemoryYjsPersistenceRepository,
   createYjsPersistenceService,
+  type YjsPersistenceServiceOptions,
 } from '../server/collaboration/yjsPersistence';
 import type { AuthResult, AuthScope } from '../server/lib/auth';
 import { createBoardCommentsRoutes } from '../server/routes/boardComments';
@@ -131,6 +132,7 @@ function createFullStackTestHarness(options: {
   boardId?: string;
   ownerId?: string;
   isPremium?: boolean;
+  persistence?: Pick<YjsPersistenceServiceOptions, 'updateFlushDebounceMs' | 'projectionDebounceMs' | 'retryBaseDelayMs'>;
   legacyShapes?: BoardShape[];
   legacyArticle?: { articleId: string; title: string; text: string };
 } = {}): TestStack {
@@ -285,7 +287,7 @@ function createFullStackTestHarness(options: {
   };
 
   const accessService = createBoardAccessService(accessRepo);
-  const persistence = createYjsPersistenceService({ repo: yjsRepo, projectionDebounceMs: 50 });
+  const persistence = createYjsPersistenceService({ repo: yjsRepo, projectionDebounceMs: 50, ...options.persistence });
   const roomManager = createCollaborationRoomManager({
     roomBus,
     persistence,
@@ -600,6 +602,180 @@ describe('Phase 1 Full-Stack Multiplayer Integration (BunWebSocketProvider + Roo
       2000,
       'comment deleted event',
     );
+  });
+
+  it('persists concurrent changes to the same shape without writing again on a clean reconnect', async () => {
+    const boardId = 'board-same-shape';
+    const stack = createFullStackTestHarness({
+      boardId,
+      legacyShapes: [makeRect('shared', 5, 10, 'initial')],
+      persistence: { updateFlushDebounceMs: 10, projectionDebounceMs: 60_000 },
+    });
+    const alice = stack.connectUser({ boardId, token: stack.tokens.alice, displayName: 'Alice' });
+    const bob = stack.connectUser({ boardId, token: stack.tokens.bob, displayName: 'Bob' });
+    await waitFor(() => alice.provider.getState().initialBoardSynced && bob.provider.getState().initialBoardSynced);
+
+    // Both peers start with the original shape and edit different fields in the same turn.
+    alice.store.updateShape('shared', { x: 88 });
+    bob.store.updateShape('shared', { text: 'revised' });
+    await waitFor(() => [alice, bob].every(({ store }) => {
+      const shape = store.getShapes()[0];
+      return shape?.type === 'rectangle' && shape.x === 88 && shape.text === 'revised' && !store.hasUnsyncedLocalChanges();
+    }));
+
+    const rows = () => stack.yjsRepo.listUpdatesAfterSeq('org_team', 'board', boardId, 0);
+    const before = await rows();
+    expect(before.length).toBeGreaterThan(0);
+    alice.provider.disconnect();
+    alice.provider.connect();
+    await waitFor(() => alice.provider.getState().showSyncedFlash);
+    await stack.roomManager.flushRoomById('org_team', boardId);
+    expect(await rows()).toHaveLength(before.length);
+
+    const restored = createYjsPersistenceService({ repo: stack.yjsRepo });
+    const loaded = await restored.loadOrMigrateBoardDoc('org_team', boardId);
+    const shape = loaded.doc.getMap<Y.Map<unknown>>('shapes').get('shared');
+    expect(shape?.get('x')).toBe(88);
+    expect(shape?.get('text')).toBe('revised');
+    loaded.doc.destroy();
+  });
+
+  it('keeps edits pending across a failed append and a stale receipt, then reloads without a final flush', async () => {
+    const boardId = 'board-write-receipts';
+    const stack = createFullStackTestHarness({
+      boardId,
+      persistence: { updateFlushDebounceMs: 5, retryBaseDelayMs: 5, projectionDebounceMs: 60_000 },
+    });
+    const alice = stack.connectUser({ boardId, token: stack.tokens.alice, displayName: 'Alice' });
+    const bob = stack.connectUser({ boardId, token: stack.tokens.bob, displayName: 'Bob' });
+    await waitFor(() => alice.provider.getState().initialBoardSynced && bob.provider.getState().initialBoardSynced);
+
+    const append = stack.yjsRepo.appendUpdate;
+    let attempts = 0;
+    let releaseFirst!: () => void;
+    let releaseSecond!: () => void;
+    const first = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const second = new Promise<void>(resolve => { releaseSecond = resolve; });
+    stack.yjsRepo.appendUpdate = async row => {
+      attempts++;
+      if (attempts === 1) throw new Error('Simulated write interruption');
+      await (attempts === 2 ? first : second);
+      await append(row);
+    };
+
+    try {
+      alice.store.upsertShape(makeRect('one', 12, 20));
+      expect(alice.store.getState().hasUnsyncedLocalChanges).toBe(true);
+      await waitFor(() => attempts === 2 && bob.store.getShapes().length === 1);
+      // Peer delivery is independent of a durable write.
+      expect(alice.store.hasUnsyncedLocalChanges()).toBe(true);
+      expect(alice.provider.getState().unsyncedLocalEditCount).toBeGreaterThan(0);
+
+      alice.store.deleteShapes(['one']);
+      await waitFor(() => bob.store.getShapes().length === 0);
+      releaseFirst();
+      await waitFor(() => attempts === 3);
+      // A later presence message ensures the first acknowledgement has crossed the socket.
+      bob.provider.updateCursor({ x: 61, y: 42 });
+      await waitFor(() => alice.store.getRemotePresences().some(p => p.cursor?.x === 61));
+      expect(alice.store.hasUnsyncedLocalChanges()).toBe(true);
+      releaseSecond();
+      await waitFor(() => !alice.store.hasUnsyncedLocalChanges());
+      expect(alice.provider.getState().unsyncedLocalEditCount).toBe(0);
+      expect(alice.store.getState().hasUnsyncedLocalChanges).toBe(false);
+
+      // Rebuild only from stored rows while the original room is still live.
+      const restored = createYjsPersistenceService({ repo: stack.yjsRepo });
+      const loaded = await restored.loadOrMigrateBoardDoc('org_team', boardId);
+      expect(loaded.lastSeq).toBe(2);
+      expect(loaded.doc.getMap('shapes').has('one')).toBe(false);
+      loaded.doc.destroy();
+    } finally {
+      releaseFirst();
+      releaseSecond();
+    }
+  });
+
+  it('replays an article after an interrupted access check instead of acknowledging a later edit alone', async () => {
+    const boardId = 'board-article-interrupted';
+    const articleId = 'notes';
+    const stack = createFullStackTestHarness({
+      boardId,
+      legacyArticle: { articleId, title: 'Notes', text: 'Outline' },
+      persistence: { updateFlushDebounceMs: 10, projectionDebounceMs: 60_000 },
+    });
+    const alice = stack.connectUser({ boardId, token: stack.tokens.alice, displayName: 'Alice' });
+    await waitFor(() => alice.provider.getState().initialBoardSynced);
+    const article = alice.provider.subscribeArticle(articleId);
+    await article.synced;
+    const title = article.doc.getText('title');
+    title.insert(title.length, ' ');
+    await waitFor(() => !article.hasUnsyncedEdits());
+
+    const load = stack.yjsRepo.loadLegacyArticle;
+    stack.yjsRepo.loadLegacyArticle = async () => {
+      stack.yjsRepo.loadLegacyArticle = load;
+      throw new Error('Article access lookup interrupted');
+    };
+    title.insert(title.length, 'A');
+    title.insert(title.length, 'B');
+    await waitFor(() => !article.hasUnsyncedEdits(), 2000, 'article recovery after failed lookup');
+
+    const restored = createYjsPersistenceService({ repo: stack.yjsRepo });
+    const notes = await restored.loadOrMigrateArticleDoc('org_team', articleId);
+    expect(notes.doc.getText('title').toString()).toBe('Notes AB');
+    notes.doc.destroy();
+  });
+
+  it('keeps offline board and article edits pending independently until each document is durable', async () => {
+    const boardId = 'board-offline-receipts';
+    const articleId = 'art-retry';
+    const stack = createFullStackTestHarness({
+      boardId,
+      legacyArticle: { articleId, title: 'Notes', text: 'Outline' },
+      persistence: { updateFlushDebounceMs: 10, projectionDebounceMs: 60_000 },
+    });
+    const alice = stack.connectUser({ boardId, token: stack.tokens.alice, displayName: 'Alice' });
+    const bob = stack.connectUser({ boardId, token: stack.tokens.bob, displayName: 'Bob' });
+    await waitFor(() => alice.provider.getState().initialBoardSynced && bob.provider.getState().initialBoardSynced);
+    const article = alice.provider.subscribeArticle(articleId);
+    const peerArticle = bob.provider.subscribeArticle(articleId);
+    await Promise.all([article.synced, peerArticle.synced]);
+
+    const append = stack.yjsRepo.appendUpdate;
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    stack.yjsRepo.appendUpdate = async row => {
+      if (row.docType === 'article') await blocked;
+      await append(row);
+    };
+    try {
+      alice.provider.disconnect();
+      alice.store.upsertShape(makeRect('offline', 10, 10));
+      article.doc.getText('title').insert(5, ' offline');
+      article.unsubscribe();
+      const reopened = alice.provider.subscribeArticle(articleId);
+      expect(reopened.doc.getText('title').toString()).toBe('Notes offline');
+      alice.provider.connect();
+      await waitFor(() => peerArticle.doc.getText('title').toString() === 'Notes offline' &&
+        bob.store.getShapes().length === 1 && !alice.store.hasUnsyncedLocalChanges());
+      expect(reopened.hasUnsyncedEdits()).toBe(true);
+      expect(alice.provider.getState().showSyncedFlash).toBe(false);
+
+      release();
+      await waitFor(() => !reopened.hasUnsyncedEdits() && alice.provider.getState().showSyncedFlash);
+      const restored = createYjsPersistenceService({ repo: stack.yjsRepo });
+      const board = await restored.loadOrMigrateBoardDoc('org_team', boardId);
+      const notes = await restored.loadOrMigrateArticleDoc('org_team', articleId);
+      expect(board.doc.getMap('shapes').has('offline')).toBe(true);
+      expect(notes.doc.getText('title').toString()).toBe('Notes offline');
+      expect(board.lastSeq).toBe(1);
+      expect(notes.lastSeq).toBe(1);
+      board.doc.destroy();
+      notes.doc.destroy();
+    } finally {
+      release();
+    }
   });
 
   it('AC-06: merges offline edits losslessly on reconnect and triggers unsynced recovery if revoked offline', async () => {
