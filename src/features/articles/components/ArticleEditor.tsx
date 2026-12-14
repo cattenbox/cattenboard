@@ -1,8 +1,10 @@
 import { useProjectList } from '@/features/home/useProjectList';
 import { LoadMore } from '@/features/home/components/LoadMore';
 import { scheduleRevokeObjectUrl } from '@/features/board/pngExport';
+import { isChangeOrigin } from '@tiptap/extension-collaboration';
 import { EditorContent, useEditor } from '@tiptap/react';
 import {
+  ArrowLeft,
   Check,
   ClipboardCopy,
   Copy,
@@ -12,6 +14,7 @@ import {
   ListTree,
   Maximize2,
   Minimize2,
+  MoreHorizontal,
   Plus,
   Save,
   Search,
@@ -107,7 +110,8 @@ export type { ArticleEditorExtraProps } from '../types';
 
 export function ArticleEditor(props: ArticleEditorProps) {
   const {
-    authEnabled, apiEndpoint, onNotify, t, onUsageLimitExceeded, compactMode = false, phoneCompactHeader,
+    authEnabled, apiEndpoint, onNotify, t, onUsageLimitExceeded, compactMode = false,
+    phoneCompactHeader, phoneStandaloneHeader,
     onSendSelectionToCanvas, onConvertSelectionToDiagram, collabHandle, collabReadOnly = false, collabUser,
   } = props;
   const { registerArticleImageInserter } = useAppContext();
@@ -171,8 +175,12 @@ export function ArticleEditor(props: ArticleEditorProps) {
         return false;
       },
     },
-    onUpdate: ({ editor: currentEditor }) => {
+    onUpdate: ({ editor: currentEditor, transaction }) => {
       updateSlashMenu(currentEditor);
+      if (!transaction.docChanged || isChangeOrigin(transaction)) return;
+      if (isCollabMode && articleChangeVersion === 0 && currentEditor.isEmpty && !title.trim()) {
+        return;
+      }
       markArticleDirty();
     },
     onSelectionUpdate: ({ editor: currentEditor }) => {
@@ -195,6 +203,7 @@ export function ArticleEditor(props: ArticleEditorProps) {
     title, updateTitle, linkedBoardId, openBoard, boardNavigationDisabled,
     markArticleDirty, articleChangeVersion, currentArticleId, articleWorkspaceId,
     articleProjectId, orgId, canSyncRemote, articleLoading, saving, saveArticle, saveStatusLabel,
+    dirty, articleSaveFailed,
     sharing, shareConfirmOpen, setShareConfirmOpen, shareArticle, publicArticleUrl,
     copyPublicArticleUrl, copyArticleMarkdown,
   } = useArticleDocument(editor, props, optimizing || generatingContent);
@@ -432,7 +441,13 @@ export function ArticleEditor(props: ArticleEditorProps) {
     ? 'grid min-h-[calc(100vh-150px)] w-full grid-cols-[auto_minmax(0,1180px)_192px] items-start justify-center gap-4 p-0 max-[1280px]:grid-cols-[minmax(0,1180px)_192px] max-[1100px]:grid-cols-1'
     : 'grid min-h-[calc(100vh-150px)] w-full grid-cols-[auto_minmax(0,860px)_192px] items-start justify-center gap-4 p-0 max-[1280px]:grid-cols-[minmax(0,860px)_192px] max-[1100px]:grid-cols-1';
 
-  const isPhoneCompactArticle = compactMode && viewport.isPhone;
+  const isPhoneCompactArticle = viewport.isPhone;
+  const statusDotClassName = articleSaveFailed
+    ? 'bg-rose-500'
+    : dirty || saving
+      ? 'bg-amber-500'
+      : 'bg-emerald-500';
+  const showInlineBodyMeta = isPhoneCompactArticle && Boolean(phoneCompactHeader) && !articleLoading;
 
   return (
     <section
@@ -474,7 +489,7 @@ export function ArticleEditor(props: ArticleEditorProps) {
       <div
         className={
           isPhoneCompactArticle
-            ? 'w-full bg-[color:var(--surface)] px-4 pb-5 pt-3'
+            ? 'w-full bg-[color:var(--surface)] px-4 pb-5 pt-2.5'
             : compactMode
               ? 'w-full rounded-xl border border-slate-200/80 bg-white/95 p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900'
               : 'mx-auto w-full rounded-lg border border-slate-200 bg-white p-10 shadow-sm max-[680px]:p-5 dark:border-slate-800 dark:bg-slate-900'
@@ -487,15 +502,15 @@ export function ArticleEditor(props: ArticleEditorProps) {
           className={
             articleLoading
               ? 'hidden'
-              : `relative ${isTouchWriting ? 'pl-9' : compactMode ? '' : 'min-[681px]:pl-12'}`
+              : `relative ${isTouchWriting ? 'pl-8' : compactMode ? '' : 'min-[681px]:pl-12'}`
           }
         >
-          {isPhoneCompactArticle && !articleLoading ? (
+          {showInlineBodyMeta ? (
             <div
               data-slot="phone-article-meta"
-              className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-[color:var(--muted-soft)]"
+              className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-[color:var(--muted-soft)]"
             >
-              <span className="inline-block size-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
+              <span className={`inline-block size-1.5 shrink-0 rounded-full ${statusDotClassName}`} aria-hidden="true" />
               <span className="truncate">
                 {saveStatusLabel ? `${saveStatusLabel} · ` : ''}
                 {`${t.wordCount(wordCount)} · ${t.readingMinutes(readingMinutes)}`}
@@ -541,7 +556,9 @@ export function ArticleEditor(props: ArticleEditorProps) {
           ) : null}
           <Textarea
             ref={titleInputRef}
-            className="mb-6 w-full resize-none border-0 bg-transparent p-0 text-3xl font-black leading-[1.08] text-slate-950 shadow-none outline-none focus-visible:ring-0 md:text-5xl max-[680px]:text-3xl dark:text-slate-50"
+            className={`${
+              isPhoneCompactArticle ? 'mb-3 text-2xl leading-[1.18]' : 'mb-6 text-3xl leading-[1.08] md:text-5xl max-[680px]:text-3xl'
+            } w-full resize-none border-0 bg-transparent p-0 font-black text-slate-950 shadow-none outline-none focus-visible:ring-0 dark:text-slate-50`}
             value={title}
             rows={1}
             readOnly={collabReadOnly}
@@ -736,9 +753,31 @@ export function ArticleEditor(props: ArticleEditorProps) {
       {isPhoneCompactArticle ? (
         <aside
           data-slot="phone-article-compact-header"
-          className="order-first flex h-12 w-full shrink-0 flex-nowrap items-center gap-1.5 border-b border-[color:var(--line)] bg-[color:var(--surface)] px-2"
+          style={
+            phoneStandaloneHeader
+              ? { paddingTop: 'env(safe-area-inset-top, 0px)' }
+              : undefined
+          }
+          className={
+            phoneStandaloneHeader
+              ? 'sticky top-0 z-[60] order-first flex min-h-[52px] w-full shrink-0 flex-nowrap items-center gap-1 border-b border-[color:var(--line)] bg-[color:var(--glass-bg-strong)] px-1.5 backdrop-blur-md'
+              : 'order-first flex h-12 w-full shrink-0 flex-nowrap items-center gap-1.5 border-b border-[color:var(--line)] bg-[color:var(--surface)] px-2'
+          }
           aria-label={t.articleActions}
         >
+          {phoneStandaloneHeader ? (
+            <button
+              type="button"
+              data-slot="phone-article-back-button"
+              title={t.backToBoards}
+              aria-label={t.backToBoards}
+              onClick={phoneStandaloneHeader.onBack}
+              className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-[color:var(--ink)] transition-transform active:scale-95 hover:bg-[color:var(--surface-hover)]"
+            >
+              <ArrowLeft size={19} />
+            </button>
+          ) : null}
+
           {phoneCompactHeader ? (
             <select
               aria-label={t.articles}
@@ -754,22 +793,43 @@ export function ArticleEditor(props: ArticleEditorProps) {
               ))}
             </select>
           ) : (
-            <div className="flex min-w-0 flex-1 items-center gap-2 px-1 text-xs font-semibold text-[color:var(--muted-soft)]">
-              <span className="inline-block size-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
-              <span className="truncate">
+            <div
+              data-slot="phone-article-header-status"
+              className="flex min-w-0 flex-1 items-center gap-1.5 px-0.5 text-[11px] font-semibold text-[color:var(--muted-soft)]"
+            >
+              <span className={`inline-block size-2 shrink-0 rounded-full ${statusDotClassName}`} aria-hidden="true" />
+              <span className="truncate" aria-live="polite">
                 {saveStatusLabel ? `${saveStatusLabel} · ` : ''}
-                {!articleLoading ? `${t.wordCount(wordCount)} · ${t.readingMinutes(readingMinutes)}` : t.loading}
+                {!articleLoading ? t.wordCount(wordCount) : t.loading}
               </span>
             </div>
           )}
 
-          {phoneCompactHeader?.onCreateArticle ? (
+          {!phoneCompactHeader && !isCollabMode && !collabReadOnly ? (
+            <button
+              type="button"
+              data-slot="phone-article-save-button"
+              disabled={articleLoading || saving || sharing}
+              title={t.save}
+              aria-label={t.save}
+              onClick={() => void saveArticle('manual')}
+              className={`flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-[10px] transition-transform active:scale-95 disabled:opacity-40 ${
+                dirty
+                  ? 'bg-[color:var(--theme-soft)] text-[color:var(--theme)]'
+                  : 'text-[color:var(--ink)] hover:bg-[color:var(--surface-hover)]'
+              }`}
+            >
+              <Save size={18} />
+            </button>
+          ) : null}
+
+          {phoneCompactHeader?.onCreateArticle || phoneStandaloneHeader?.onCreateArticle ? (
             <button
               type="button"
               data-slot="phone-article-new-button"
               title={t.newArticle}
               aria-label={t.newArticle}
-              onClick={phoneCompactHeader.onCreateArticle}
+              onClick={phoneCompactHeader?.onCreateArticle ?? phoneStandaloneHeader?.onCreateArticle}
               className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-[color:var(--ink)] transition-transform active:scale-95 hover:bg-[color:var(--surface-hover)]"
             >
               <Plus size={18} />
@@ -794,14 +854,14 @@ export function ArticleEditor(props: ArticleEditorProps) {
                 type="button"
                 data-slot="phone-article-share-export-trigger"
                 disabled={articleLoading}
-                title={t.shareArticle}
-                aria-label={t.shareArticle}
+                title={phoneStandaloneHeader ? t.articleActions : t.shareArticle}
+                aria-label={phoneStandaloneHeader ? t.articleActions : t.shareArticle}
                 className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-[color:var(--ink)] transition-transform active:scale-95 hover:bg-[color:var(--surface-hover)] disabled:opacity-40"
               >
-                <Share2 size={17} />
+                {phoneStandaloneHeader ? <MoreHorizontal size={18} /> : <Share2 size={17} />}
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" sideOffset={6} className="min-w-48 p-1.5">
+            <DropdownMenuContent align="end" sideOffset={6} className="min-w-52 p-1.5">
               {!collabReadOnly ? (
                 <DropdownMenuItem
                   className="min-h-11 gap-2 px-3 text-sm font-semibold"
@@ -838,6 +898,24 @@ export function ArticleEditor(props: ArticleEditorProps) {
                 <Download size={16} />
                 {t.downloadMarkdown}
               </DropdownMenuItem>
+              <DropdownMenuItem
+                className="min-h-11 gap-2 px-3 text-sm font-semibold"
+                disabled={articleLoading}
+                onSelect={() => setFindReplaceOpen((prev) => !prev)}
+              >
+                <Search size={16} />
+                {t.articleFindReplace}
+              </DropdownMenuItem>
+              {linkedBoardId ? (
+                <DropdownMenuItem
+                  className="min-h-11 gap-2 px-3 text-sm font-semibold"
+                  disabled={boardNavigationDisabled}
+                  onSelect={() => void openBoard(linkedBoardId)}
+                >
+                  <ExternalLink size={16} />
+                  {t.openLinkedBoard}
+                </DropdownMenuItem>
+              ) : null}
               {phoneCompactHeader?.onOpenFullPage ? (
                 <>
                   <DropdownMenuSeparator />
@@ -858,7 +936,7 @@ export function ArticleEditor(props: ArticleEditorProps) {
           className={
             compactMode
               ? 'order-first flex flex-nowrap items-center justify-between gap-2 rounded-xl border border-[color:var(--line)] bg-[color:var(--surface-subtle)] px-3 py-1.5'
-              : 'sticky top-6 z-[20] grid w-48 grid-cols-1 gap-3 rounded-lg glass-subtle p-3 max-[1100px]:static max-[1100px]:order-first max-[1100px]:mx-auto max-[1100px]:w-[min(860px,100%)] max-[1100px]:grid-cols-[auto_auto_minmax(0,1fr)] max-[680px]:grid-cols-1'
+              : 'sticky top-6 z-[20] grid w-48 grid-cols-1 gap-3 rounded-lg glass-subtle p-3 max-[1100px]:static max-[1100px]:order-first max-[1100px]:mx-auto max-[1100px]:flex max-[1100px]:w-[min(860px,100%)] max-[1100px]:flex-wrap max-[1100px]:items-center max-[1100px]:gap-2'
           }
           aria-label={t.articleActions}
         >
@@ -929,9 +1007,9 @@ export function ArticleEditor(props: ArticleEditorProps) {
           </>
         ) : (
           <>
-            <div className="flex items-start justify-between gap-2 max-[1100px]:col-span-3 max-[680px]:col-span-1">
-              <div className="grid gap-1">
-                <span className="text-xs font-black uppercase tracking-[0.16em] text-slate-500">{t.articleActions}</span>
+            <div className="flex items-start justify-between gap-2 max-[1100px]:mr-auto max-[1100px]:items-center">
+              <div className="grid gap-1 max-[1100px]:flex max-[1100px]:items-center max-[1100px]:gap-2">
+                <span className="text-xs font-black uppercase tracking-[0.16em] text-slate-500 max-[1100px]:hidden">{t.articleActions}</span>
                 <span className="min-h-4 text-xs font-semibold text-slate-500" aria-live="polite">
                   {saveStatusLabel}
                 </span>
@@ -959,7 +1037,7 @@ export function ArticleEditor(props: ArticleEditorProps) {
               <Button
                 type="button"
                 variant="outline"
-                className="w-full justify-start"
+                className="min-[1101px]:w-full min-[1101px]:justify-start max-[1100px]:min-h-11"
                 disabled={boardNavigationDisabled}
                 onClick={() => void openBoard(linkedBoardId)}
               >
@@ -968,28 +1046,28 @@ export function ArticleEditor(props: ArticleEditorProps) {
               </Button>
             ) : null}
             {!isCollabMode ? (
-              <Button type="button" className="w-full justify-start" disabled={collabReadOnly || articleLoading || saving || sharing} title={`${t.save} (⌘S / Ctrl+S)`} onClick={() => void saveArticle('manual')}>
+              <Button type="button" className="min-[1101px]:w-full min-[1101px]:justify-start max-[1100px]:min-h-11" disabled={collabReadOnly || articleLoading || saving || sharing} title={`${t.save} (⌘S / Ctrl+S)`} onClick={() => void saveArticle('manual')}>
                 <Save size={16} />
                 {articleLoading || saving ? t.loading : t.save}
               </Button>
             ) : null}
             {!collabReadOnly ? (
-              <Button type="button" className="w-full justify-start" variant="outline" disabled={articleLoading || saving || sharing} onClick={() => setShareConfirmOpen(true)}>
+              <Button type="button" className="min-[1101px]:w-full min-[1101px]:justify-start max-[1100px]:min-h-11" variant="outline" disabled={articleLoading || saving || sharing} onClick={() => setShareConfirmOpen(true)}>
                 <Share2 size={16} />
                 {sharing ? t.sharingArticle : t.shareArticle}
               </Button>
             ) : null}
-            <Button type="button" className="w-full justify-start" variant="outline" disabled={articleLoading} title={t.copyMarkdown} aria-label={t.copyMarkdown} onClick={() => void copyArticleMarkdown()}>
+            <Button type="button" className="min-[1101px]:w-full min-[1101px]:justify-start max-[1100px]:min-h-11" variant="outline" disabled={articleLoading} title={t.copyMarkdown} aria-label={t.copyMarkdown} onClick={() => void copyArticleMarkdown()}>
               <ClipboardCopy size={16} />
               {t.copyMarkdown}
             </Button>
-            <Button type="button" className="w-full justify-start" variant="outline" disabled={articleLoading} title={t.downloadMarkdown} onClick={downloadArticleMarkdown}>
+            <Button type="button" className="min-[1101px]:w-full min-[1101px]:justify-start max-[1100px]:min-h-11" variant="outline" disabled={articleLoading} title={t.downloadMarkdown} onClick={downloadArticleMarkdown}>
               <Download size={16} />
               {t.downloadMarkdown}
             </Button>
             <Button
               type="button"
-              className="w-full justify-start"
+              className="min-[1101px]:w-full min-[1101px]:justify-start max-[1100px]:min-h-11"
               variant={findReplaceOpen ? 'secondary' : 'outline'}
               disabled={articleLoading}
               title={`${t.articleFindReplace} (⌘H / Ctrl+H)`}
@@ -998,7 +1076,7 @@ export function ArticleEditor(props: ArticleEditorProps) {
               <Search size={16} />
               {t.articleFindReplace}
             </Button>
-            <Button type="button" className="w-full justify-start" variant="outline" disabled={articleLoading} onClick={toggleWidePage}>
+            <Button type="button" className="min-[1101px]:w-full min-[1101px]:justify-start max-[1100px]:hidden" variant="outline" disabled={articleLoading} onClick={toggleWidePage}>
               {widePage ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
               {widePage ? t.articlePageWidthStandard : t.articlePageWidthWide}
             </Button>

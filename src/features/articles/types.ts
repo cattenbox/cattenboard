@@ -30,6 +30,10 @@ export type ArticleEditorExtraProps = {
     onCreateArticle?: () => void;
     onOpenFullPage?: () => void;
   };
+  phoneStandaloneHeader?: {
+    onBack: () => void;
+    onCreateArticle: () => void;
+  };
   boardId?: string;
   boardOwnerId?: string;
   shareToken?: string;

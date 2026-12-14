@@ -1,4 +1,5 @@
 import type { JSONContent } from '@tiptap/core';
+import { markLocallyCreatedArticle } from './articleLocalDrafts';
 
 export const emptyContent: JSONContent = {
   type: 'doc',
@@ -8,9 +9,13 @@ export const emptyContent: JSONContent = {
     },
   ],
 };
+
 export function createArticleId() {
-  if ('randomUUID' in crypto) return crypto.randomUUID();
-  return `article-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const id =
+    'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `article-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  return markLocallyCreatedArticle(id);
 }
 
 export function makeExcerpt(text: string) {
@@ -20,9 +25,13 @@ export function makeExcerpt(text: string) {
 function applyMark(nodes: JSONContent[], mark: NonNullable<JSONContent['marks']>[number]): JSONContent[] {
   return nodes.map((node) => {
     if (node.type !== 'text') return node;
+    const existing = node.marks ?? [];
+    // TipTap's `code` mark has `excludes: '_'`, so combining `code` with `bold` / `link`
+    // would violate the ProseMirror schema.
+    if (existing.some((m) => m.type === 'code' || m.type === mark.type)) return node;
     return {
       ...node,
-      marks: [...(node.marks ?? []), mark],
+      marks: [...existing, mark],
     };
   });
 }
@@ -39,13 +48,15 @@ function parseInlineMarkdown(value: string): JSONContent[] {
   const findNext = (source: string) => {
     const patterns = [
       { type: 'link', regex: /\[([^\]]+)\]\((https?:\/\/[^)\s]+|mailto:[^)\s]+|#[^)\s]+|\/[^)\s]+)\)/ },
-      { type: 'code', regex: /`([^`]+)`/ },
-      { type: 'bold', regex: /\*\*([^*]+)\*\*/ },
-      { type: 'bold', regex: /__([^_]+)__/ },
-      { type: 'strike', regex: /~~([^~]+)~~/ },
-      { type: 'highlight', regex: /==([^=\s][^=]*?)==/ },
-      { type: 'italic', regex: /(?<!\*)\*([^*\s][^*]*?)\*(?!\*)/ },
-      { type: 'italic', regex: /(?<!_)_([^_\s][^_]*?)_(?!_)/ },
+      { type: 'code', regex: /`([^`\n]+)`/ },
+      { type: 'boldItalic', regex: /\*\*\*(?!\s)(.+?)(?<!\s)\*\*\*/ },
+      { type: 'bold', regex: /\*\*(?!\s)(.+?)(?<!\s)\*\*/ },
+      { type: 'bold', regex: /(?<![A-Za-z0-9_])__(?!\s)(.+?)(?<!\s)__(?![A-Za-z0-9_])/ },
+      { type: 'strike', regex: /~~(?!\s)(.+?)(?<!\s)~~/ },
+      { type: 'highlight', regex: /==([^=\s](?:[^=]*?[^=\s])?)==/ },
+      { type: 'italic', regex: /(?<!\*)\*([^*\s](?:[^*]*?[^*\s])?)\*(?!\*)/ },
+      // Intraword underscores (snake_case, URLs with `_`) must never turn into italics.
+      { type: 'italic', regex: /(?<![A-Za-z0-9_/:])_([^_\s](?:[^_]*?[^_\s])?)_(?![A-Za-z0-9_/:])/ },
     ] as const;
 
     return patterns
@@ -76,6 +87,9 @@ function parseInlineMarkdown(value: string): JSONContent[] {
       );
     } else if (next.type === 'code') {
       pushText(content, [{ type: 'code' }]);
+    } else if (next.type === 'boldItalic') {
+      const inner = applyMark(parseInlineMarkdown(content), { type: 'italic' });
+      nodes.push(...applyMark(inner, { type: 'bold' }));
     } else {
       nodes.push(
         ...applyMark(parseInlineMarkdown(content), {
@@ -169,16 +183,107 @@ function readMarkdownTable(lines: string[], start: number): { table: MarkdownTab
   };
 }
 
+type ListKind = 'bulletList' | 'orderedList' | 'taskList';
+
+type ParsedListLine = {
+  kind: ListKind;
+  indent: number;
+  contentIndent: number;
+  text: string;
+  checked?: boolean;
+  orderNumber?: number;
+};
+
+function expandLeadingTabs(line: string): string {
+  return line.replace(/^\t+/, (tabs) => '  '.repeat(tabs.length));
+}
+
+function measureIndent(line: string): number {
+  const expanded = expandLeadingTabs(line);
+  return expanded.match(/^ */)?.[0].length ?? 0;
+}
+
+function stripIndent(line: string, spaces: number): string {
+  const expanded = expandLeadingTabs(line);
+  let removed = 0;
+  while (removed < spaces && expanded[removed] === ' ') {
+    removed += 1;
+  }
+  return expanded.slice(removed);
+}
+
+function isHorizontalRuleLine(trimmed: string): boolean {
+  return /^(?:-\s*){3,}$|^(?:\*\s*){3,}$|^(?:_\s*){3,}$/.test(trimmed);
+}
+
+function matchCodeFenceOpen(trimmed: string): { fenceChar: '`' | '~'; fenceLength: number; language: string } | null {
+  const match = trimmed.match(/^(`{3,}|~{3,})\s*([^\s`~]*).*$/);
+  if (!match) return null;
+  const fence = match[1];
+  const fenceChar = fence[0] as '`' | '~';
+  return {
+    fenceChar,
+    fenceLength: fence.length,
+    language: (match[2] ?? '').trim().toLowerCase(),
+  };
+}
+
+function isCodeFenceClose(trimmed: string, fenceChar: '`' | '~', minLength: number): boolean {
+  const pattern = fenceChar === '`' ? new RegExp(`^\`{${minLength},}\\s*$`) : new RegExp(`^~{${minLength},}\\s*$`);
+  return pattern.test(trimmed);
+}
+
+function parseListMarker(line: string): ParsedListLine | null {
+  const expanded = expandLeadingTabs(line);
+  const trimmed = expanded.trim();
+  if (!trimmed || isHorizontalRuleLine(trimmed)) return null;
+
+  const taskMatch = expanded.match(/^( *)([-*+])\s+\[([ xX])\]\s+(.*)$/);
+  if (taskMatch) {
+    return {
+      kind: 'taskList',
+      indent: taskMatch[1].length,
+      contentIndent: Math.max(taskMatch[1].length + 2, taskMatch[0].length - taskMatch[4].length),
+      checked: taskMatch[3].toLowerCase() === 'x',
+      text: taskMatch[4].trim(),
+    };
+  }
+
+  const bulletMatch = expanded.match(/^( *)([-*+])\s+(.+)$/);
+  if (bulletMatch) {
+    return {
+      kind: 'bulletList',
+      indent: bulletMatch[1].length,
+      contentIndent: bulletMatch[1].length + 2,
+      text: bulletMatch[3].trim(),
+    };
+  }
+
+  const orderedMatch = expanded.match(/^( *)(\d+)[.)]\s+(.+)$/);
+  if (orderedMatch) {
+    return {
+      kind: 'orderedList',
+      indent: orderedMatch[1].length,
+      contentIndent: orderedMatch[1].length + 2,
+      orderNumber: Number.parseInt(orderedMatch[2], 10),
+      text: orderedMatch[3].trim(),
+    };
+  }
+
+  return null;
+}
+
+function findNextNonEmptyLineIndex(lines: string[], from: number): number {
+  for (let i = from; i < lines.length; i += 1) {
+    if (lines[i].trim().length > 0) return i;
+  }
+  return -1;
+}
+
 export function textToArticleBlocks(text: string): JSONContent[] {
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   const blocks: JSONContent[] = [];
   let paragraph: string[] = [];
-  let bulletItems: string[] = [];
-  let orderedItems: string[] = [];
-  let taskItems: Array<{ checked: boolean; text: string }> = [];
-  let codeLines: string[] = [];
-  let codeLanguage = '';
-  let inCode = false;
 
   const textNode = (value: string): JSONContent[] => (value ? parseInlineMarkdown(value) : []);
   const rawTextNode = (value: string): JSONContent[] => (value ? [{ type: 'text', text: value }] : []);
@@ -219,96 +324,201 @@ export function textToArticleBlocks(text: string): JSONContent[] {
     });
     paragraph = [];
   };
-  const flushBulletList = () => {
-    if (!bulletItems.length) return;
-    blocks.push({
-      type: 'bulletList',
-      content: bulletItems.map((item) => ({
-        type: 'listItem',
-        content: [{ type: 'paragraph', content: textNode(item) }],
-      })),
-    });
-    bulletItems = [];
-  };
-  const flushOrderedList = () => {
-    if (!orderedItems.length) return;
-    blocks.push({
-      type: 'orderedList',
-      content: orderedItems.map((item) => ({
-        type: 'listItem',
-        content: [{ type: 'paragraph', content: textNode(item) }],
-      })),
-    });
-    orderedItems = [];
-  };
-  const flushTaskList = () => {
-    if (!taskItems.length) return;
-    blocks.push({
-      type: 'taskList',
-      content: taskItems.map((item) => ({
-        type: 'taskItem',
-        attrs: { checked: item.checked },
-        content: [{ type: 'paragraph', content: textNode(item.text) }],
-      })),
-    });
-    taskItems = [];
-  };
-  const flushLooseBlocks = () => {
-    flushParagraph();
-    flushBulletList();
-    flushOrderedList();
-    flushTaskList();
+
+  const readListBlock = (startIndex: number, firstMarker: ParsedListLine): { node: JSONContent; endIndex: number } => {
+    const baseIndent = firstMarker.indent;
+    const listKind = firstMarker.kind;
+    const startOrder = firstMarker.orderNumber ?? 1;
+    const items: JSONContent[] = [];
+    let index = startIndex;
+
+    while (index < lines.length) {
+      const marker = parseListMarker(lines[index]);
+      if (!marker || marker.kind !== listKind || Math.abs(marker.indent - baseIndent) > 1) {
+        break;
+      }
+
+      const itemTextParts: string[] = marker.text ? [marker.text] : [];
+      const childBlockLines: string[] = [];
+      const childDedupeIndent = Math.max(baseIndent + 2, marker.contentIndent);
+      let sawBlankInsideItem = false;
+      index += 1;
+
+      while (index < lines.length) {
+        const rawLine = lines[index];
+        const trimmedLine = rawLine.trim();
+
+        if (!trimmedLine) {
+          const nextNonEmpty = findNextNonEmptyLineIndex(lines, index + 1);
+          if (nextNonEmpty === -1) {
+            index = lines.length;
+            break;
+          }
+          const nextIndent = measureIndent(lines[nextNonEmpty]);
+          const nextMarker = parseListMarker(lines[nextNonEmpty]);
+
+          // Indented block after a blank line belongs to the current list item.
+          if (nextIndent >= baseIndent + 2) {
+            sawBlankInsideItem = true;
+            if (childBlockLines.length > 0) childBlockLines.push('');
+            index += 1;
+            continue;
+          }
+
+          // Loose list: blank line followed by another item of the same list kind at baseIndent.
+          if (nextMarker && nextMarker.kind === listKind && Math.abs(nextMarker.indent - baseIndent) <= 1) {
+            index = nextNonEmpty;
+            break;
+          }
+
+          // Otherwise the list ends at this blank line.
+          index = nextNonEmpty - 1;
+          break;
+        }
+
+        const lineIndent = measureIndent(rawLine);
+        const lineMarker = parseListMarker(rawLine);
+
+        // Sibling or parent list item at <= baseIndent + 1 ends this item.
+        if (lineMarker && lineMarker.indent <= baseIndent + 1) {
+          break;
+        }
+
+        // Unindented top-level structural blocks end the list.
+        if (lineIndent <= baseIndent) {
+          if (
+            matchCodeFenceOpen(trimmedLine) ||
+            isHorizontalRuleLine(trimmedLine) ||
+            /^(#{1,6})\s+\S/.test(trimmedLine) ||
+            /^>\s?/.test(trimmedLine) ||
+            (trimmedLine.includes('|') && Boolean(readMarkdownTable(lines, index)))
+          ) {
+            break;
+          }
+        }
+
+        // Indented nested list, fenced code block, heading, quote, or paragraph after blank/child blocks
+        if (lineIndent >= baseIndent + 2) {
+          const isChildStructural =
+            Boolean(lineMarker) ||
+            Boolean(matchCodeFenceOpen(trimmedLine)) ||
+            /^>\s?/.test(trimmedLine) ||
+            /^(#{1,6})\s+\S/.test(trimmedLine);
+
+          if (childBlockLines.length > 0 || sawBlankInsideItem || isChildStructural) {
+            // If an indented code fence starts inside the list item, consume until its closing fence.
+            const fenceOpen = matchCodeFenceOpen(trimmedLine);
+            if (fenceOpen) {
+              childBlockLines.push(stripIndent(rawLine, Math.min(lineIndent, childDedupeIndent)));
+              index += 1;
+              while (index < lines.length) {
+                const codeRaw = lines[index];
+                childBlockLines.push(stripIndent(codeRaw, Math.min(measureIndent(codeRaw), childDedupeIndent)));
+                if (isCodeFenceClose(codeRaw.trim(), fenceOpen.fenceChar, fenceOpen.fenceLength)) {
+                  index += 1;
+                  break;
+                }
+                index += 1;
+              }
+              continue;
+            }
+
+            childBlockLines.push(stripIndent(rawLine, Math.min(lineIndent, childDedupeIndent)));
+            index += 1;
+            continue;
+          }
+        }
+
+        // Tight continuation line of the item's opening paragraph.
+        if (!sawBlankInsideItem && childBlockLines.length === 0) {
+          itemTextParts.push(trimmedLine);
+          index += 1;
+          continue;
+        }
+
+        break;
+      }
+
+      const firstParaText = itemTextParts.join(' ').trim();
+      const firstParaContent = textNode(firstParaText);
+      const firstParagraph: JSONContent = firstParaContent.length
+        ? { type: 'paragraph', content: firstParaContent }
+        : { type: 'paragraph' };
+
+      const nestedBlocks = childBlockLines.length > 0 ? textToArticleBlocks(childBlockLines.join('\n')) : [];
+      const itemContent = [firstParagraph, ...nestedBlocks];
+
+      if (listKind === 'taskList') {
+        items.push({
+          type: 'taskItem',
+          attrs: { checked: Boolean(marker.checked) },
+          content: itemContent,
+        });
+      } else {
+        items.push({
+          type: 'listItem',
+          content: itemContent,
+        });
+      }
+    }
+
+    const listNode: JSONContent = {
+      type: listKind,
+      ...(listKind === 'orderedList' && startOrder !== 1 ? { attrs: { start: startOrder } } : {}),
+      content: items,
+    };
+
+    return { node: listNode, endIndex: index - 1 };
   };
 
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
     const line = lines[lineIndex];
     const trimmed = line.trim();
 
-    if (trimmed.startsWith('```')) {
-      if (inCode) {
-        blocks.push({
-          type: 'codeBlock',
-          ...(codeLanguage ? { attrs: { language: codeLanguage } } : {}),
-          content: rawTextNode(codeLines.join('\n')),
-        });
-        codeLines = [];
-        codeLanguage = '';
-        inCode = false;
-      } else {
-        flushLooseBlocks();
-        codeLanguage = trimmed.slice(3).trim().split(/\s+/)[0]?.toLowerCase() ?? '';
-        inCode = true;
+    const fenceOpen = matchCodeFenceOpen(trimmed);
+    if (fenceOpen) {
+      flushParagraph();
+      const codeLines: string[] = [];
+      const fenceIndent = measureIndent(line);
+      lineIndex += 1;
+      while (lineIndex < lines.length) {
+        const current = lines[lineIndex];
+        if (isCodeFenceClose(current.trim(), fenceOpen.fenceChar, fenceOpen.fenceLength)) {
+          break;
+        }
+        codeLines.push(fenceIndent > 0 ? stripIndent(current, fenceIndent) : current);
+        lineIndex += 1;
       }
-      continue;
-    }
-
-    if (inCode) {
-      codeLines.push(line);
+      blocks.push({
+        type: 'codeBlock',
+        ...(fenceOpen.language ? { attrs: { language: fenceOpen.language } } : {}),
+        content: rawTextNode(codeLines.join('\n')),
+      });
       continue;
     }
 
     if (!trimmed) {
-      flushLooseBlocks();
-      continue;
-    }
-
-    if (/^---+$/.test(trimmed)) {
-      flushLooseBlocks();
-      blocks.push({ type: 'horizontalRule' });
+      flushParagraph();
       continue;
     }
 
     const markdownTable = readMarkdownTable(lines, lineIndex);
     if (markdownTable) {
-      flushLooseBlocks();
+      flushParagraph();
       blocks.push(tableNode(markdownTable.table));
       lineIndex = markdownTable.endIndex;
       continue;
     }
 
-    const heading = trimmed.match(/^(#{1,3})\s+(.+)$/);
+    if (isHorizontalRuleLine(trimmed)) {
+      flushParagraph();
+      blocks.push({ type: 'horizontalRule' });
+      continue;
+    }
+
+    const heading = trimmed.match(/^(#{1,6})\s+(.+?)(?:\s+#+\s*)?$/);
     if (heading) {
-      flushLooseBlocks();
+      flushParagraph();
       blocks.push({
         type: 'heading',
         attrs: { level: heading[1].length },
@@ -317,60 +527,51 @@ export function textToArticleBlocks(text: string): JSONContent[] {
       continue;
     }
 
-    const quote = trimmed.match(/^>\s+(.+)$/);
-    if (quote) {
-      flushLooseBlocks();
+    const standaloneImage = trimmed.match(/^!\[([^\]]*)\]\((https?:\/\/[^)\s]+|\/[^)\s]+)(?:\s+"([^"]*)")?\)$/);
+    if (standaloneImage) {
+      flushParagraph();
+      blocks.push({
+        type: 'image',
+        attrs: {
+          alt: standaloneImage[1],
+          src: standaloneImage[2],
+          ...(standaloneImage[3] ? { title: standaloneImage[3] } : {}),
+        },
+      });
+      continue;
+    }
+
+    if (/^>(?:\s+.*|\s*)$/.test(trimmed)) {
+      flushParagraph();
+      const quoteLines: string[] = [];
+      while (lineIndex < lines.length) {
+        const currentTrimmed = lines[lineIndex].trim();
+        const quoteMatch = currentTrimmed.match(/^>\s?(.*)$/);
+        if (!quoteMatch) break;
+        quoteLines.push(quoteMatch[1]);
+        lineIndex += 1;
+      }
+      lineIndex -= 1;
       blocks.push({
         type: 'blockquote',
-        content: [{ type: 'paragraph', content: textNode(quote[1].trim()) }],
+        content: textToArticleBlocks(quoteLines.join('\n')),
       });
       continue;
     }
 
-    const taskMatch = trimmed.match(/^[-*+]\s+\[([ xX])\]\s+(.+)$/);
-    if (taskMatch) {
+    const listMarker = parseListMarker(line);
+    if (listMarker) {
       flushParagraph();
-      flushBulletList();
-      flushOrderedList();
-      taskItems.push({
-        checked: taskMatch[1].toLowerCase() === 'x',
-        text: taskMatch[2].trim(),
-      });
+      const parsedList = readListBlock(lineIndex, listMarker);
+      blocks.push(parsedList.node);
+      lineIndex = parsedList.endIndex;
       continue;
     }
 
-    const unordered = trimmed.match(/^[-*+]\s+(.+)$/);
-    if (unordered) {
-      flushParagraph();
-      flushOrderedList();
-      flushTaskList();
-      bulletItems.push(unordered[1].trim());
-      continue;
-    }
-
-    const ordered = trimmed.match(/^\d+[.)]\s+(.+)$/);
-    if (ordered) {
-      flushParagraph();
-      flushBulletList();
-      flushTaskList();
-      orderedItems.push(ordered[1].trim());
-      continue;
-    }
-
-    flushBulletList();
-    flushOrderedList();
-    flushTaskList();
     paragraph.push(trimmed);
   }
 
-  if (inCode) {
-    blocks.push({
-      type: 'codeBlock',
-      ...(codeLanguage ? { attrs: { language: codeLanguage } } : {}),
-      content: rawTextNode(codeLines.join('\n')),
-    });
-  }
-  flushLooseBlocks();
+  flushParagraph();
 
   return blocks.length ? blocks : [{ type: 'paragraph' }];
 }
@@ -381,9 +582,9 @@ export function textToArticleBlocks(text: string): JSONContent[] {
 const inlineMarkdownPatterns = [
   /\[[^\]]+\]\((https?:\/\/[^)\s]+|mailto:[^)\s]+|#[^)\s]+|\/[^)\s]+)\)/,
   /`[^`\n]+`/,
-  /(^|[^\w*])\*\*[^*\n]+\*\*(?!\*)/,
-  /(^|[^\w_])__[^_\n]+__(?!_)/,
-  /~~[^~\n]+~~/,
+  /(^|[^\w*])\*\*(?!\s)[^*\n]*?\S\*\*(?!\*)/,
+  /(^|[^\w_])__(?!\s)[^_\n]*?\S__(?!_)/,
+  /~~(?!\s)[^~\n]*?\S~~/,
 ];
 
 export function looksLikeMarkdown(text: string): boolean {
@@ -394,18 +595,20 @@ export function looksLikeMarkdown(text: string): boolean {
   for (let index = 0; index < lines.length; index += 1) {
     const trimmed = lines[index].trim();
     if (!trimmed) continue;
-    if (trimmed.startsWith('```')) return true;
+    if (matchCodeFenceOpen(trimmed)) return true;
     if (/^#{1,6}\s+\S/.test(trimmed)) return true;
     if (/^>\s+\S/.test(trimmed)) return true;
     if (/^[-*+]\s+\[[ xX]\]\s+\S/.test(trimmed)) return true;
     if (/^[-*+]\s+\S/.test(trimmed)) return true;
     if (/^\d+[.)]\s+\S/.test(trimmed)) return true;
     if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) return true;
+    if (/^!\[[^\]]*\]\((https?:\/\/[^)\s]+|\/[^)\s]+)(?:\s+"[^"]*")?\)$/.test(trimmed)) return true;
     if (trimmed.includes('|') && readMarkdownTable(lines, index)) return true;
   }
 
   return inlineMarkdownPatterns.some((pattern) => pattern.test(source));
 }
+
 export function extractEmbeddedBoardIds(content: JSONContent) {
   const boardIds = new Set<string>();
 

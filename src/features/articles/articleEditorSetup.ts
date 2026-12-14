@@ -13,7 +13,8 @@ import { TextStyle } from '@tiptap/extension-text-style';
 import StarterKit from '@tiptap/starter-kit';
 import { Extension } from '@tiptap/core';
 import { Plugin } from '@tiptap/pm/state';
-import { looksLikeMarkdown, textToArticleBlocks } from './articleContent';
+import { textToArticleBlocks } from './articleContent';
+import { normalizePastedRichHtml, shouldParseClipboardAsMarkdown } from './articlePaste';
 import {
   BoardEmbedNode,
   CalloutNode,
@@ -27,10 +28,13 @@ import {
 import type { ArticleEditorExtraProps } from './types';
 
 export const articleEditorSurfaceClassName = [
-  'min-h-[420px] text-base leading-7 text-slate-800 outline-none',
-  '[&_h1]:mb-3 [&_h1]:mt-6 [&_h1]:text-3xl [&_h1]:font-black [&_h1]:text-slate-950',
-  '[&_h2]:mb-3 [&_h2]:mt-6 [&_h2]:text-2xl [&_h2]:font-black [&_h2]:text-slate-950',
-  '[&_h3]:mb-3 [&_h3]:mt-6 [&_h3]:text-xl [&_h3]:font-black [&_h3]:text-slate-950',
+  'min-h-[420px] max-[680px]:min-h-[280px] text-base leading-7 text-slate-800 dark:text-slate-200 outline-none',
+  '[&_h1]:mb-3 [&_h1]:mt-6 [&_h1]:text-3xl [&_h1]:font-black [&_h1]:text-slate-950 dark:[&_h1]:text-slate-50',
+  '[&_h2]:mb-3 [&_h2]:mt-6 [&_h2]:text-2xl [&_h2]:font-black [&_h2]:text-slate-950 dark:[&_h2]:text-slate-50',
+  '[&_h3]:mb-3 [&_h3]:mt-6 [&_h3]:text-xl [&_h3]:font-black [&_h3]:text-slate-950 dark:[&_h3]:text-slate-50',
+  '[&_h4]:mb-2 [&_h4]:mt-5 [&_h4]:text-lg [&_h4]:font-extrabold [&_h4]:text-slate-950 dark:[&_h4]:text-slate-50',
+  '[&_h5]:mb-2 [&_h5]:mt-4 [&_h5]:text-base [&_h5]:font-extrabold [&_h5]:text-slate-950 dark:[&_h5]:text-slate-50',
+  '[&_h6]:mb-2 [&_h6]:mt-4 [&_h6]:text-sm [&_h6]:font-bold [&_h6]:uppercase [&_h6]:tracking-wide [&_h6]:text-slate-700 dark:[&_h6]:text-slate-300',
   '[&_p]:my-3 [&_a]:text-slate-950 [&_a]:underline [&_a]:decoration-slate-300 [&_a]:underline-offset-4',
   '[&_ul:not([data-task-list])]:my-3 [&_ul:not([data-task-list])]:list-disc [&_ul:not([data-task-list])]:pl-6',
   '[&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-6',
@@ -58,16 +62,25 @@ const MarkdownPaste = Extension.create({
     return [
       new Plugin({
         props: {
+          transformPastedHTML: (html) => normalizePastedRichHtml(html),
           handlePaste: (_view, event) => {
-            // Rich-text clipboards (copied from web pages) keep the default
-            // HTML paste path; only raw plain text gets the markdown parse.
-            if (event.clipboardData?.getData('text/html')) return false;
-
             const text = event.clipboardData?.getData('text/plain') ?? '';
-            if (!looksLikeMarkdown(text)) return false;
+            const html = event.clipboardData?.getData('text/html') ?? '';
+            if (!shouldParseClipboardAsMarkdown(text, html)) return false;
+
+            const blocks = textToArticleBlocks(text);
+            const singleInlineParagraph =
+              !text.includes('\n') &&
+              blocks.length === 1 &&
+              blocks[0]?.type === 'paragraph' &&
+              Array.isArray(blocks[0].content);
 
             event.preventDefault();
-            editor.chain().focus().insertContent(textToArticleBlocks(text)).run();
+            editor
+              .chain()
+              .focus()
+              .insertContent(singleInlineParagraph ? blocks[0].content! : blocks)
+              .run();
             return true;
           },
         },
