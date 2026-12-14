@@ -276,7 +276,14 @@ export const EnhancedCodeBlockNode = Node.create({
     return {
       language: {
         default: '',
-        parseHTML: (element) => element.getAttribute('data-language') || '',
+        parseHTML: (element) => {
+          const direct = element.getAttribute('data-language')?.trim();
+          if (direct) return direct.toLowerCase();
+          const codeEl = element.querySelector('code');
+          const combinedClass = `${element.className || ''} ${codeEl?.className || ''}`;
+          const match = combinedClass.match(/(?:^|\s)(?:language|lang)-([a-zA-Z0-9_+#.-]+)/i);
+          return match ? match[1].toLowerCase() : '';
+        },
         renderHTML: (attrs) => (attrs.language ? { 'data-language': attrs.language } : {}),
       },
       wrap: {

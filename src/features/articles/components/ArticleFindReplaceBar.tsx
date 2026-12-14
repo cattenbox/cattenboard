@@ -88,18 +88,18 @@ export function ArticleFindReplaceBar({
               onClose();
             }
           }}
-          className="h-8 min-w-[160px] flex-1 bg-white text-xs dark:bg-slate-950"
+          className="h-8 min-w-[140px] flex-1 bg-white text-xs max-[680px]:h-11 max-[680px]:text-base dark:bg-slate-950"
         />
-        <span className="min-w-14 text-center font-mono text-xs text-slate-500">
+        <span className="min-w-12 text-center font-mono text-xs text-slate-500">
           {query ? (matches.length > 0 ? `${clampedIndex + 1} / ${matches.length}` : t.articleNoMatches) : '0 / 0'}
         </span>
-        <Button type="button" variant="outline" size="icon-xs" disabled={matches.length === 0} onClick={() => stepMatch(-1)}>
+        <Button type="button" variant="outline" size="icon-xs" className="max-[680px]:size-11" disabled={matches.length === 0} onClick={() => stepMatch(-1)}>
           <ChevronUp size={13} />
         </Button>
-        <Button type="button" variant="outline" size="icon-xs" disabled={matches.length === 0} onClick={() => stepMatch(1)}>
+        <Button type="button" variant="outline" size="icon-xs" className="max-[680px]:size-11" disabled={matches.length === 0} onClick={() => stepMatch(1)}>
           <ChevronDown size={13} />
         </Button>
-        <Button type="button" variant="ghost" size="icon-xs" aria-label={t.close} onClick={onClose}>
+        <Button type="button" variant="ghost" size="icon-xs" className="max-[680px]:size-11" aria-label={t.close} onClick={onClose}>
           <X size={14} />
         </Button>
       </div>
@@ -120,12 +120,12 @@ export function ArticleFindReplaceBar({
                 onClose();
               }
             }}
-            className="h-8 min-w-[160px] flex-1 bg-white text-xs dark:bg-slate-950"
+            className="h-8 min-w-[140px] flex-1 bg-white text-xs max-[680px]:h-11 max-[680px]:text-base dark:bg-slate-950"
           />
-          <Button type="button" variant="outline" size="xs" disabled={matches.length === 0} onClick={handleReplaceCurrent}>
+          <Button type="button" variant="outline" size="xs" className="max-[680px]:min-h-11 max-[680px]:px-3" disabled={matches.length === 0} onClick={handleReplaceCurrent}>
             {t.articleReplaceOne}
           </Button>
-          <Button type="button" size="xs" disabled={matches.length === 0} onClick={handleReplaceAll}>
+          <Button type="button" size="xs" className="max-[680px]:min-h-11 max-[680px]:px-3" disabled={matches.length === 0} onClick={handleReplaceAll}>
             {t.articleReplaceAll}
           </Button>
         </div>

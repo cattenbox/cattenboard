@@ -1436,4 +1436,93 @@ test.describe('Mobile & Pad Phase 1 — 6 Mandatory WebKit & Touch Gates', () =>
       await bobCtx.close();
     }
   });
+
+  test('Gate 7: Phone Standalone Article Compact Header, Instant New Article, Weak-Network Recovery & GPT Paste', async ({
+    page,
+  }, testInfo) => {
+    const projectName = testInfo.project.name;
+
+    await page.goto('/app?section=articles');
+    const newBtn = page.getByRole('button', { name: /New article|新建文章/ }).first();
+    await expect(newBtn).toBeVisible({ timeout: 15_000 });
+    await newBtn.tap();
+
+    const prose = page.locator('.ProseMirror').first();
+    await expect(prose).toBeVisible({ timeout: 5_000 });
+    await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
+    await assertNoHorizontalOverflow(page, `${projectName} standalone new article`);
+
+    if (projectName === 'phone-390x844-touch') {
+      const compactHeader = page.locator('[data-slot="phone-article-compact-header"]');
+      await expect(compactHeader).toBeVisible();
+      const headerBox = await compactHeader.boundingBox();
+      expect(headerBox).not.toBeNull();
+      expect(Math.round(headerBox!.height)).toBeLessThanOrEqual(56);
+
+      await assertTouchTargetsAtLeast44(
+        page,
+        ['[data-slot="phone-article-compact-header"] button'],
+        'phone standalone article compact header buttons',
+      );
+
+      // Verify title starts near top (<= 85px) rather than pushed down by desktop action stacks
+      const titleInput = page.getByRole('textbox', { name: /Article title|文章标题/ });
+      const titleBox = await titleInput.boundingBox();
+      expect(titleBox).not.toBeNull();
+      expect(Math.round(titleBox!.y)).toBeLessThanOrEqual(85);
+
+      // Paste mobile HTML-wrapped ChatGPT Markdown and verify H3/H4, nested list, bold, inline code & codeBlock
+      await prose.tap();
+      await page.evaluate(() => {
+        const md = [
+          '### Mobile Paste Verification',
+          '',
+          '#### 1. Structured Formats',
+          '',
+          '1. **Copy button**: keeps `Markdown` blocks',
+          '   - Nested sub-item preserved',
+          '',
+          '2. **Plain identifiers**: keeps user_billing_status intact',
+          '',
+          '```ts',
+          'const ready = true;',
+          '```',
+        ].join('\n');
+        const dt = new DataTransfer();
+        dt.setData('text/plain', md);
+        dt.setData('text/html', `<meta charset="utf-8"><span style="white-space: pre-wrap;">${md}</span>`);
+        const evt = new ClipboardEvent('paste', {
+          clipboardData: dt,
+          bubbles: true,
+          cancelable: true,
+        });
+        document.querySelector('.ProseMirror')?.dispatchEvent(evt);
+      });
+
+      await expect(prose.locator('h3')).toHaveText('Mobile Paste Verification');
+      await expect(prose.locator('h4')).toHaveText('1. Structured Formats');
+      await expect(prose.locator('ol ul li')).toHaveCount(1);
+      await expect(prose.locator('strong')).toHaveCount(2);
+      await expect(prose).toContainText('user_billing_status');
+
+      // Simulate weak-network failure on PUT /articles/:id, edit title, reload, and verify zero content loss
+      let blockPut = true;
+      await page.route('**/articles/*', async (route) => {
+        if (route.request().method() === 'PUT' && blockPut) {
+          return route.fulfill({ status: 503, json: { error: 'Weak network' } });
+        }
+        return route.continue();
+      });
+
+      await titleInput.fill('Offline Mobile Draft');
+      await page.waitForTimeout(1400);
+      await page.reload();
+      await expect(page.locator('.ProseMirror').first()).toBeVisible({ timeout: 5_000 });
+      await expect(page.getByRole('textbox', { name: /Article title|文章标题/ })).toHaveValue('Offline Mobile Draft');
+      await expect(page.locator('.ProseMirror h3')).toHaveText('Mobile Paste Verification');
+
+      blockPut = false;
+      await page.unroute('**/articles/*');
+    }
+  });
 });

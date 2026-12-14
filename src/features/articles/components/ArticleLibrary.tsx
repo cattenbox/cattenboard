@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { useProjectList } from '@/features/home/useProjectList';
 import { LoadMore } from '@/features/home/components/LoadMore';
 import { SignedIn, SignedOut, UserButton } from '@clerk/clerk-react';
+import { readDevE2EAuthBridge } from '@/lib/appAuth';
+import { useWorkspaceViewport } from '@/hooks/useWorkspaceViewport';
 import { ArrowLeft, FilePlus2, FileText } from 'lucide-react';
 import { useAppContext } from '@/AppContext';
 import { AuthPanel } from '@/components/AuthPanel';
@@ -109,6 +111,8 @@ function WorkspaceArticlesSwitcher({
 
 export function ArticleLibrary(props: ArticleLibraryProps) {
   const { authEnabled, language, onBack, onLanguageChange, t } = props;
+  const devBridge = readDevE2EAuthBridge();
+  const viewport = useWorkspaceViewport();
   const { workspaceId } = useAppContext();
   const [newArticleId] = useState(createArticleId);
   const resolvedArticleId = props.articleId || newArticleId;
@@ -127,6 +131,139 @@ export function ArticleLibrary(props: ArticleLibraryProps) {
     );
   }
 
+  const phoneStandaloneContent = (
+    <div
+      data-slot="phone-standalone-article-shell"
+      className="flex h-[100dvh] w-full flex-col overflow-hidden bg-[color:var(--surface)]"
+    >
+      <div
+        className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden"
+        style={{
+          scrollPaddingBottom: 'calc(var(--keyboard-inset, 0px) + var(--kb-accessory-h, 44px) + 28px)',
+        }}
+      >
+        <ArticleEditor
+          key={JSON.stringify([workspaceId, props.boardOwnerId, props.boardId, resolvedArticleId])}
+          compactMode
+          phoneStandaloneHeader={{
+            onBack,
+            onCreateArticle: () => props.onOpenArticle(createArticleId()),
+          }}
+          articleId={resolvedArticleId}
+          boardId={props.boardId}
+          boardOwnerId={props.boardOwnerId}
+          shareToken={props.shareToken}
+          authEnabled={props.authEnabled}
+          apiEndpoint={props.apiEndpoint}
+          language={props.language}
+          onNotify={props.onNotify}
+          t={props.t}
+          onOpenBoard={props.onOpenBoard}
+          onUsageLimitExceeded={props.onUsageLimitExceeded}
+        />
+      </div>
+    </div>
+  );
+
+  const signedInContent = viewport.isPhone ? (
+    phoneStandaloneContent
+  ) : (
+    <ResizableSidebarProvider
+      collapseLabel={t.collapseSidebar}
+      expandLabel={t.expandSidebar}
+    >
+      {({ labelsVisible, toggleButton }) => (
+        <>
+          <Sidebar className={sidebarClassName} collapsible="none" aria-label={t.articleLibrary}>
+            <SidebarContent className={sidebarContentClassName}>
+              <div className={railBrandClassName} aria-hidden="true">
+                <div className={brandMarkClassName} />
+              </div>
+              <SidebarMenu className={`${getRailNavClassName(labelsVisible)} mt-4`} aria-label={t.articleLibrary}>
+                <SidebarMenuItem>
+                  <SidebarMenuButton type="button" className={getRailButtonClassName(labelsVisible)} title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
+                    <ArrowLeft size={16} />
+                    <span>{t.backToBoards}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+                <WorkspaceArticlesSwitcher
+                  apiEndpoint={props.apiEndpoint}
+                  activeArticleId={resolvedArticleId}
+                  labelsVisible={labelsVisible}
+                  onOpenArticle={props.onOpenArticle}
+                  t={t}
+                />
+              </SidebarMenu>
+            </SidebarContent>
+            <SidebarFooter className={sidebarContentClassName}>
+              <SidebarMenu>
+                <SidebarMenuItem>
+                  {toggleButton}
+                </SidebarMenuItem>
+              </SidebarMenu>
+            </SidebarFooter>
+          </Sidebar>
+
+          <div className={mainClassName}>
+            <header className={subpageHeaderClassName}>
+              <div className={brandClassName}>
+                <div>
+                  <span className={eyebrowClassName}>{t.articles}</span>
+                  <h1 className={pageTitleClassName}>{t.articleLibrary}</h1>
+                  <p className={statusTextClassName}>{t.articleLibrarySubtitle}</p>
+                </div>
+              </div>
+              <div className={headerActionsClassName}>
+                <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
+                <ThemeToggle t={t} />
+                {devBridge ? (
+                  <span
+                    aria-hidden="true"
+                    className="grid size-7 place-items-center rounded-full bg-slate-900 text-xs font-bold text-white"
+                  >
+                    {(devBridge.displayName || 'U').slice(0, 1).toUpperCase()}
+                  </span>
+                ) : (
+                  <UserButton />
+                )}
+              </div>
+            </header>
+            <div className={subpageContentClassName}>
+              <ArticleEditor
+                key={JSON.stringify([workspaceId, props.boardOwnerId, props.boardId, resolvedArticleId])}
+                articleId={resolvedArticleId}
+                boardId={props.boardId}
+                boardOwnerId={props.boardOwnerId}
+                shareToken={props.shareToken}
+                authEnabled={props.authEnabled}
+                apiEndpoint={props.apiEndpoint}
+                language={props.language}
+                onNotify={props.onNotify}
+                t={props.t}
+                onOpenBoard={props.onOpenBoard}
+                onUsageLimitExceeded={props.onUsageLimitExceeded}
+              />
+            </div>
+          </div>
+        </>
+      )}
+    </ResizableSidebarProvider>
+  );
+
+  if (devBridge) {
+    return (
+      <main className={gridPageClassName}>
+        {devBridge.isSignedIn ? (
+          signedInContent
+        ) : (
+          <section className={authConfigPanelClassName}>
+            <p className={statusTextClassName}>{t.authSetupRequired}</p>
+          </section>
+        )}
+      </main>
+    );
+  }
+
   return (
     <main className={gridPageClassName}>
       <SignedOut>
@@ -138,79 +275,7 @@ export function ArticleLibrary(props: ArticleLibraryProps) {
           <AuthPanel t={t} />
         </div>
       </SignedOut>
-      <SignedIn>
-        <ResizableSidebarProvider
-          collapseLabel={t.collapseSidebar}
-          expandLabel={t.expandSidebar}
-        >
-          {({ labelsVisible, toggleButton }) => (
-            <>
-              <Sidebar className={sidebarClassName} collapsible="none" aria-label={t.articleLibrary}>
-                <SidebarContent className={sidebarContentClassName}>
-                  <div className={railBrandClassName} aria-hidden="true">
-                    <div className={brandMarkClassName} />
-                  </div>
-                  <SidebarMenu className={`${getRailNavClassName(labelsVisible)} mt-4`} aria-label={t.articleLibrary}>
-                    <SidebarMenuItem>
-                      <SidebarMenuButton type="button" className={getRailButtonClassName(labelsVisible)} title={t.backToBoards} aria-label={t.backToBoards} onClick={onBack}>
-                        <ArrowLeft size={16} />
-                        <span>{t.backToBoards}</span>
-                      </SidebarMenuButton>
-                    </SidebarMenuItem>
-                    <WorkspaceArticlesSwitcher
-                      apiEndpoint={props.apiEndpoint}
-                      activeArticleId={resolvedArticleId}
-                      labelsVisible={labelsVisible}
-                      onOpenArticle={props.onOpenArticle}
-                      t={t}
-                    />
-                  </SidebarMenu>
-                </SidebarContent>
-                <SidebarFooter className={sidebarContentClassName}>
-                  <SidebarMenu>
-                    <SidebarMenuItem>
-                      {toggleButton}
-                    </SidebarMenuItem>
-                  </SidebarMenu>
-                </SidebarFooter>
-              </Sidebar>
-
-              <div className={mainClassName}>
-                <header className={subpageHeaderClassName}>
-                  <div className={brandClassName}>
-                    <div>
-                      <span className={eyebrowClassName}>{t.articles}</span>
-                      <h1 className={pageTitleClassName}>{t.articleLibrary}</h1>
-                      <p className={statusTextClassName}>{t.articleLibrarySubtitle}</p>
-                    </div>
-                  </div>
-                  <div className={headerActionsClassName}>
-                    <LanguageToggle language={language} t={t} onLanguageChange={onLanguageChange} />
-                    <ThemeToggle t={t} />
-                    <UserButton />
-                  </div>
-                </header>
-                <div className={subpageContentClassName}>
-                  <ArticleEditor
-                    key={JSON.stringify([workspaceId, props.boardOwnerId, props.boardId, resolvedArticleId])}
-                    articleId={resolvedArticleId}
-                    boardId={props.boardId}
-                    boardOwnerId={props.boardOwnerId}
-                    shareToken={props.shareToken}
-                    authEnabled={props.authEnabled}
-                    apiEndpoint={props.apiEndpoint}
-                    language={props.language}
-                    onNotify={props.onNotify}
-                    t={props.t}
-                    onOpenBoard={props.onOpenBoard}
-                    onUsageLimitExceeded={props.onUsageLimitExceeded}
-                  />
-                </div>
-              </div>
-            </>
-          )}
-        </ResizableSidebarProvider>
-      </SignedIn>
+      <SignedIn>{signedInContent}</SignedIn>
     </main>
   );
 }

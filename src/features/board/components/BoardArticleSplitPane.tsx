@@ -257,7 +257,14 @@ export function BoardArticleSplitPane({
         </header>
       ) : null}
 
-      <div className={usePhoneCompactHeader ? 'flex-1 overflow-y-auto p-0' : 'flex-1 overflow-y-auto p-3'}>
+      <div
+        className={usePhoneCompactHeader ? 'flex-1 overflow-y-auto p-0' : 'flex-1 overflow-y-auto p-3'}
+        style={
+          touchTargets
+            ? { scrollPaddingBottom: 'calc(var(--keyboard-inset, 0px) + var(--kb-accessory-h, 44px) + 28px)' }
+            : undefined
+        }
+      >
         {activeArticleDiff ? (
           <ArticleDiffView
             entry={activeArticleDiff.entry}

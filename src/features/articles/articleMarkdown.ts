@@ -136,7 +136,7 @@ function serializeBlock(node: JSONContent, listDepth = 0): string {
       return (node.content ?? [])
         .map((child) => serializeBlock(child))
         .filter((part) => part.length > 0)
-        .join('\n>\n')
+        .join('\n\n')
         .split('\n')
         .map((line) => (line ? `> ${line}` : '>'))
         .join('\n');
