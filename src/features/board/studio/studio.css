@@ -339,6 +339,14 @@
   text-align: center;
 }
 .wb-play {
+  color-scheme: dark;
+  --panel-solid: #172136;
+  --ink: #f8fafc;
+  --surface-subtle: #0f172a;
+  --surface-hover: #334155;
+  --line: rgb(255 255 255 / 0.16);
+  --muted-soft: #cbd5e1;
+  color: var(--ink);
   position: absolute;
   inset: 0;
   background: #0a0f19;

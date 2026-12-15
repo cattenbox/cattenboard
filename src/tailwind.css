@@ -176,6 +176,7 @@
 
 .dark {
   --ink: #f8fafc;
+  --panel-solid: var(--surface);
   --surface: #0f172a;
   --surface-subtle: #0b1120;
   --surface-hover: #1e293b;

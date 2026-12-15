@@ -1,3 +1,5 @@
+import type { StudioMetadata } from '../shared/studioMetadata';
+
 export type Tool =
   | 'select'
   | 'marquee'
@@ -34,17 +36,7 @@ export type TextHorizontalAlign = 'left' | 'center' | 'right';
 export type TextVerticalAlign = 'top' | 'middle' | 'bottom';
 
 /** Fields every shape can carry, whatever its type. */
-type ShapeMeta = {
-  /** Local mind map within the board. The root points to itself via topicRoot. */
-  topicRoot?: string;
-  topicParent?: string;
-  topicIndex?: number;
-  /** Linked text retains its last visible value if the source disappears. */
-  sourceId?: string;
-  /** Presentation order is independent of frame.order (document order). Zero excludes a frame. */
-  pageRank?: number;
-  /** Generated text box within a frame. 0 is the heading, 1..3 are bullets. */
-  pageSlot?: number;
+type ShapeMeta = StudioMetadata & {
   /** Locked shapes cannot be selected by click or marquee, moved or edited. */
   locked?: boolean;
   /** Shapes sharing a group id are selected and moved together. */
