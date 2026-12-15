@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AppContext, type AppContextValue } from '../src/AppContext';
 import { messages } from '../src/i18n';
+import { FrameBadges } from '../src/features/board/studio/FrameBadges';
 import { DeckEditor } from '../src/features/board/studio/DeckEditor';
 import { MapEditor } from '../src/features/board/studio/MapEditor';
 import { addPage } from '../src/features/board/studio/pages';
@@ -67,4 +68,30 @@ test('removed upstream note never hides the branch review action; lost heading k
     );
   expect(renderPage(page.shapes)).toContain('Branch changed');
   expect(renderPage(page.shapes.filter((s) => s.pageSlot !== 0))).toContain('Edit frame');
+});
+
+test('frame badges use presentation order and never expose edit buttons to viewers', () => {
+  const first = addPage([], [{ text: 'First' }], 0);
+  const second = addPage(first.shapes, [{ text: 'Second' }], 1);
+  const shapes = second.shapes.map((s) => (s.id === first.id ? { ...s, pageRank: 0 } : s));
+  function badges(readOnly: boolean) {
+    const ctx = {
+      shapes,
+      renderedShapes: shapes,
+      activeTool: 'select',
+      language: 'zh',
+      t: messages.zh,
+      scale: 1,
+      position: { x: 0, y: 100 },
+      collabReadOnly: readOnly,
+    } as AppContextValue;
+    return renderToStaticMarkup(
+      <AppContext.Provider value={ctx}>
+        <FrameBadges open={noop} />
+      </AppContext.Provider>,
+    );
+  }
+  expect(badges(false)).toContain('第 1 页');
+  expect(badges(false)).toContain('加入演示');
+  expect(badges(true)).toBe('');
 });

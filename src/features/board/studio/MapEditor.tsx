@@ -34,6 +34,9 @@ export function MapEditor({
   const [zoom, setZoom] = useState(1);
   const [target, setTarget] = useState('');
   const scroll = useRef<HTMLDivElement>(null);
+  // Only an explicit node activation opts into the one-shot Tab shortcut.
+  // Arriving by keyboard or returning from a dialog leaves Tab for navigation.
+  const tabChild = useRef<string | null>(null);
   const nodes = topics(shapes, root);
   const current = nodes.find((n) => n.id === focus) ?? nodes.find((n) => n.id === root);
   const graph = layout(nodes, root, folded);
@@ -81,7 +84,7 @@ export function MapEditor({
       if (!current || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
       const key = e.key;
       const target = e.target as HTMLElement;
-      if (target.closest('button') && !target.closest('[data-node]') && !key.startsWith('Arrow')) return;
+      if (!target.closest('[data-node]')) return;
       const dest =
         key === 'ArrowLeft'
           ? parent
@@ -99,7 +102,8 @@ export function MapEditor({
         return;
       }
       if (disabled) return;
-      if (key === 'Tab') {
+      if (key === 'Insert' || (key === 'Tab' && tabChild.current === current.id)) {
+        tabChild.current = null;
         e.preventDefault();
         setPopup('child');
       }
@@ -107,7 +111,7 @@ export function MapEditor({
         e.preventDefault();
         setPopup('sibling');
       }
-      if (['Delete', 'Backspace'].includes(key) && parent) {
+      if (['Delete', 'Backspace'].includes(key) && current.id !== root) {
         e.preventDefault();
         setPopup('delete');
       }
@@ -180,6 +184,10 @@ export function MapEditor({
                 <div key={n.id} className="wb-branch" style={{ left: x, top: y - 30 }}>
                   <button
                     data-node={n.id}
+                    tabIndex={n.id === cur.id ? 0 : -1}
+                    onBlur={() => {
+                      if (tabChild.current === n.id) tabChild.current = null;
+                    }}
                     draggable={!disabled && n.id !== root}
                     title={n.text}
                     aria-pressed={n.id === cur.id}
@@ -189,7 +197,10 @@ export function MapEditor({
                       borderColor: n.id === root ? '#1f3458' : edges[c],
                     }}
                     className={target === n.id ? 'wb-drop' : ''}
-                    onClick={() => select(n.id)}
+                    onClick={() => {
+                      tabChild.current = n.id;
+                      select(n.id);
+                    }}
                     onDoubleClick={() => {
                       select(n.id);
                       if (canEdit(n)) setPopup('rename');
@@ -217,6 +228,7 @@ export function MapEditor({
                   {count > 0 && (
                     <button
                       className="wb-fold"
+                      tabIndex={-1}
                       aria-label={folded.has(n.id) ? t('展开', 'Expand') : t('折叠', 'Collapse')}
                       onClick={() => toggle(n.id)}
                     >
@@ -266,7 +278,11 @@ export function MapEditor({
             {folded.has(cur.id) ? t('展开', 'Expand') : t('折叠', 'Collapse')}
           </button>
           {!disabled && (
-            <button aria-label={t('删除分支', 'Delete branch')} disabled={!parent} onClick={() => setPopup('delete')}>
+            <button
+              aria-label={t('删除分支', 'Delete branch')}
+              disabled={cur.id === root}
+              onClick={() => setPopup('delete')}
+            >
               <Trash2 />
             </button>
           )}
@@ -275,8 +291,8 @@ export function MapEditor({
           {sourceMissing
             ? t('源对象已删除，保留最后文字', 'Source removed. Last text retained.')
             : t(
-                'Tab 子主题 · Enter 同级 · 拖到另一主题下换父级',
-                'Tab for child · Enter for sibling · Drop on another topic to reparent',
+                '点击主题后按 Tab 或用 Insert 添加子主题 · Enter 同级 · 拖动换父级',
+                'Insert or click then Tab for child · Enter for sibling · Drag to reparent',
               )}
         </small>
         <div className="wb-panel">
@@ -306,7 +322,7 @@ export function MapEditor({
         <Prompt
           title={t('删除分支？', 'Delete branch?')}
           accept={t('删除分支', 'Delete branch')}
-          disabled={disabled || !parent}
+          disabled={disabled || cur.id === root}
           close={close}
           submit={() => {
             save(removeBranch(shapes, cur));
@@ -343,8 +359,16 @@ export function MapEditor({
           submit={(data) => {
             const text = value(data, 'text');
             if (!text) return;
-            if (popup === 'rename') save(shapes.map((s) => (s.id === cur.id ? { ...cur, text } : s)));
-            else {
+            if (popup === 'rename') {
+              const linked = new Set(
+                nodes.filter((n) => n.id === cur.id || (cur.sourceId && cur.sourceId === n.sourceId)).map((n) => n.id),
+              );
+              const count = affectedPages(shapes, linked).size;
+              save(
+                shapes.map((s) => (s.id === cur.id ? { ...cur, text } : s)),
+                t('文字已更新 · 同步至 ' + count + ' 个画框', 'Text updated in ' + count + ' linked frames'),
+              );
+            } else {
               const p = popup === 'child' ? cur : parent;
               if (!p) return;
               const result = addTopic(shapes, p, text, popup === 'sibling' ? cur.id : undefined);

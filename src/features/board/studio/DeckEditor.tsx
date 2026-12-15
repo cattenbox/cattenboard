@@ -37,7 +37,13 @@ export function DeckEditor({
       ? 'pick'
       : null,
   );
-  const [over, setOver] = useState('');
+  const [over, setOver] = useState<{ id: string; after: boolean } | null>(null);
+  function afterMidpoint(event: React.DragEvent<HTMLButtonElement>) {
+    const box = event.currentTarget.getBoundingClientRect();
+    return window.matchMedia('(max-width: 720px)').matches
+      ? event.clientX > box.left + box.width / 2
+      : event.clientY > box.top + box.height / 2;
+  }
   const rail = useRef<HTMLDivElement>(null);
   useEffect(() => {
     rail.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -47,12 +53,8 @@ export function DeckEditor({
   const fields = page ? pageFields(shapes, page.id) : [];
   const title = fields.find((s) => s.pageSlot === 0);
   const source = shapes.find((s) => s.id === title?.sourceId);
-  const linked = fields.some((s) => s.sourceId);
-  const missing = fields.some((s) => {
-    if (!s.sourceId) return false;
-    const original = shapes.find((n) => n.id === s.sourceId);
-    return !original || (original.sourceId && !shapes.some((n) => n.id === original.sourceId));
-  });
+  const linked = Boolean(title?.sourceId);
+  const missing = fields.some((s) => s.sourceId && !shapes.some((n) => n.id === s.sourceId));
   const root = source?.topicRoot;
   const nodes = root ? topics(shapes, root) : [];
   const kids = source ? children(nodes, source.id) : [];
@@ -81,8 +83,7 @@ export function DeckEditor({
     const next = [...ids];
     next.splice(from, 1);
     next.splice(to, 0, id);
-    save(orderPages(shapes, next));
-    select(id);
+    if (save(orderPages(shapes, next), t('仅调整演示页序', 'Only the slide order changed'))) select(id);
   }
   return (
     <>
@@ -99,7 +100,8 @@ export function DeckEditor({
               <button
                 key={f.id}
                 aria-current={page.id === f.id ? 'page' : undefined}
-                className={'wb-thumb ' + (f.id === over ? 'wb-drop' : '')}
+                className="wb-thumb"
+                data-insert={over?.id === f.id ? (over.after ? 'after' : 'before') : undefined}
                 draggable={!readOnly}
                 onClick={() => select(f.id)}
                 onDragStart={(e) => {
@@ -108,14 +110,16 @@ export function DeckEditor({
                 }}
                 onDragOver={(e) => {
                   e.preventDefault();
-                  setOver(f.id);
+                  setOver({ id: f.id, after: afterMidpoint(e) });
                 }}
-                onDragLeave={() => setOver('')}
-                onDragEnd={() => setOver('')}
+                onDragLeave={() => setOver(null)}
+                onDragEnd={() => setOver(null)}
                 onDrop={(e) => {
                   e.preventDefault();
-                  setOver('');
-                  move(e.dataTransfer.getData('application/x-board-frame'), i);
+                  setOver(null);
+                  const id = e.dataTransfer.getData('application/x-board-frame');
+                  const insert = i + Number(afterMidpoint(e));
+                  move(id, insert - Number(ids.indexOf(id) < insert));
                 }}
               >
                 <Thumbnail shapes={shapes} t={messages} frame={f} />
@@ -189,7 +193,13 @@ export function DeckEditor({
                 <button
                   onClick={() => {
                     const next = ids.filter((id) => id !== page.id);
-                    save(orderPages(shapes, next));
+                    if (
+                      !save(
+                        orderPages(shapes, next),
+                        t('已移出演示，画框仍在画布上', 'Removed from deck. Frame kept on board.'),
+                      )
+                    )
+                      return;
                     select(next[Math.min(index, next.length - 1)] ?? '');
                   }}
                 >
@@ -282,7 +292,7 @@ export function DeckEditor({
           disabled={disabled}
           accept={t('解除关联', 'Detach')}
           submit={() => {
-            save(detach(shapes, page.id));
+            save(detach(shapes, page.id), t('已解除本页关联，其他页面不变', 'Only this slide was detached'));
             close();
           }}
         >
@@ -330,13 +340,14 @@ export function DeckEditor({
               const result = addPage(shapes, lines, index + 1);
               save(result.shapes);
               select(result.id);
-            } else if (!title) save(shapes.map((s) => (s.id === page.id ? { ...page, title: lines[0].text } : s)));
+            } else if (!fields.length)
+              save(shapes.map((s) => (s.id === page.id ? { ...page, title: lines[0].text } : s)));
             else save(updatePage(shapes, page, lines));
             close();
           }}
         >
           <Field name="0" label={t('页面标题', 'Slide title')} value={popup === 'new' ? '' : page.title} required />
-          {popup === 'new' || title ? (
+          {popup === 'new' || fields.length ? (
             [1, 2, 3].map((i) => (
               <Field
                 key={i}

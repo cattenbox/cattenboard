@@ -180,9 +180,9 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
         size = Math.max(10, Math.floor(size * 0.85));
       }
       return (
-        <Group {...common} x={shape.x} y={shape.y} rotation={shape.rotation ?? 0}
+        <Group {...common} x={shape.x} y={shape.y} rotation={shape.rotation ?? 0} opacity={fade}
           onDblClick={() => callbacks.onOpenTextEditor(shape)} onDblTap={() => callbacks.onOpenTextEditor(shape)}>
-          <Rect width={width} height={height} cornerRadius={shape.sharpCorners ? 0 : 12} {...outline} />
+          <Rect width={width} height={height} cornerRadius={shape.sharpCorners ? 0 : 12} {...outline} opacity={shape.opacity} />
           {showText && (
             <Group clipX={0} clipY={0} clipWidth={Math.abs(width)} clipHeight={Math.abs(height)}>
               {bullet && <Text text={String(shape.pageSlot).padStart(2, '0')} x={16} width={44}

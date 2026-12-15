@@ -126,7 +126,7 @@ export function arrange(shapes: BoardShape[], root: string): BoardShape[] {
   }
   const result: BoardShape[] = [];
   for (const s of shapes) {
-    if (s.topicRoot !== root) {
+    if (s.topicRoot !== root || (s.type !== 'rectangle' && s.type !== 'connector')) {
       result.push(s);
       continue;
     }
@@ -195,9 +195,20 @@ export function groupSelection(selected: BoardShape[], title: string, label: str
     group.items!.push({ text: s.text!, sourceId: s.id });
   }
   const tree = recognise(shapes, notes);
+  const used = new Set(notes.map((n) => n.id));
   return {
     seed: tree ?? { text: title, items: groups },
-    skipped: selected.filter((s) => !notes.some((n) => n.id === s.id)),
+    skipped: selected.filter((s) => {
+      if (used.has(s.id)) return false;
+      return !(
+        tree &&
+        s.type === 'connector' &&
+        s.startBindingId &&
+        s.endBindingId &&
+        used.has(s.startBindingId) &&
+        used.has(s.endBindingId)
+      );
+    }),
     recognised: Boolean(tree),
   };
 }

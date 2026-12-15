@@ -1,3 +1,4 @@
+import { repairStudioDeletion } from '../board/studio/repair';
 import { syncLinkedText } from '../board/studio/links';
 import * as awarenessProtocol from 'y-protocols/awareness';
 import { IndexeddbPersistence } from 'y-indexeddb';
@@ -663,6 +664,7 @@ export class BoardCollaborationStore {
             changed = true;
           }
         }
+        if (changed && deleteIds.length) this.repairDeletedStudioShapes(this.committedShapes);
         if (textEdit && this.committedShapes.some(s => s.sourceId || s.pageSlot === 0)) {
           const live = readIndexedShapesFromYDoc(this.doc).map(entry => entry.shape);
           const linked = syncLinkedText(this.committedShapes, live);
@@ -704,7 +706,10 @@ export class BoardCollaborationStore {
     this.txDepth += 1;
     try {
       this.doc.transact(() => {
-        changed = this.writeFullShapeListInTx(syncLinkedText(this.committedShapes, nextShapes));
+        const previous = this.committedShapes;
+        const repaired = previous.some(s => s.topicRoot || s.pageSlot !== undefined)
+          ? repairStudioDeletion(previous, nextShapes) : nextShapes;
+        changed = this.writeFullShapeListInTx(syncLinkedText(previous, repaired));
       }, origin);
     } finally {
       this.txDepth -= 1;
@@ -839,9 +844,17 @@ export class BoardCollaborationStore {
           patchShapeYMap(yMap, { frameId: undefined }, this.codecOptions);
         }
       }
+      this.repairDeletedStudioShapes(currentShapes);
     });
 
     return changed;
+  }
+
+  private repairDeletedStudioShapes(previous: BoardShape[]) {
+    if (!previous.some(s => s.topicRoot || s.pageSlot !== undefined)) return;
+    const live = readIndexedShapesFromYDoc(this.doc).map(entry => entry.shape);
+    const repaired = repairStudioDeletion(previous, live);
+    if (repaired !== live) this.writeFullShapeListInTx(repaired);
   }
 
   /**

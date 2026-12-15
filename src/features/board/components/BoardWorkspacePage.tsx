@@ -22,6 +22,7 @@ import { ArticleDiffView } from '@/features/articles/components/ArticleDiffView'
 import { createArticleId } from '@/features/articles/articleContent';
 import { boardFromArticle } from '@/features/articles/articleLink';
 import { getFitViewport } from '@/features/board/canvasGeometry';
+import { FrameBadges } from '../studio/FrameBadges';
 import { BoardStudio, type Mode } from '../studio/BoardStudio';
 import { ZOOM_STEP, zoomAroundPoint } from '@/features/board/viewportMath';
 import type { BoardCommand } from '@/features/board/canvasShortcuts';
@@ -192,7 +193,12 @@ export function BoardWorkspacePage({
   }, [desktopInspectorVisible]);
 
   const [studio, setStudio] = useState<Mode | null>(null);
-  useEffect(() => setStudio(null), [routeBoardId]);
+  const [studioFrame, setStudioFrame] = useState<string>();
+  const closeStudio = () => {
+    setStudio(null);
+    setStudioFrame(undefined);
+  };
+  useEffect(() => { setStudio(null); setStudioFrame(undefined); }, [routeBoardId]);
   const selectedMap = useMemo(() => {
     if (!ctx.selectedShapes.length) return false;
     if (ctx.selectedShapes.some(s => s.topicRoot)) return true;
@@ -202,7 +208,8 @@ export function BoardWorkspacePage({
   const selectedFrame = ctx.selectedShapes.length === 1 && ctx.selectedShapes[0].type === 'frame';
   const excludedFrame = selectedFrame && !ctx.selectedShapes[0].pageRank &&
     ctx.shapes.some(s => s.type === 'frame' && s.pageRank !== undefined);
-  const openMap = () => setStudio(selectedMap ? 'map' : ctx.selectedShapes.length ? 'build' : 'choose');
+  const canViewMap = !ctx.collabReadOnly || ctx.shapes.some(s => s.type === 'rectangle' && s.topicRoot === s.id);
+  const openMap = () => setStudio(selectedMap ? 'map' : !ctx.collabReadOnly && ctx.selectedShapes.length ? 'build' : 'choose');
   const referencedArticles = useMemo(() => {
     const seen = new Set<string>();
     return ctx.shapes.flatMap((shape) => {
@@ -459,7 +466,7 @@ export function BoardWorkspacePage({
       splitArticleOpen={Boolean(ctx.splitArticleId)}
       onStartPresentation={ctx.onStartPresentation}
       onArrangeSlides={() => setStudio('deck')}
-      onOpenMap={!ctx.collabReadOnly && !ctx.draftReviewOpen ? openMap : undefined}
+      onOpenMap={canViewMap && !ctx.draftReviewOpen ? openMap : undefined}
       onOpenCommandPalette={ctx.onOpenCommandPalette}
       onOpenTemplates={ctx.onOpenTemplates}
       onOpenVersionHistory={ctx.onOpenVersionHistory}
@@ -674,6 +681,9 @@ export function BoardWorkspacePage({
             className="relative h-full w-full animate-in fade-in-0 slide-in-from-left-3 duration-180 motion-reduce:animate-none"
           >
             {canvasNode}
+            {!studio && !ctx.presenting && !activeGesture && !ctx.placingComment && (
+              <FrameBadges open={id => { setStudioFrame(id); setStudio('deck'); }} />
+            )}
 
             {ctx.remoteSyncActive && !ctx.presenting ? (
               <RemoteCursorsOverlay
@@ -880,7 +890,7 @@ export function BoardWorkspacePage({
       {ctx.presenting ? (
         <PresentationOverlay t={ctx.t} shapes={ctx.shapes} onExit={ctx.onExitPresentation} />
       ) : studio ? (
-        <BoardStudio key={routeBoardId} start={studio} exit={() => setStudio(null)} />
+        <BoardStudio key={routeBoardId} start={studio} frameId={studioFrame} exit={closeStudio} />
       ) : !ctx.collabReadOnly &&
         !ctx.draftReviewOpen &&
         !(viewport.isCompactWorkspace && compactViewMode === 'article') &&

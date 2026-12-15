@@ -1,9 +1,9 @@
-import { useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowLeft, Download, Network, PanelsTopLeft, Play, Presentation, Redo2, Undo2 } from 'lucide-react';
 import { PresentationOverlay } from '../components/PresentationOverlay';
 import { DeckEditor } from './DeckEditor';
 import { MapEditor } from './MapEditor';
-import { Field, Layer, Prompt, useStudio, value } from './common';
+import { StudioFeedback, Field, Layer, Prompt, useStudio, value } from './common';
 import { addPage, branchLines, deck, fills, orderPages } from './pages';
 import { children, groupSelection, makeMap, topics, type Seed } from './topics';
 import { getOrderedFrames } from '../frames';
@@ -11,7 +11,7 @@ import './studio.css';
 
 export type Mode = 'map' | 'deck' | 'build' | 'choose';
 
-export function BoardStudio({ start, exit }: { start: Mode; exit: () => void }) {
+export function BoardStudio({ start, exit, frameId }: { start: Mode; exit: () => void; frameId?: string }) {
   const ctx = useStudio();
   const { shapes, translate: t, selectedShapes, boardName, readOnly, save, onUndo, onRedo, canUndo, canRedo } = ctx;
   const selected = new Set(ctx.selectedIds);
@@ -23,10 +23,21 @@ export function BoardStudio({ start, exit }: { start: Mode; exit: () => void }) 
   const [root, setRoot] = useState(chosen?.topicRoot ?? maps[0]?.id ?? '');
   const [focus, setFocus] = useState(chosen?.id ?? root);
   const [folded, fold] = useState(new Set<string>());
-  const [active, setActive] = useState(selectedShapes.find((s) => s.type === 'frame')?.id);
+  const [active, setActive] = useState(frameId ?? selectedShapes.find((s) => s.type === 'frame')?.id);
+  const [notice, setNotice] = useState<{ text: string }>();
+  useEffect(() => {
+    if (!notice) return;
+    const timeout = setTimeout(() => setNotice(undefined), 2600);
+    return () => clearTimeout(timeout);
+  }, [notice]);
   const [play, setPlay] = useState(false);
   const [preview, setPreview] = useState(false);
   const [generate, setGenerate] = useState(false);
+  const enteredFromMap = useRef(false);
+  const openDeck = () => {
+    enteredFromMap.current = true;
+    setMode('deck');
+  };
   const keys = useRef<((e: KeyboardEvent) => void) | null>(null);
   const pages = deck(shapes);
   const nodes = topics(shapes, root);
@@ -170,7 +181,7 @@ export function BoardStudio({ start, exit }: { start: Mode; exit: () => void }) 
                   {t('生成幻灯片', 'Generate slides')}
                 </button>
               )}
-              <button onClick={() => setMode('deck')}>
+              <button onClick={openDeck}>
                 <PanelsTopLeft />
                 {t('编排幻灯片', 'Slides')} · {pages.length}
               </button>
@@ -195,18 +206,25 @@ export function BoardStudio({ start, exit }: { start: Mode; exit: () => void }) 
           )}
         </div>
       </header>
-      {map ? (
-        <MapEditor root={root} focus={focus} select={setFocus} folded={folded} fold={fold} bindKeys={keys} />
-      ) : (
-        <DeckEditor
-          exit={exit}
-          active={active}
-          select={setActive}
-          editTopic={openMap}
-          preview={preview}
-          closePreview={() => setPreview(false)}
-        />
+      {notice && (
+        <div className="wb-feedback" role="status">
+          {notice.text}
+        </div>
       )}
+      <StudioFeedback.Provider value={(text) => setNotice({ text })}>
+        {map ? (
+          <MapEditor root={root} focus={focus} select={setFocus} folded={folded} fold={fold} bindKeys={keys} />
+        ) : (
+          <DeckEditor
+            exit={enteredFromMap.current ? () => setMode('map') : exit}
+            active={active}
+            select={setActive}
+            editTopic={openMap}
+            preview={preview}
+            closePreview={() => setPreview(false)}
+          />
+        )}
+      </StudioFeedback.Provider>
       {generate && (
         <Prompt
           title={t('选择要生成的页面', 'Choose slides')}
@@ -238,10 +256,16 @@ export function BoardStudio({ start, exit }: { start: Mode; exit: () => void }) 
               next = result.shapes;
               first ||= result.id;
             }
-            save(next);
+            if (!save(next)) return;
+            setNotice({
+              text: t(
+                '已生成 ' + selected.length + ' 页，原画框位置不变',
+                selected.length + ' slides added. Original frames stayed in place.',
+              ),
+            });
             setActive(first);
             setGenerate(false);
-            setMode('deck');
+            openDeck();
           }}
         >
           <p>
@@ -288,7 +312,7 @@ export function BoardStudio({ start, exit }: { start: Mode; exit: () => void }) 
               type="button"
               onClick={() => {
                 setGenerate(false);
-                setMode('deck');
+                openDeck();
               }}
             >
               {t('查看幻灯片', 'View slides')}

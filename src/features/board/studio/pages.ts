@@ -77,7 +77,7 @@ export function updatePage(shapes: BoardShape[], frame: FrameShape, lines: Line[
         x: pos.x + w * 0.075,
         y: pos.y + h * (i ? 0.34 + (i - 1) * 0.183 : 0.075),
         width: w * 0.85,
-        height: h * (i ? 0.15 : 0.22),
+        height: h * (i ? 0.155 : 0.22),
         text,
         textAlign: 'left',
         verticalAlign: 'middle',

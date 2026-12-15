@@ -312,3 +312,19 @@ describe('Studio canvas deletion', () => {
     expect('width' in row && row.width / row.height <= 10).toBe(true);
   });
 });
+
+test('deleting only a slide heading leaves editable rows, undo restores references', () => {
+  const { page } = sample();
+  const store = new BoardCollaborationStore({ initialShapes: page.shapes });
+  try {
+    const fields = pageFields(store.getShapes(), page.id);
+    store.deleteShapes([fields[0].id]);
+    const rows = pageFields(store.getShapes(), page.id);
+    expect(rows.map((s) => s.text)).toEqual(['first', 'second']);
+    expect(rows.every((s) => !s.sourceId)).toBe(true);
+    store.undo();
+    expect(pageFields(store.getShapes(), page.id).map((s) => s.sourceId)).toEqual(fields.map((s) => s.sourceId));
+  } finally {
+    store.destroy();
+  }
+});

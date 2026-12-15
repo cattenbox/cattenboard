@@ -30,7 +30,8 @@ export function PresentationOverlay({
       close={onExit}
       label={t.presentFrames}
       keys={(e) => {
-        if ((e.target as HTMLElement).tagName === 'SELECT') return;
+        const target = e.target as HTMLElement;
+        if (target.closest('select') || (e.key === ' ' && target.closest('button'))) return;
         if (['ArrowRight', 'PageDown', ' '].includes(e.key)) {
           e.preventDefault();
           go(1);

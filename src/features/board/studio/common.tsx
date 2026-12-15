@@ -1,21 +1,26 @@
-import { useEffect, useRef, useState, type ReactNode, type KeyboardEvent } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type KeyboardEvent } from 'react';
 import { X } from 'lucide-react';
 import { useAppContext } from '@/AppContext';
 import type { BoardShape } from '@/types';
 import { showToast } from '@/lib/notifications';
 
+export const StudioFeedback = createContext<(message: string) => void>(() => {});
+
 export function useStudio() {
+  const feedback = useContext(StudioFeedback);
   const ctx = useAppContext();
   const t = (zh: string, en: string) => (ctx.language === 'zh' ? zh : en);
   const readOnly = ctx.collabReadOnly || ctx.draftReviewOpen;
-  function save(next: BoardShape[]) {
-    if (readOnly) return;
+  function save(next: BoardShape[], message?: string) {
+    if (readOnly) return false;
     // Never replace a peer's new objects with an out-of-date render.
     if (ctx.collaborationStore.getShapes() !== ctx.shapes) {
       showToast(t('白板刚刚更新，请重试。', 'Board changed. Please retry.'), 'info');
-      return;
+      return false;
     }
     ctx.onShapesChange(next);
+    if (message) feedback(message);
+    return true;
   }
   return { ...ctx, translate: t, readOnly, save };
 }
