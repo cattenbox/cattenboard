@@ -15,6 +15,8 @@ export type SlashCommand =
   | 'callout'
   | 'image'
   | 'table'
+  | 'mindmap'
+  | 'slides'
   | 'board';
 
 export type SlashMenuState = {

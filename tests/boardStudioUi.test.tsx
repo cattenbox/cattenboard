@@ -1,97 +1,40 @@
-import { describe, expect, test } from 'bun:test';
+import { expect, test } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { AppContext, type AppContextValue } from '../src/AppContext';
-import { messages } from '../src/i18n';
-import { FrameBadges } from '../src/features/board/studio/FrameBadges';
-import { DeckEditor } from '../src/features/board/studio/DeckEditor';
-import { MapEditor } from '../src/features/board/studio/MapEditor';
-import { addPage } from '../src/features/board/studio/pages';
-import { makeMap } from '../src/features/board/studio/topics';
+import { MindMapEditor } from '../src/features/resources/MindMapEditor';
+import { SlideEditor } from '../src/features/resources/SlideEditor';
+import { newMap, addTopic } from '../src/features/resources/mindmap';
+import { newSlides } from '../src/features/resources/slides';
 
 const noop = () => {};
-function render(readOnly: boolean, language: 'en' | 'zh' = 'zh') {
-  const map = makeMap([], { text: 'Launch', items: [{ text: 'Plan' }] });
-  const page = addPage(map.shapes, [{ text: 'Title' }], 0);
-  const value = { shapes: page.shapes, language, t: messages[language], collabReadOnly: readOnly } as AppContextValue;
-  return renderToStaticMarkup(
-    <AppContext.Provider value={value}>
-      <MapEditor
-        root={map.id}
-        focus={map.id}
-        select={noop}
-        folded={new Set()}
-        fold={noop}
-        bindKeys={{ current: null }}
-      />
-      <DeckEditor active={page.id} select={noop} editTopic={noop} preview={false} closePreview={noop} exit={noop} />
-    </AppContext.Provider>,
-  );
+const zh = (a: string) => a;
+const en = (_: string, b: string) => b;
+function render(readOnly: boolean, t = zh) {
+  const initial = newMap('Plan');
+  const map = addTopic(initial, initial.nodes[0].id, 'Idea');
+  const deck = newSlides('Launch');
+  deck.pages[0].notes = 'secret';
+  return {
+    map: renderToStaticMarkup(<MindMapEditor value={map} change={noop} t={t} readOnly={readOnly} />),
+    deck: renderToStaticMarkup(<SlideEditor value={deck} change={noop} t={t} readOnly={readOnly} />),
+  };
 }
-describe('Focused editing controls', () => {
-  test('shows editable nodes, thumbnails and localized controls', () => {
-    const zh = render(false);
-    for (const label of ['Launch', 'Plan', 'Title', '删除分支', '同级上移', '复制为独立页', '移出演示', '编辑画框'])
-      expect(zh).toContain(label);
-    const en = render(false, 'en');
-    expect(en).toContain('Move topic up');
-    expect(en).toContain('Remove from deck');
-  });
-  test('read-only mode only exposes navigation and local folding', () => {
-    const html = render(true);
-    expect(html).toContain('Title');
-    expect(html).toContain('折叠');
-    for (const label of ['删除分支', '同级上移', '新建页', '移出演示', '编辑画框', '复制为独立页'])
-      expect(html).not.toContain(label);
-  });
-});
-
-test('removed upstream note never hides the branch review action; lost heading keeps an edit action', () => {
-  const map = makeMap([], {
-    text: 'root',
-    items: [{ text: 'topic', items: [{ text: 'point', sourceId: 'deleted-note' }, { text: 'new' }] }],
-  });
-  const branch = map.shapes.find((s) => s.topicParent === map.id)!;
-  const point = map.shapes.find((s) => s.topicParent === branch.id)!;
-  const page = addPage(
-    map.shapes,
-    [
-      { text: 'topic', sourceId: branch.id },
-      { text: 'point', sourceId: point.id },
-    ],
-    0,
-  );
-  const renderPage = (shapes: typeof page.shapes) =>
-    renderToStaticMarkup(
-      <AppContext.Provider value={{ shapes, language: 'en', t: messages.en } as AppContextValue}>
-        <DeckEditor active={page.id} select={noop} editTopic={noop} preview={false} closePreview={noop} exit={noop} />
-      </AppContext.Provider>,
-    );
-  expect(renderPage(page.shapes)).toContain('Branch changed');
-  expect(renderPage(page.shapes.filter((s) => s.pageSlot !== 0))).toContain('Edit frame');
-});
-
-test('frame badges use presentation order and never expose edit buttons to viewers', () => {
-  const first = addPage([], [{ text: 'First' }], 0);
-  const second = addPage(first.shapes, [{ text: 'Second' }], 1);
-  const shapes = second.shapes.map((s) => (s.id === first.id ? { ...s, pageRank: 0 } : s));
-  function badges(readOnly: boolean) {
-    const ctx = {
-      shapes,
-      renderedShapes: shapes,
-      activeTool: 'select',
-      language: 'zh',
-      t: messages.zh,
-      scale: 1,
-      position: { x: 0, y: 100 },
-      collabReadOnly: readOnly,
-    } as AppContextValue;
-    return renderToStaticMarkup(
-      <AppContext.Provider value={ctx}>
-        <FrameBadges open={noop} />
-      </AppContext.Provider>,
-    );
+test('each editor exposes only its own tools and localized controls', () => {
+  const result = render(false);
+  for (const label of ['Plan', 'Idea', '子主题', '同级上移', '删除分支', '折叠']) {
+    expect(result.map).toContain(label);
+    expect(result.deck).not.toContain(label);
   }
-  expect(badges(false)).toContain('第 1 页');
-  expect(badges(false)).toContain('加入演示');
-  expect(badges(true)).toBe('');
+  for (const label of ['Launch', '复制为独立页', '跳过本页', '演讲备注', '版式', '从当前页播放']) {
+    expect(result.deck).toContain(label);
+    expect(result.map).not.toContain(label);
+  }
+  expect(render(false, en).map).toContain('Move topic up');
+  expect(render(false, en).deck).toContain('Skip slide');
+});
+test('readers can fold and present but cannot edit or see speaker notes in the UI', () => {
+  const { map, deck } = render(true);
+  expect(map).toContain('折叠');
+  expect(deck).toContain('从当前页播放');
+  for (const label of ['删除分支', '复制为独立页', '新建页', 'secret', '跳过本页'])
+    expect(map + deck).not.toContain(label);
 });

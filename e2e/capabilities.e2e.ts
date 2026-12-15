@@ -25,8 +25,8 @@ test('frames, presentation mode, floating bar, and split-view article bridge wor
   expect(snapshot.shapes.filter((s) => s.type === 'sticky').every((s) => s.frameId === frameId)).toBe(true);
 
   // 2. Start Presentation Mode and exit cleanly via Escape
-  await page.getByRole('button', { name: 'Present', exact: true }).click();
-  const presentationOverlay = page.getByRole('region', { name: 'Present' });
+  await page.getByRole('button', { name: 'Present frames', exact: true }).click();
+  const presentationOverlay = page.getByRole('dialog', { name: 'Present frames' });
   await expect(presentationOverlay).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(presentationOverlay).toHaveCount(0);

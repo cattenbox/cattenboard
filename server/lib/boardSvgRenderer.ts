@@ -1514,8 +1514,8 @@ function renderVideoCard(shape: Extract<BoardShape, { type: 'video' }>): string 
   ].join('');
 }
 
-function renderArticleCard(
-  shape: Extract<BoardShape, { type: 'article' }>,
+function renderReferenceCard(
+  shape: Extract<BoardShape, { type: 'article' | 'resource' }>,
   palette: ThemePalette,
 ): string {
   const rawW = finiteNumber(shape.width, 282);
@@ -1528,9 +1528,9 @@ function renderArticleCard(
   return [
     `<g transform="${groupTransform(finiteNumber(shape.x, 0), finiteNumber(shape.y, 0), shape.rotation)}">`,
     `<rect x="${fmt(ox)}" y="${fmt(oy)}" width="${fmt(w)}" height="${fmt(h)}" rx="10" ry="10" fill="${palette.cardBg}" stroke="#C4B5FD" stroke-width="2"/>`,
-    renderBadgePill(ox + 14, oy + 14, 'ARTICLE', '#F5F3FF', '#7C3AED'),
+    renderBadgePill(ox + 14, oy + 14, shape.type === 'article' ? 'ARTICLE' : shape.resourceKind === 'slides' ? 'SLIDES' : 'MIND MAP', '#F5F3FF', '#7C3AED'),
     renderTextBlock({
-      text: asSafeString(shape.title).trim() || 'Untitled Article',
+      text: asSafeString(shape.title).trim() || (shape.type === 'article' ? 'Untitled Article' : 'Untitled'),
       x: ox + 14,
       y: oy + 42,
       width: w - 28,
@@ -1543,7 +1543,7 @@ function renderArticleCard(
       maxLines: 2,
     }),
     renderTextBlock({
-      text: asSafeString(shape.excerpt).trim() || 'Article note',
+      text: shape.type === 'article' ? asSafeString(shape.excerpt).trim() || 'Article note' : '',
       x: ox + 14,
       y: oy + 88,
       width: w - 28,
@@ -1997,8 +1997,9 @@ export function renderBoardToSvg(
       case 'video':
         elements.push(renderVideoCard(shape));
         break;
+      case 'resource':
       case 'article':
-        elements.push(renderArticleCard(shape, palette));
+        elements.push(renderReferenceCard(shape, palette));
         break;
       case 'bookmark':
         elements.push(renderBookmarkCard(shape, palette));

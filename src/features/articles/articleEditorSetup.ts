@@ -1,3 +1,4 @@
+import { ResourceEmbed } from '../resources/ReferenceNode';
 import Collaboration from '@tiptap/extension-collaboration';
 import CollaborationCaret from '@tiptap/extension-collaboration-caret';
 import Color from '@tiptap/extension-color';
@@ -121,6 +122,7 @@ export function createArticleExtensions(
       placeholder,
     }),
     MarkdownPaste,
+    ResourceEmbed,
     BoardEmbedNode,
     CalloutNode,
     TaskListNode,

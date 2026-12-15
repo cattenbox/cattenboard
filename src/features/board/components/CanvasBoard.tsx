@@ -167,6 +167,8 @@ export function CanvasBoard({
   scale,
   position,
   onViewportChange,
+  resourceTitles,
+  onResourceOpen,
   onArticleOpen,
   onToolChange,
   readOnly = false,
@@ -309,6 +311,7 @@ export function CanvasBoard({
     onShapesCommitPatches,
     onSelectionChange,
     onToolChange,
+    onResourceOpen,
     onArticleOpen,
     onViewportChange,
     onUndo,
@@ -333,6 +336,7 @@ export function CanvasBoard({
     onShapesCommitPatches,
     onSelectionChange,
     onToolChange,
+    onResourceOpen,
     onArticleOpen,
     onViewportChange,
     onUndo,
@@ -2170,6 +2174,7 @@ export function CanvasBoard({
     onConnectorClick: (id, additive, primary) => trackConnectorClickRef.current(id, additive, primary),
     onHoverShape: (id) => setHoveredId(readOnlyRef.current || activeToolRef.current !== 'select' || (id !== undefined && lockedIdsRef.current.has(id)) ? undefined : id),
     onOpenTextEditor: (shape) => { if (!readOnlyRef.current && activeToolRef.current === 'select' && !shape.locked) openTextEditorRef.current(shape); },
+    onOpenResource: (ref) => propsRef.current.onResourceOpen?.(ref),
     onOpenArticle: (articleId) => propsRef.current.onArticleOpen?.(articleId),
     onRenameFrame: (frame) => openFrameTitleEditorRef.current(frame),
     onOpenBookmark: (bookmark) => propsRef.current.onOpenBookmark?.(bookmark),
@@ -3008,6 +3013,8 @@ export function CanvasBoard({
               connectorPoints={shape.type === 'connector' ? connectorPointsById.get(shape.id) : undefined}
               erasing={erasingIds.has(shape.id)}
               dimmed={diffDimActive && !diffHighlightedShapeIds?.has(shape.id)}
+              resourceTitle={shape.type === 'resource' ? resourceTitles?.get(shape.resourceId) : undefined}
+              resourceLabel={shape.type === 'resource' ? shape.resourceKind === 'slides' ? t.arrangeSlides : t.openMap : undefined}
               emptyArticleText={t.emptyArticle}
               openArticleText={t.doubleClickOpenArticle}
               callbacks={shapeCallbacks}

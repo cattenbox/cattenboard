@@ -18,6 +18,8 @@ export const slashCommandKeywords: Record<SlashCommand, readonly string[]> = {
   callout: ['callout', 'note', 'tip', 'highlight'],
   image: ['img', 'image', 'picture', 'photo'],
   table: ['table', 'grid'],
+  mindmap: ['map', 'mind', 'mindmap'],
+  slides: ['slide', 'deck', 'ppt'],
   board: ['board', 'canvas', 'whiteboard', 'embed'],
 };
 

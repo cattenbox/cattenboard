@@ -1,3 +1,4 @@
+import type { ResourceReference } from '../shared/resources';
 import type { StudioMetadata } from '../shared/studioMetadata';
 
 export type Tool =
@@ -51,6 +52,14 @@ type ShapeMeta = StudioMetadata & {
 };
 
 export type BoardShape = ShapeMeta & (
+  | (ResourceReference & {
+      id: string;
+      type: 'resource';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+    })
   | {
       id: string;
       type: 'pen';

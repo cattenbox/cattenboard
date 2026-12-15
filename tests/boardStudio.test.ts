@@ -153,22 +153,23 @@ describe('V2 mind maps', () => {
 });
 
 describe('V2 linked edits and collaboration', () => {
-  test('patch and full commits sync in both directions, detach and undo are atomic', () => {
+  test('legacy slide, topic and sticky edits do not propagate across models, including after undo', () => {
     const { leaves, page } = sample();
     const store = new BoardCollaborationStore({ initialShapes: page.shapes });
     try {
       const fields = () => pageFields(store.getShapes(), page.id);
       store.commitShapePatches([{ id: 'first', patch: { text: 'sync' } }]);
-      expect(fields()[1].text).toBe('sync');
-      expect(store.getShapeById(leaves[0].id)).toMatchObject({ text: 'sync' });
+      expect(fields()[1].text).toBe('first');
+      expect(store.getShapeById(leaves[0].id)).toMatchObject({ text: 'first' });
       store.undo();
       expect(fields()[1].text).toBe('first');
       store.commitShapes(store.getShapes().map((s) => (s.id === leaves[0].id ? { ...s, text: 'topic' } : s)));
-      expect(store.getShapeById('first')).toMatchObject({ text: 'topic' });
-      expect(fields()[1].text).toBe('topic');
+      expect(store.getShapeById('first')).toMatchObject({ text: 'first' });
+      expect(store.getShapeById(leaves[0].id)).toMatchObject({ text: 'topic' });
+      expect(fields()[1].text).toBe('first');
       store.commitShapes(detach(store.getShapes(), page.id));
       store.commitShapePatches([{ id: 'first', patch: { text: 'changed' } }]);
-      expect(fields()[1].text).toBe('topic');
+      expect(fields()[1].text).toBe('first');
       store.commitShapePatches([{ id: fields()[1].id, patch: { text: 'independent' } }]);
       expect(store.getShapeById('first')).toMatchObject({ text: 'changed' });
     } finally {
@@ -190,7 +191,8 @@ describe('V2 linked edits and collaboration', () => {
       expect(deck(b.getShapes())[0].id).toBe(other.id);
       a.undo();
       expect(deck(a.getShapes())[0].id).toBe(page.id);
-      expect(pageFields(a.getShapes(), page.id)[1].text).toBe('remote');
+      expect(a.getShapeById('first')).toMatchObject({ text: 'remote' });
+      expect(pageFields(a.getShapes(), page.id)[1].text).toBe('first');
       b.setReadOnly(true);
       expect(b.commitShapes([])).toBe(false);
       expect(b.getShapes().length).toBeGreaterThan(0);
@@ -216,19 +218,20 @@ describe('V2 persistence and recovery', () => {
       expect(pageFields(restored.getShapes(), copy.id)[1].sourceId).toBeUndefined();
       restored.commitShapePatches([{ id: 'first', patch: { text: 'last known' } }]);
       restored.commitShapes(restored.getShapes().filter((s) => s.id !== leaves[0].id));
-      expect(pageFields(restored.getShapes(), page.id)[1].text).toBe('last known');
+      expect(pageFields(restored.getShapes(), page.id)[1].text).toBe('first');
+      expect(restored.getShapeById('first')).toMatchObject({ text: 'last known' });
       expect(pageFields(restored.getShapes(), copy.id)[1].text).toBe('first');
     } finally {
       store.destroy();
       restored.destroy();
     }
   });
-  test('new page title follows a renamed branch, detach only changes this page', () => {
+  test('legacy frame title follows only its own heading, never a renamed branch', () => {
     const { page, group } = sample();
     const store = new BoardCollaborationStore({ initialShapes: page.shapes });
     try {
       store.commitShapePatches([{ id: group.id, patch: { text: 'chapter' } }]);
-      expect(deck(store.getShapes())[0].title).toBe('chapter');
+      expect(deck(store.getShapes())[0].title).toBe(group.text!);
       store.commitShapes(detach(store.getShapes(), page.id));
       store.commitShapePatches([{ id: page.id, patch: { title: 'standalone' } }]);
       expect(pageFields(store.getShapes(), page.id)[0].text).toBe('standalone');

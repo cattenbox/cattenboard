@@ -1,3 +1,4 @@
+import { parseReference } from '../../../shared/resources';
 import { STUDIO_INDICES, STUDIO_REFERENCES, validStudioIndex } from '../../../shared/studioMetadata';
 import { randomUUID } from 'node:crypto';
 import { cloneShapeValue } from '../../lib/draftMerge';
@@ -13,6 +14,7 @@ const VALID_BOARD_SHAPE_TYPES = new Set([
   'text',
   'connector',
   'image',
+  'resource',
   'article',
   'frame',
   'bookmark',
@@ -55,6 +57,8 @@ const DRAFT_SHAPE_STRING_FIELDS = [
   'fileId',
   'assetId',
   'mimeType',
+  'resourceId',
+  'resourceKind',
   'articleId',
   'targetBoardId',
   'url',
@@ -250,6 +254,9 @@ function normalizeSingleDraftShape(
   candidate.id = id;
   candidate.type = type;
 
+  if (type === 'resource' && !parseReference(candidate)) {
+    return { ok: false, error: `Invalid resource reference at index ${index}` };
+  }
   if (type === 'bookmark') {
     const urlCheck = validateSafeShapeUrl(candidate.url, {
       allowRelativePath: false,

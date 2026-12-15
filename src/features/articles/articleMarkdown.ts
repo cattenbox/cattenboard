@@ -184,6 +184,8 @@ function serializeBlock(node: JSONContent, listDepth = 0): string {
         )
         .filter(Boolean)
         .join('\n\n');
+    case 'resourceEmbed':
+      return typeof node.attrs?.title === 'string' ? node.attrs.title : '';
     case 'boardEmbed': {
       const name = typeof node.attrs?.name === 'string' && node.attrs.name ? node.attrs.name : 'Untitled board';
       return `**Board:** ${name}`;

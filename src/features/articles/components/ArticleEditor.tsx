@@ -15,6 +15,8 @@ import {
   Maximize2,
   Minimize2,
   MoreHorizontal,
+  Network,
+  PanelsTopLeft,
   Plus,
   Save,
   Search,
@@ -22,7 +24,9 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import type { ResourceReference, ResourceKind } from '../../../../shared/resources';
+import { ReferenceActions } from '@/features/resources/ReferenceNode';
 import type { JSONContent } from '@tiptap/core';
 import { Button } from '@/components/ui/button';
 import {
@@ -69,6 +73,8 @@ const articleCommandIconClassName = 'mt-0.5 shrink-0';
 const articleCommandCopyClassName = 'grid min-w-0 flex-1 gap-0.5';
 const articleCommandTitleClassName = 'block truncate text-sm font-semibold leading-5 text-slate-900';
 const articleCommandDescriptionClassName = 'block truncate text-xs leading-4 text-slate-500';
+
+const ResourcePanel = lazy(() => import('@/features/resources/ResourcePanel'));
 
 function BoardPickerItems({ apiEndpoint, workspaceId, projectId, articleId, onInsert, t }: {
   apiEndpoint?: string;
@@ -121,6 +127,7 @@ export function ArticleEditor(props: ArticleEditorProps) {
   const [outlineDrawerOpen, setOutlineDrawerOpen] = useState(false);
   const isCollabMode = Boolean(collabHandle);
   const titleInputRef = useRef<HTMLTextAreaElement>(null);
+  const [resource, setResource] = useState<ResourceReference | ResourceKind | null>(null);
   const [boardPickerOpen, setBoardPickerOpen] = useState(false);
   const [imageInsertOpen, setImageInsertOpen] = useState(false);
   const [colorMenuOpen, setColorMenuOpen] = useState<'text' | 'highlight' | null>(null);
@@ -210,7 +217,8 @@ export function ArticleEditor(props: ArticleEditorProps) {
   const {
     slashMenu, setSlashMenu, slashMenuRef, slashKeyHandlerRef, setSlashActiveIndex,
     visibleSlashCommands, activeSlashIndex, openSlashMenuFromToolbar, runSlashCommand, updateSlashMenu,
-  } = useArticleSlashMenu(editor, t, { setAiPromptOpen, setImageInsertOpen, setBoardPickerOpen });
+  } = useArticleSlashMenu(editor, t, { setAiPromptOpen, setImageInsertOpen, setBoardPickerOpen, setResource });
+  useEffect(() => setResource(null), [currentArticleId]);
 
   const activeTextColor = (editor?.getAttributes('textStyle').color as string | undefined) ?? textColors[0];
   const activeHighlightColor = (editor?.getAttributes('highlight').color as string | undefined) ?? highlightColors[0];
@@ -582,7 +590,16 @@ export function ArticleEditor(props: ArticleEditorProps) {
               t={t}
             />
           ) : null}
-          {editor ? <EditorContent editor={editor} /> : null}
+          {editor ? (
+            <ReferenceActions.Provider value={{
+              open: setResource,
+              send: !toolbarDisabled && onSendSelectionToCanvas
+                ? ref => onSendSelectionToCanvas([{ type: 'resourceEmbed', attrs: ref }], '')
+                : undefined,
+            }}>
+              <EditorContent editor={editor} />
+            </ReferenceActions.Provider>
+          ) : null}
         </div>
         {editor && !articleLoading && !isTouchWriting ? (
           <ArticleBubbleMenu
@@ -1057,6 +1074,14 @@ export function ArticleEditor(props: ArticleEditorProps) {
                 {sharing ? t.sharingArticle : t.shareArticle}
               </Button>
             ) : null}
+            {!collabReadOnly && <>
+              <Button type="button" className="min-[1101px]:w-full min-[1101px]:justify-start max-[1100px]:min-h-11" variant="outline" disabled={toolbarDisabled} onClick={() => setResource('mindmap')}>
+                <Network size={16} />{t.openMap}
+              </Button>
+              <Button type="button" className="min-[1101px]:w-full min-[1101px]:justify-start max-[1100px]:min-h-11" variant="outline" disabled={toolbarDisabled} onClick={() => setResource('slides')}>
+                <PanelsTopLeft size={16} />{t.arrangeSlides}
+              </Button>
+            </>}
             <Button type="button" className="min-[1101px]:w-full min-[1101px]:justify-start max-[1100px]:min-h-11" variant="outline" disabled={articleLoading} title={t.copyMarkdown} aria-label={t.copyMarkdown} onClick={() => void copyArticleMarkdown()}>
               <ClipboardCopy size={16} />
               {t.copyMarkdown}
@@ -1118,6 +1143,16 @@ export function ArticleEditor(props: ArticleEditorProps) {
           </div>
         </div>
       ) : null}
+      {resource && <Suspense fallback={null}>
+        <ResourcePanel key={currentArticleId} target={resource} close={() => setResource(null)}
+          readOnly={collabReadOnly || articleLoading || !!rewritePreview}
+          insert={ref => {
+            setResource(null);
+            if (editor?.isEditable && !editor.isDestroyed && !collabReadOnly)
+              editor.chain().focus().insertContent([{ type: 'resourceEmbed', attrs: ref }, { type: 'paragraph' }]).run();
+          }}
+        />
+      </Suspense>}
     </section>
   );
 }
