@@ -27,7 +27,6 @@ export function useBoardEditor({ language, t, onLanguageChange }: RouterContext)
   const [style, setStyle] = useState<BoardStyle>(DEFAULT_BOARD_STYLE);
   const [boardChangeVersion, setBoardChangeVersion] = useState(0);
   const [presenting, setPresenting] = useState(false);
-  const [presentationIndex, setPresentationIndex] = useState(0);
   const [followingUserId, setFollowingUserId] = useState<string | null>(null);
   const [scale, setScale] = useState(1);
   const [position, setPosition] = useState<Point>(() => initialBoardViewport().position);
@@ -188,10 +187,10 @@ export function useBoardEditor({ language, t, onLanguageChange }: RouterContext)
     boardName, setBoardName, snapshot, history, markBoardDirty, boardChangeVersion,
     boardChangeVersionRef, setSelectedId, setSelectedIds, setActiveTool,
     setPosition, setScale, followingUserId, setFollowingUserId,
-    setPresenting, setPresentationIndex,
+    setPresenting,
     context: {
       activeTool, boardName, position, scale, selectedIds, selectedShape, selectedShapes,
-      shapes, snapshot, style, presenting, presentationIndex, collaborationStore, remoteSyncActive,
+      shapes, snapshot, style, presenting, collaborationStore, remoteSyncActive,
       renderedShapes: history.renderedShapes,
       canRedo: history.canRedo,
       canUndo: history.canUndo,

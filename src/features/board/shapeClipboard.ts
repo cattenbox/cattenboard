@@ -30,6 +30,18 @@ export function cloneShapes(
   return shapes.map((source) => {
     const remappedFrameId = source.frameId ? idMap.get(source.frameId) : undefined;
     const baseShape: BoardShape = source.groupId ? { ...source, groupId: copyGroupId(source.groupId) } : { ...source };
+    // Clipboard copies are independent. Preserve structure only inside the copied set.
+    delete baseShape.sourceId;
+    delete baseShape.pageRank;
+    if (!remappedFrameId) delete baseShape.pageSlot;
+    if (source.topicRoot && idMap.has(source.topicRoot)) {
+      baseShape.topicRoot = idMap.get(source.topicRoot);
+      baseShape.topicParent = source.topicParent && idMap.get(source.topicParent);
+    } else {
+      delete baseShape.topicRoot;
+      delete baseShape.topicParent;
+      delete baseShape.topicIndex;
+    }
     if (remappedFrameId) {
       baseShape.frameId = remappedFrameId;
     } else if ('frameId' in baseShape) {

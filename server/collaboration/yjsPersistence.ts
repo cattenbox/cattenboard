@@ -1,3 +1,4 @@
+import { readStudioMetadata, STUDIO_KEYS } from '../../shared/studioMetadata';
 import { randomUUID } from 'node:crypto';
 import { yXmlFragmentToProsemirrorJSON } from '@tiptap/y-tiptap';
 import { and, asc, eq, gt, lte, sql } from 'drizzle-orm';
@@ -63,7 +64,7 @@ type BoardShapeType =
   | 'boardRef'
   | 'pdfPage';
 
-const COMMON_META_KEYS = ['locked', 'groupId', 'frameId', 'rotation'] as const;
+const COMMON_META_KEYS = [...STUDIO_KEYS, 'locked', 'groupId', 'frameId', 'rotation'] as const;
 
 const SHAPE_KEYS_BY_TYPE: Record<BoardShapeType, readonly string[]> = {
   pen: ['id', 'type', ...COMMON_META_KEYS, 'points', 'stroke', 'strokeWidth', 'opacity'],
@@ -402,6 +403,7 @@ function readCommonMeta(yMap: Y.Map<unknown>): Record<string, unknown> {
   const frameId = readOptionalString(yMap, 'frameId');
   const rotation = readOptionalNumber(yMap, 'rotation');
   return {
+    ...readStudioMetadata(yMap),
     ...(locked !== undefined ? { locked } : {}),
     ...(groupId !== undefined ? { groupId } : {}),
     ...(frameId !== undefined ? { frameId } : {}),

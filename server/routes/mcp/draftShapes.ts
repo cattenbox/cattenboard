@@ -1,3 +1,4 @@
+import { STUDIO_INDICES, STUDIO_REFERENCES, validStudioIndex } from '../../../shared/studioMetadata';
 import { randomUUID } from 'node:crypto';
 import { cloneShapeValue } from '../../lib/draftMerge';
 
@@ -23,6 +24,7 @@ const VALID_BOARD_SHAPE_TYPES = new Set([
 export const HAS_CONTROL_CHAR_PATTERN = /[\r\n\u0000-\u001f\u007f]/;
 
 const DRAFT_SHAPE_STRING_FIELDS = [
+  ...STUDIO_REFERENCES,
   'id',
   'groupId',
   'frameId',
@@ -175,7 +177,7 @@ function normalizeSingleDraftShape(
   }
 
   // Strip null/empty optional binding/container keys so patches can cleanly unbind.
-  for (const nullableKey of ['frameId', 'groupId', 'startBindingId', 'endBindingId'] as const) {
+  for (const nullableKey of [...STUDIO_REFERENCES, 'frameId', 'groupId', 'startBindingId', 'endBindingId'] as const) {
     if (candidate[nullableKey] === null || candidate[nullableKey] === '') {
       delete candidate[nullableKey];
     }
@@ -208,6 +210,14 @@ function normalizeSingleDraftShape(
         ok: false,
         error: `Shape at index ${index} has invalid "${field}" (expected finite number)`,
       };
+    }
+  }
+
+  for (const field of STUDIO_INDICES) {
+    const value = candidate[field];
+    if (value === null) delete candidate[field];
+    else if (value !== undefined && !validStudioIndex(field, value)) {
+      return { ok: false, error: `Shape at index ${index} has invalid "${field}"` };
     }
   }
 

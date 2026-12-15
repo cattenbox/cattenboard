@@ -12,6 +12,8 @@ import {
   Minus,
   MoreHorizontal,
   Palette,
+  Network,
+  PanelsTopLeft,
   Scissors,
   Sparkles,
   Spline,
@@ -120,6 +122,8 @@ export type SelectionFloatingBarProps = {
   onStyleChange: (patch: Partial<BoardStyle>) => void;
   onCommand: (command: BoardCommand) => void;
   onDeselect?: () => void;
+  onStudio?: () => void;
+  studioLabel?: string;
   onAiCluster?: () => void;
   onAiSynthesizeArticle?: () => void;
   onSendSelectionToArticle?: () => void;
@@ -145,6 +149,8 @@ export function SelectionFloatingBar({
   onStyleChange,
   onCommand,
   onDeselect,
+  onStudio,
+  studioLabel,
   onAiCluster,
   onAiSynthesizeArticle,
   onSendSelectionToArticle,
@@ -157,6 +163,12 @@ export function SelectionFloatingBar({
 
   if (hidden || selectedShapes.length === 0) return null;
 
+  const StudioIcon = studioLabel === t.arrangeSlides || studioLabel === t.includeSlide ? PanelsTopLeft : Network;
+  const studioAction = onStudio && selectedShapes.some(s => s.type === 'frame' || s.topicRoot || isTextBearingShape(s)) ? (
+    <Button type="button" size="sm" className="shrink-0 gap-1.5 px-2 text-xs" title={studioLabel} aria-label={studioLabel} onClick={onStudio}>
+      <StudioIcon size={16}/>{!viewport.isPhone && studioLabel}
+    </Button>
+  ) : null;
   const allLocked = selectedShapes.every((shape) => Boolean(shape.locked));
 
   // Locked shape selection bar (Spec §3.4): centered 48px glass capsule with >=44px unlock button
@@ -216,7 +228,8 @@ export function SelectionFloatingBar({
 
         <div className="h-6 w-px shrink-0 bg-[color:var(--line)]" />
 
-        <div className="flex min-w-0 flex-1 items-center justify-between gap-0.5">
+        <div className="flex min-w-0 flex-1 items-center justify-between gap-0.5 overflow-x-auto">
+          {studioAction}
           <button
             type="button"
             data-slot="phone-selection-style"
@@ -358,6 +371,7 @@ export function SelectionFloatingBar({
       className="fixed z-[50] flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-xl p-1.5 glass-panel animate-in fade-in-0 zoom-in-95 duration-150"
       onPointerDown={(e) => e.stopPropagation()}
     >
+      {studioAction}
       {hasFillable ? (
         <div className="flex items-center gap-1 px-1">
           {QUICK_SWATCHES.map((swatch) => (

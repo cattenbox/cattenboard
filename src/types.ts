@@ -1,3 +1,5 @@
+import type { StudioMetadata } from '../shared/studioMetadata';
+
 export type Tool =
   | 'select'
   | 'marquee'
@@ -34,7 +36,7 @@ export type TextHorizontalAlign = 'left' | 'center' | 'right';
 export type TextVerticalAlign = 'top' | 'middle' | 'bottom';
 
 /** Fields every shape can carry, whatever its type. */
-type ShapeMeta = {
+type ShapeMeta = StudioMetadata & {
   /** Locked shapes cannot be selected by click or marquee, moved or edited. */
   locked?: boolean;
   /** Shapes sharing a group id are selected and moved together. */

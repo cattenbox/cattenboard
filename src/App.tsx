@@ -23,7 +23,8 @@ import { CommandPalette, type PaletteCommandItem } from './components/CommandPal
 import type { BoardTemplate } from '@/features/templates/templateCatalog';
 import { RichShapeMediaModal } from '@/features/board/components/RichShapeMediaModal';
 import { createArticleId, makeExcerpt, textToArticleBlocks } from '@/features/articles/articleContent';
-import { applyAiClustersToShapes, enforceFrameStackingOrder, getOrderedFrames, type AiClusterGroupInput } from '@/features/board/frames';
+import { deck } from '@/features/board/studio/pages';
+import { applyAiClustersToShapes, enforceFrameStackingOrder, type AiClusterGroupInput } from '@/features/board/frames';
 import { looksLikeMermaid, parseMermaidToShapes } from '@/features/board/mermaidImport';
 import { wouldCreateBoardCycle } from '@/features/board/boardCircularRefs';
 import { createId as createShapeId, getFitViewport } from '@/features/board/canvasGeometry';
@@ -153,7 +154,7 @@ export function App({ children, commandPaletteOpen, setCommandPaletteOpen }: Wor
     effectiveCurrentBoardOwnerId, effectiveCurrentBoardOwnerIdRef, activeShareToken,
     openBoard, openBoardById,
   } = session;
-  const { boardId, projectId, workspaceId, setSelectedIds, setSelectedId, setPresenting, setPresentationIndex } = editor;
+  const { boardId, projectId, workspaceId, setSelectedIds, setSelectedId, setPresenting } = editor;
   const { boardName, shapes, selectedShapes, collabReadOnly, collabRole, remoteSyncActive } = editor.context;
   const handleLanguageChange = boardRouteActive ? editor.context.onLanguageChange : ctx.onLanguageChange;
   const { getShapes, commitShapes } = editor.history;
@@ -880,13 +881,12 @@ export function App({ children, commandPaletteOpen, setCommandPaletteOpen }: Wor
 
   // --- Capability 3: Presentation Mode ---
   const handleStartPresentation = () => {
-    const ordered = getOrderedFrames(shapes);
+    const ordered = deck(shapes);
     if (ordered.length === 0) {
       notify(t.noFramesToPresent, 'info');
       return;
     }
-    setSelectedIds([]);
-    setPresentationIndex(0);
+
     setPresenting(true);
   };
 
@@ -2019,7 +2019,6 @@ export function App({ children, commandPaletteOpen, setCommandPaletteOpen }: Wor
       void handleConvertArticleSelectionToDiagram(plainText),
     onStartPresentation: handleStartPresentation,
     onExitPresentation: () => setPresenting(false),
-    onPresentationIndexChange: setPresentationIndex,
     commentsVisible,
     placingComment,
     parentBoardCrumb,

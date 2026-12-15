@@ -9,6 +9,7 @@ import type { ConnectorShape } from '../canvasGeometry';
 import type { EditableShape } from '../types';
 import { dashForLineStyle, isBoxShape } from '../shapeKinds';
 import { MarkdownText } from './MarkdownText';
+import { estimateMarkdownTextHeight } from '../textSizing';
 
 export type ShapeNodeCallbacks = {
   onConnectorClick: (id: string, additive?: boolean, primary?: boolean) => void;
@@ -166,6 +167,34 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
       lineCap: shape.strokeStyle === 'dotted' ? ('round' as const) : undefined,
       perfectDrawEnabled: false,
     };
+    // Keep linked content inside its box when the source text grows. The
+    // board, thumbnail and player all use this same layout.
+    if (shape.type === 'rectangle' && (shape.pageSlot !== undefined || shape.topicRoot)) {
+      const bullet = (shape.pageSlot ?? 0) > 0;
+      const inset = bullet ? 76 : 14;
+      const innerWidth = Math.max(1, Math.abs(width) - inset - 14);
+      const innerHeight = Math.max(1, Math.abs(height) - 12);
+      const text = shape.text ?? '';
+      let size = shape.fontSize ?? 16;
+      while (size > 10 && estimateMarkdownTextHeight(text, innerWidth, size) > innerHeight) {
+        size = Math.max(10, Math.floor(size * 0.85));
+      }
+      return (
+        <Group {...common} x={shape.x} y={shape.y} rotation={shape.rotation ?? 0} opacity={fade}
+          onDblClick={() => callbacks.onOpenTextEditor(shape)} onDblTap={() => callbacks.onOpenTextEditor(shape)}>
+          <Rect width={width} height={height} cornerRadius={shape.sharpCorners ? 0 : 12} {...outline} opacity={shape.opacity} />
+          {showText && (
+            <Group clipX={0} clipY={0} clipWidth={Math.abs(width)} clipHeight={Math.abs(height)}>
+              {bullet && <Text text={String(shape.pageSlot).padStart(2, '0')} x={16} width={44}
+                height={Math.abs(height)} align="center" verticalAlign="middle" fontStyle="bold" fontSize={20} fill="#476591" />}
+              <MarkdownText text={text} x={inset} y={6} width={innerWidth} height={innerHeight}
+                baseFontSize={size} fill={shape.textColor ?? '#193356'} fontFamily={shape.fontFamily}
+                align={shape.textAlign} verticalAlign={shape.verticalAlign} />
+            </Group>
+          )}
+        </Group>
+      );
+    }
     // Where text sits inside each outline.
     const textBox =
       shape.type === 'rectangle'

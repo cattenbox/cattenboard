@@ -1,3 +1,4 @@
+import { readStudioMetadata, STUDIO_KEYS } from '../../../shared/studioMetadata';
 import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
 import * as Y from 'yjs';
 import type {
@@ -131,7 +132,7 @@ export function generateSortKeysBetween(
 
 // ── Per-shape-type field registries ──
 
-const COMMON_META_KEYS = ['locked', 'groupId', 'frameId', 'rotation'] as const;
+const COMMON_META_KEYS = [...STUDIO_KEYS, 'locked', 'groupId', 'frameId', 'rotation'] as const;
 
 const SHAPE_KEYS_BY_TYPE: Record<BoardShape['type'], readonly string[]> = {
   pen: ['id', 'type', ...COMMON_META_KEYS, 'points', 'stroke', 'strokeWidth', 'opacity'],
@@ -532,6 +533,7 @@ function readCommonMeta(yMap: Y.Map<unknown>) {
   const frameId = readOptionalString(yMap, 'frameId');
   const rotation = readOptionalNumber(yMap, 'rotation');
   return {
+    ...readStudioMetadata(yMap),
     ...(locked !== undefined ? { locked } : {}),
     ...(groupId !== undefined ? { groupId } : {}),
     ...(frameId !== undefined ? { frameId } : {}),
