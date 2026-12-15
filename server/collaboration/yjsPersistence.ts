@@ -1,3 +1,4 @@
+import { parseReference } from '../../shared/resources';
 import { readStudioMetadata, STUDIO_KEYS } from '../../shared/studioMetadata';
 import { randomUUID } from 'node:crypto';
 import { yXmlFragmentToProsemirrorJSON } from '@tiptap/y-tiptap';
@@ -57,6 +58,7 @@ type BoardShapeType =
   | 'text'
   | 'connector'
   | 'image'
+  | 'resource'
   | 'article'
   | 'frame'
   | 'bookmark'
@@ -186,6 +188,7 @@ const SHAPE_KEYS_BY_TYPE: Record<BoardShapeType, readonly string[]> = {
     'fontSize',
   ],
   image: ['id', 'type', ...COMMON_META_KEYS, 'x', 'y', 'width', 'height', 'src', 'fileId', 'name', 'opacity'],
+  resource: ['id', 'type', ...COMMON_META_KEYS, 'x', 'y', 'width', 'height', 'resourceId', 'resourceKind', 'title'],
   article: ['id', 'type', ...COMMON_META_KEYS, 'x', 'y', 'width', 'height', 'articleId', 'title', 'excerpt'],
   frame: ['id', 'type', ...COMMON_META_KEYS, 'x', 'y', 'width', 'height', 'title', 'fill', 'stroke', 'opacity', 'order'],
   bookmark: [
@@ -593,6 +596,22 @@ function yMapToIndexedShape(
       };
     }
 
+    case 'resource': {
+      const ref = parseReference({
+        resourceId: yMap.get('resourceId'), resourceKind: yMap.get('resourceKind'), title: yMap.get('title'),
+      });
+      if (!ref) return null;
+      return {
+        sortKey,
+        shape: {
+          ...meta, ...ref, id, type: 'resource',
+          x: readNumber(yMap, 'x', 0),
+          y: readNumber(yMap, 'y', 0),
+          width: readNumber(yMap, 'width', 320),
+          height: readNumber(yMap, 'height', 144),
+        },
+      };
+    }
     case 'article': {
       return {
         sortKey,
@@ -1275,6 +1294,10 @@ function renderProseMirrorNodeToHtml(node: unknown): string {
       return `<div data-columns="">${innerHtml}</div>`;
     case 'column':
       return `<div data-column="">${innerHtml}</div>`;
+    case 'resourceEmbed': {
+      const ref = parseReference(attrs);
+      return ref ? `<section data-resource-embed=""><strong>${escapeHtml(ref.title)}</strong></section>` : '';
+    }
     case 'boardEmbed': {
       const name = typeof attrs.name === 'string' && attrs.name ? escapeHtml(attrs.name) : 'Untitled board';
       return `<section data-board-embed=""><strong>${name}</strong></section>`;

@@ -163,8 +163,9 @@ export function SelectionFloatingBar({
 
   if (hidden || selectedShapes.length === 0) return null;
 
-  const StudioIcon = studioLabel === t.arrangeSlides || studioLabel === t.includeSlide ? PanelsTopLeft : Network;
-  const studioAction = onStudio && selectedShapes.some(s => s.type === 'frame' || s.topicRoot || isTextBearingShape(s)) ? (
+  const hasResource = selectedShapes.some(s => s.type === 'resource');
+  const StudioIcon = studioLabel === t.arrangeSlides ? PanelsTopLeft : Network;
+  const studioAction = onStudio && selectedShapes.some(s => s.type === 'resource' || s.type === 'frame' || s.topicRoot || isTextBearingShape(s)) ? (
     <Button type="button" size="sm" className="shrink-0 gap-1.5 px-2 text-xs" title={studioLabel} aria-label={studioLabel} onClick={onStudio}>
       <StudioIcon size={16}/>{!viewport.isPhone && studioLabel}
     </Button>
@@ -230,6 +231,12 @@ export function SelectionFloatingBar({
 
         <div className="flex min-w-0 flex-1 items-center justify-between gap-0.5 overflow-x-auto">
           {studioAction}
+          {hasResource && onSendSelectionToArticle && (
+            <button type="button" className={actionBtn} onClick={onSendSelectionToArticle}>
+              <FileText size={17} />
+              <span className="leading-none">{t.sendSelectionToArticle}</span>
+            </button>
+          )}
           <button
             type="button"
             data-slot="phone-selection-style"
@@ -472,7 +479,7 @@ export function SelectionFloatingBar({
         </Button>
       ) : null}
 
-      {onSendSelectionToArticle && textStickyCount > 0 ? (
+      {onSendSelectionToArticle && (hasResource || textStickyCount > 0) ? (
         <Button
           type="button"
           variant="ghost"

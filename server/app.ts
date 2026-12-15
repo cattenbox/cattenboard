@@ -1,3 +1,4 @@
+import { resourcesRoutes } from './routes/resources';
 import { AuthUpstreamError } from './clerkAuth';
 import { and, eq, isNotNull } from 'drizzle-orm';
 import { Hono } from 'hono';
@@ -57,6 +58,7 @@ const HASHED_ASSET_RE = /-[A-Za-z0-9_-]{8,}\.(js|css|woff2|png|svg|webp|jpg|jpeg
 
 const API_ONLY_PREFIXES = [
   '/api/',
+  '/resources/',
   '/internal/',
   '/ai-jobs/',
   '/ws/',
@@ -439,6 +441,7 @@ export function createApp(options: CreateAppOptions = {}) {
   apiRoutes.route('/', boardsRoutes);
   apiRoutes.route('/', articlesRoutes);
   apiRoutes.route('/', publicRoutes);
+  apiRoutes.route('/', resourcesRoutes);
   apiRoutes.route('/', assetsRoutes);
   apiRoutes.route('/', boardFilesRoutes);
   apiRoutes.route('/', apiTokensRoutes);

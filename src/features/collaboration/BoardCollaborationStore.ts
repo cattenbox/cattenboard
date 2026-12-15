@@ -1,5 +1,5 @@
 import { repairStudioDeletion } from '../board/studio/repair';
-import { syncLinkedText } from '../board/studio/links';
+import { syncFrameHeadings } from '../board/studio/links';
 import * as awarenessProtocol from 'y-protocols/awareness';
 import { IndexeddbPersistence } from 'y-indexeddb';
 import * as Y from 'yjs';
@@ -665,9 +665,9 @@ export class BoardCollaborationStore {
           }
         }
         if (changed && deleteIds.length) this.repairDeletedStudioShapes(this.committedShapes);
-        if (textEdit && this.committedShapes.some(s => s.sourceId || s.pageSlot === 0)) {
+        if (textEdit && this.committedShapes.some(s => s.pageSlot === 0)) {
           const live = readIndexedShapesFromYDoc(this.doc).map(entry => entry.shape);
-          const linked = syncLinkedText(this.committedShapes, live);
+          const linked = syncFrameHeadings(this.committedShapes, live);
           linked.forEach((shape, index) => {
             if (shape === live[index]) return;
             const map = this.yShapes.get(shape.id);
@@ -709,7 +709,7 @@ export class BoardCollaborationStore {
         const previous = this.committedShapes;
         const repaired = previous.some(s => s.topicRoot || s.pageSlot !== undefined)
           ? repairStudioDeletion(previous, nextShapes) : nextShapes;
-        changed = this.writeFullShapeListInTx(syncLinkedText(previous, repaired));
+        changed = this.writeFullShapeListInTx(syncFrameHeadings(previous, repaired));
       }, origin);
     } finally {
       this.txDepth -= 1;

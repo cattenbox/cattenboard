@@ -1,3 +1,4 @@
+import { parseReference, type ResourceReference } from '../../../shared/resources';
 import type { JSONContent } from '@tiptap/core';
 import type { BoardShape, Point } from '@/types';
 import { createId as defaultCreateId, getShapeBounds, getShapeCenter } from './canvasGeometry';
@@ -31,6 +32,7 @@ function isConvertibleContentShape(shape: BoardShape): shape is ContentShape {
     shape.type === 'text' ||
     shape.type === 'bookmark' ||
     shape.type === 'pdfPage' ||
+    shape.type === 'resource' ||
     shape.type === 'article' ||
     shape.type === 'boardRef'
   );
@@ -119,6 +121,7 @@ function getShortShapeLabel(shape: BoardShape): string {
       return (shape.title || shape.url).trim().slice(0, 80);
     case 'pdfPage':
       return `${shape.fileName} (p. ${shape.pageNumber})`.slice(0, 80);
+    case 'resource':
     case 'article':
     case 'boardRef':
     case 'frame':
@@ -301,6 +304,11 @@ function convertShapeGroupToBlocks(
       continue;
     }
 
+    if (shape.type === 'resource') {
+      const ref = parseReference(shape);
+      if (ref) blocks.push({ type: 'resourceEmbed', attrs: ref });
+      continue;
+    }
     if (shape.type === 'article' || shape.type === 'boardRef') {
       const title = shape.title.trim();
       if (!title) continue;
@@ -493,7 +501,7 @@ export function shapesToArticleBlocks(
   return blocks;
 }
 
-type CardSeed = {
+type CardSeed = { kind: 'resource'; ref: ResourceReference; sequenceGroup?: never } | {
   kind: 'sticky' | 'rectangle';
   text: string;
   sequenceGroup?: number;
@@ -525,6 +533,11 @@ function collectCardSeeds(blocks: readonly JSONContent[]): CardSeed[] {
   const visit = (block: JSONContent) => {
     if (!block) return;
 
+    if (block.type === 'resourceEmbed') {
+      const ref = parseReference(block.attrs);
+      if (ref) seeds.push({ kind: 'resource', ref });
+      return;
+    }
     if (block.type === 'doc') {
       block.content?.forEach(visit);
       return;
@@ -666,7 +679,9 @@ export function articleBlocksToBoardShapes(
       sequenceGroup: seed.sequenceGroup,
     });
 
-    if (seed.kind === 'sticky') {
+    if (seed.kind === 'resource') {
+      nodeShapes.push({ id, type: 'resource', ...seed.ref, x, y, width: CARD_WIDTH, height: CARD_HEIGHT });
+    } else if (seed.kind === 'sticky') {
       const fill = STICKY_PALETTE[stickyColorIndex % STICKY_PALETTE.length];
       stickyColorIndex += 1;
       nodeShapes.push({

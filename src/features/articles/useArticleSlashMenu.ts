@@ -4,6 +4,8 @@ import {
   Code2,
   Columns2,
   FolderOpen,
+  Network,
+  PanelsTopLeft,
   Heading1,
   Heading2,
   Heading3,
@@ -32,7 +34,8 @@ import type { ArticleLibraryProps } from './types';
 export function useArticleSlashMenu(
   editor: Editor | null,
   t: ArticleLibraryProps['t'],
-  { setAiPromptOpen, setImageInsertOpen, setBoardPickerOpen }: {
+  { setAiPromptOpen, setImageInsertOpen, setBoardPickerOpen, setResource }: {
+    setResource: (kind: 'slides' | 'mindmap') => void;
     setAiPromptOpen: (open: boolean) => void;
     setImageInsertOpen: (open: boolean) => void;
     setBoardPickerOpen: (open: boolean) => void;
@@ -201,6 +204,12 @@ export function useArticleSlashMenu(
     if (command === 'table') {
       chain.insertTable({ rows: 3, cols: 3, withHeaderRow: true });
     }
+    if (command === 'mindmap' || command === 'slides') {
+      chain.run();
+      setSlashMenu(closedSlashMenu);
+      setResource(command);
+      return;
+    }
     if (command === 'board') {
       chain.run();
       setSlashMenu(closedSlashMenu);
@@ -229,6 +238,8 @@ export function useArticleSlashMenu(
     { id: 'callout', label: t.commandCallout, description: t.commandCalloutDescription, icon: MessageSquare },
     { id: 'image', label: t.commandImage, description: t.commandImageDescription, icon: ImagePlus },
     { id: 'table', label: t.commandTable, description: t.commandTableDescription, icon: Table2 },
+    { id: 'mindmap', label: t.openMap, description: t.commandMapDescription, icon: Network },
+    { id: 'slides', label: t.arrangeSlides, description: t.commandSlidesDescription, icon: PanelsTopLeft },
     { id: 'board', label: t.commandBoard, description: t.commandBoardDescription, icon: FolderOpen },
   ];
 

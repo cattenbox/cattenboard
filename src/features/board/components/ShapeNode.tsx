@@ -24,6 +24,7 @@ export type ShapeNodeCallbacks = {
   onShapeTransformEnd: (shape: BoardShape, event: Konva.KonvaEventObject<Event>) => void;
   onConnectorTranslateEnd: (shape: ConnectorShape, event: Konva.KonvaEventObject<DragEvent>) => void;
   onOpenTextEditor: (shape: EditableShape) => void;
+  onOpenResource?: (ref: import('../../../../shared/resources').ResourceReference) => void;
   onOpenArticle: (articleId: string) => void;
   onRenameFrame?: (frame: Extract<BoardShape, { type: 'frame' }>) => void;
   onOpenBookmark?: (bookmark: Extract<BoardShape, { type: 'bookmark' }>) => void;
@@ -38,6 +39,8 @@ type ShapeNodeProps = {
   showText: boolean;
   image?: HTMLImageElement;
   connectorPoints?: number[];
+  resourceTitle?: string;
+  resourceLabel?: string;
   emptyArticleText: string;
   openArticleText: string;
   /** Marked by the eraser: drawn faded until the stroke ends. */
@@ -60,7 +63,7 @@ function isPrimaryClick(event: PointerLikeEvent) {
   return button === undefined || button === 0;
 }
 
-export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, image, connectorPoints, emptyArticleText, openArticleText, erasing, dimmed, callbacks }: ShapeNodeProps) {
+export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, image, connectorPoints, resourceTitle, resourceLabel, emptyArticleText, openArticleText, erasing, dimmed, callbacks }: ShapeNodeProps) {
   const fade = erasing ? 0.25 : dimmed ? 0.45 : 1;
   const common = {
     id: shape.id,
@@ -240,6 +243,23 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
         cornerRadius={8}
         perfectDrawEnabled={false}
       />
+    );
+  }
+
+  if (shape.type === 'resource') {
+    const { width, height, resourceKind, resourceId, title } = shape;
+    const map = resourceKind === 'mindmap';
+    const accent = map ? '#087764' : '#5144bc';
+    const open = () => callbacks.onOpenResource?.({ resourceKind, resourceId, title });
+    return (
+      <Group {...common} x={shape.x} y={shape.y} rotation={shape.rotation ?? 0} opacity={fade} onDblClick={open} onDblTap={open}>
+        <Rect width={width} height={height} fill={map ? '#effcf6' : '#f4f3ff'} stroke={accent} strokeWidth={1.5} cornerRadius={14}/>
+        <Group clipWidth={width} clipHeight={height}>
+          <Text x={18} y={18} text={resourceLabel ?? (map ? 'Mind map' : 'Slides')} fontSize={14} fontStyle="bold" fill={accent}/>
+          <Text x={width - 36} y={16} text="↗" fontSize={19} fill={accent}/>
+          <Text x={18} y={48} width={Math.max(1, width - 36)} height={Math.max(1, height - 60)} text={resourceTitle ?? title} fontSize={21} fontStyle="bold" fill="#14213b" lineHeight={1.3} wrap="char" ellipsis/>
+        </Group>
+      </Group>
     );
   }
 

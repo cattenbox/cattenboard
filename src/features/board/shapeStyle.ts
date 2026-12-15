@@ -22,7 +22,7 @@ function fieldFor(type: BoardShape['type'], key: StyleKey): string | undefined {
     case 'strokeWidth':
       return box || type === 'pen' || type === 'connector' ? 'strokeWidth' : undefined;
     case 'opacity':
-      return type === 'article' || type === 'bookmark' || type === 'boardRef' || type === 'pdfPage' ? undefined : 'opacity';
+      return type === 'resource' || type === 'article' || type === 'bookmark' || type === 'boardRef' || type === 'pdfPage' ? undefined : 'opacity';
     case 'textColor':
     case 'fontFamily':
     case 'fontSize':

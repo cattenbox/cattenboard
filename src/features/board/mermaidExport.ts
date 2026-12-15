@@ -31,6 +31,7 @@ function getNodeLabel(shape: BoardShape): string {
       return escapeMermaidText(shape.title || shape.url) || 'Bookmark';
     case 'pdfPage':
       return escapeMermaidText(`${shape.fileName} p.${shape.pageNumber}`);
+    case 'resource':
     case 'article':
     case 'boardRef':
       return escapeMermaidText(shape.title) || shape.type;
@@ -112,6 +113,7 @@ export function shapesToMermaid(shapes: BoardShape[]): string {
       s.type === 'text' ||
       s.type === 'bookmark' ||
       s.type === 'pdfPage' ||
+      s.type === 'resource' ||
       s.type === 'article' ||
       s.type === 'boardRef',
   );

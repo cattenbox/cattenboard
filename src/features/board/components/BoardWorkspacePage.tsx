@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import { useAppContext } from '@/AppContext';
 import { ClerkSaveControls, ClerkUserMenu } from '@/components/ClerkSaveControls';
@@ -21,9 +21,11 @@ import {
 import { ArticleDiffView } from '@/features/articles/components/ArticleDiffView';
 import { createArticleId } from '@/features/articles/articleContent';
 import { boardFromArticle } from '@/features/articles/articleLink';
-import { getFitViewport } from '@/features/board/canvasGeometry';
-import { FrameBadges } from '../studio/FrameBadges';
-import { BoardStudio, type Mode } from '../studio/BoardStudio';
+import { findFreeCanvasSpot } from '../mindmapLayout';
+import { createId, getFitViewport } from '@/features/board/canvasGeometry';
+import type { ResourceKind, ResourceReference } from '../../../../shared/resources';
+import { useResources } from '@/features/resources/storage';
+import { boardImports } from '../resourceImports';
 import { ZOOM_STEP, zoomAroundPoint } from '@/features/board/viewportMath';
 import type { BoardCommand } from '@/features/board/canvasShortcuts';
 import { useWorkspaceViewport } from '@/hooks/useWorkspaceViewport';
@@ -73,6 +75,8 @@ export function resolvePhoneBottomSlot(params: {
   }
   return 'companion-dock';
 }
+
+const ResourcePanel = lazy(() => import('@/features/resources/ResourcePanel'));
 
 export function BoardWorkspacePage({
   routeBoardId,
@@ -192,24 +196,34 @@ export function BoardWorkspacePage({
     };
   }, [desktopInspectorVisible]);
 
-  const [studio, setStudio] = useState<Mode | null>(null);
-  const [studioFrame, setStudioFrame] = useState<string>();
-  const closeStudio = () => {
+  const [studio, setStudio] = useState<ResourceReference | ResourceKind | null>(null);
+  useEffect(() => setStudio(null), [routeBoardId]);
+  const selected = ctx.selectedShapes.length === 1 ? ctx.selectedShapes[0] : undefined;
+  const selectedResource = selected?.type === 'resource' ? selected : null;
+  const { catalog } = useResources(ctx.shapes.some(s => s.type === 'resource'));
+  const titles = useMemo(() => new Map(catalog.data?.items.map(item => [item.id, item.title])), [catalog.data]);
+  const imports = useMemo(() => typeof studio === 'string' && !ctx.collabReadOnly
+    ? boardImports(studio, ctx.shapes, ctx.selectedShapes, ctx.boardName, ctx.language === 'zh' ? '分组' : 'Group')
+    : [], [studio, ctx.shapes, ctx.selectedShapes, ctx.boardName, ctx.language, ctx.collabReadOnly]);
+  const canvasContainer = useRef<HTMLDivElement>(null);
+  const insertResource = (ref: ResourceReference) => {
     setStudio(null);
-    setStudioFrame(undefined);
+    if (ctx.collabReadOnly || ctx.draftReviewOpen || ctx.snapshot.boardId !== routeBoardId) return;
+    const bounds = canvasContainer.current?.getBoundingClientRect();
+    const shapes = ctx.collaborationStore.getShapes();
+    const width = 320, height = 144;
+    const center = findFreeCanvasSpot(shapes, {
+      x: ((bounds?.width ?? window.innerWidth) / 2 - ctx.position.x) / ctx.scale,
+      y: ((bounds?.height ?? window.innerHeight) / 2 - ctx.position.y) / ctx.scale,
+    }, { width, height });
+    const id = createId('resource');
+    ctx.onShapesChange([...shapes, {
+      type: 'resource', id, ...ref, x: center.x - width / 2, y: center.y - height / 2, width, height,
+    }]);
+    ctx.onToolChange('select');
+    ctx.onSelectionChange([id]);
   };
-  useEffect(() => { setStudio(null); setStudioFrame(undefined); }, [routeBoardId]);
-  const selectedMap = useMemo(() => {
-    if (!ctx.selectedShapes.length) return false;
-    if (ctx.selectedShapes.some(s => s.topicRoot)) return true;
-    const sources = new Set(ctx.shapes.filter(s => s.topicRoot && s.sourceId).map(s => s.sourceId));
-    return ctx.selectedShapes.every(s => sources.has(s.id));
-  }, [ctx.selectedShapes, ctx.shapes]);
-  const selectedFrame = ctx.selectedShapes.length === 1 && ctx.selectedShapes[0].type === 'frame';
-  const excludedFrame = selectedFrame && !ctx.selectedShapes[0].pageRank &&
-    ctx.shapes.some(s => s.type === 'frame' && s.pageRank !== undefined);
-  const canViewMap = !ctx.collabReadOnly || ctx.shapes.some(s => s.type === 'rectangle' && s.topicRoot === s.id);
-  const openMap = () => setStudio(selectedMap ? 'map' : !ctx.collabReadOnly && ctx.selectedShapes.length ? 'build' : 'choose');
+  const openMap = () => setStudio('mindmap');
   const referencedArticles = useMemo(() => {
     const seen = new Set<string>();
     return ctx.shapes.flatMap((shape) => {
@@ -465,8 +479,8 @@ export function BoardWorkspacePage({
       onToggleSplitArticle={ctx.onToggleSplitArticle}
       splitArticleOpen={Boolean(ctx.splitArticleId)}
       onStartPresentation={ctx.onStartPresentation}
-      onArrangeSlides={() => setStudio('deck')}
-      onOpenMap={canViewMap && !ctx.draftReviewOpen ? openMap : undefined}
+      onArrangeSlides={ctx.collabReadOnly || ctx.draftReviewOpen ? undefined : () => setStudio('slides')}
+      onOpenMap={!ctx.collabReadOnly && !ctx.draftReviewOpen ? openMap : undefined}
       onOpenCommandPalette={ctx.onOpenCommandPalette}
       onOpenTemplates={ctx.onOpenTemplates}
       onOpenVersionHistory={ctx.onOpenVersionHistory}
@@ -540,6 +554,8 @@ export function BoardWorkspacePage({
       scale={ctx.scale}
       position={ctx.position}
       onViewportChange={ctx.onViewportChange}
+      resourceTitles={titles}
+      onResourceOpen={setStudio}
       onArticleOpen={ctx.onArticleOpen}
       onToolChange={ctx.onToolChange}
       onUndo={ctx.onUndo}
@@ -677,14 +693,11 @@ export function BoardWorkspacePage({
         ) : (
           <div
             key="compact-canvas"
+            ref={canvasContainer}
             data-slot="compact-workspace-canvas"
             className="relative h-full w-full animate-in fade-in-0 slide-in-from-left-3 duration-180 motion-reduce:animate-none"
           >
             {canvasNode}
-            {!studio && !ctx.presenting && !activeGesture && !ctx.placingComment && (
-              <FrameBadges open={id => { setStudioFrame(id); setStudio('deck'); }} />
-            )}
-
             {ctx.remoteSyncActive && !ctx.presenting ? (
               <RemoteCursorsOverlay
                 presences={ctx.collabRemotePresences}
@@ -890,7 +903,10 @@ export function BoardWorkspacePage({
       {ctx.presenting ? (
         <PresentationOverlay t={ctx.t} shapes={ctx.shapes} onExit={ctx.onExitPresentation} />
       ) : studio ? (
-        <BoardStudio key={routeBoardId} start={studio} frameId={studioFrame} exit={closeStudio} />
+        <Suspense fallback={null}>
+          <ResourcePanel key={routeBoardId} target={studio} imports={imports} close={() => setStudio(null)}
+            readOnly={ctx.collabReadOnly || ctx.draftReviewOpen} insert={insertResource} />
+        </Suspense>
       ) : !ctx.collabReadOnly &&
         !ctx.draftReviewOpen &&
         !(viewport.isCompactWorkspace && compactViewMode === 'article') &&
@@ -909,8 +925,8 @@ export function BoardWorkspacePage({
           onStyleChange={ctx.onStyleChange}
           onCommand={(command) => commandRunnerRef.current?.(command)}
           onDeselect={() => ctx.onSelectionChange([])}
-          onStudio={selectedFrame ? () => setStudio('deck') : openMap}
-          studioLabel={excludedFrame ? ctx.t.includeSlide : selectedFrame ? ctx.t.arrangeSlides : selectedMap ? ctx.t.focusMap : ctx.t.makeMap}
+          onStudio={selectedResource ? () => setStudio(selectedResource) : selected?.type === 'frame' ? () => setStudio('slides') : openMap}
+          studioLabel={selectedResource ? selectedResource.resourceKind === 'slides' ? ctx.t.arrangeSlides : ctx.t.openMap : selected?.type === 'frame' ? ctx.t.arrangeSlides : ctx.t.makeMap}
           onAiCluster={ctx.onAiClusterSelection}
           onAiSynthesizeArticle={ctx.onAiSynthesizeArticleFromSelection}
           onSendSelectionToArticle={ctx.onSendSelectionToArticle}

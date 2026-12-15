@@ -12,6 +12,7 @@ function visibleText(shape: BoardShape): [string?, string?] {
   switch (shape.type) {
     case 'article':
     case 'boardRef': return [shape.title, shape.excerpt];
+    case 'resource':
     case 'frame': return [shape.title];
     case 'bookmark': return [shape.title || shape.siteName, shape.description];
     case 'connector': return [shape.label];

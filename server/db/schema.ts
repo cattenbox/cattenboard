@@ -485,3 +485,15 @@ export const userAttributions = pgTable(
     refSignedUpIdx: index('user_attributions_ref_signed_up_idx').on(table.ref, table.signedUpAt),
   }),
 );
+
+export const resources = pgTable(
+  'resources',
+  {
+    ownerId: text('owner_id').notNull(),
+    id: text('id').notNull(),
+    body: jsonb('body').$type<import('../../shared/resources').Resource>().notNull(),
+    version: integer('version').notNull().default(1),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.ownerId, table.id] })],
+);

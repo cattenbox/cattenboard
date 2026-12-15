@@ -1,7 +1,7 @@
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { useState } from 'react';
 import { FrameView } from '../studio/FrameView';
-import { Layer } from '../studio/common';
+import { Layer } from '@/components/DocumentDialog';
 import type { BoardShape } from '@/types';
 import type { Messages } from '@/i18n';
 import '../studio/studio.css';
