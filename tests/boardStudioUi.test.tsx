@@ -43,3 +43,28 @@ describe('Focused editing controls', () => {
       expect(html).not.toContain(label);
   });
 });
+
+test('removed upstream note never hides the branch review action; lost heading keeps an edit action', () => {
+  const map = makeMap([], {
+    text: 'root',
+    items: [{ text: 'topic', items: [{ text: 'point', sourceId: 'deleted-note' }, { text: 'new' }] }],
+  });
+  const branch = map.shapes.find((s) => s.topicParent === map.id)!;
+  const point = map.shapes.find((s) => s.topicParent === branch.id)!;
+  const page = addPage(
+    map.shapes,
+    [
+      { text: 'topic', sourceId: branch.id },
+      { text: 'point', sourceId: point.id },
+    ],
+    0,
+  );
+  const renderPage = (shapes: typeof page.shapes) =>
+    renderToStaticMarkup(
+      <AppContext.Provider value={{ shapes, language: 'en', t: messages.en } as AppContextValue}>
+        <DeckEditor active={page.id} select={noop} editTopic={noop} preview={false} closePreview={noop} exit={noop} />
+      </AppContext.Provider>,
+    );
+  expect(renderPage(page.shapes)).toContain('Branch changed');
+  expect(renderPage(page.shapes.filter((s) => s.pageSlot !== 0))).toContain('Edit frame');
+});

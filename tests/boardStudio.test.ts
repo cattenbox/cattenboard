@@ -238,3 +238,77 @@ describe('V2 persistence and recovery', () => {
     }
   });
 });
+
+describe('Studio canvas deletion', () => {
+  test('deleting an intermediate node attaches survivors to the nearest remaining ancestor in one undo step', () => {
+    const { map, group, leaves, page } = sample();
+    const store = new BoardCollaborationStore({ initialShapes: page.shapes });
+    try {
+      store.commitShapes(store.getShapes().filter((s) => s.id !== group.id));
+      expect(children(topics(store.getShapes(), map.id), map.id).map((n) => n.id)).toEqual(leaves.map((n) => n.id));
+      const edges = store.getShapes().filter((s) => s.type === 'connector' && s.topicRoot === map.id);
+      expect(edges).toHaveLength(2);
+      expect(edges.every((s) => s.type === 'connector' && s.startBindingId === map.id)).toBe(true);
+      store.undo();
+      expect(children(topics(store.getShapes(), map.id), group.id)).toHaveLength(2);
+    } finally {
+      store.destroy();
+    }
+  });
+  test('deleting a root promotes its first surviving branch and keeps connections editable', () => {
+    const { map, group, page } = sample();
+    const store = new BoardCollaborationStore({ initialShapes: page.shapes });
+    try {
+      store.commitShapePatches([], { deleteIds: [map.id] });
+      expect(topics(store.getShapes(), group.id)).toHaveLength(3);
+      expect(store.getShapeById(group.id)?.topicParent).toBeUndefined();
+      expect(store.getShapes().some((s) => s.topicRoot === map.id)).toBe(false);
+      store.undo();
+      expect(topics(store.getShapes(), map.id)).toHaveLength(4);
+    } finally {
+      store.destroy();
+    }
+  });
+  test('removing a frame leaves ordinary unlinked text boxes even after the canvas has cleared frameId', () => {
+    const { page } = sample();
+    const store = new BoardCollaborationStore({ initialShapes: page.shapes });
+    try {
+      const fields = pageFields(store.getShapes(), page.id);
+      store.commitShapes(
+        store
+          .getShapes()
+          .filter((s) => s.id !== page.id)
+          .map((s) => (s.frameId === page.id ? { ...s, frameId: undefined } : s)),
+      );
+      for (const old of fields) {
+        const s = store.getShapeById(old.id);
+        expect(s?.pageSlot).toBeUndefined();
+        expect(s?.sourceId).toBeUndefined();
+        expect(s).toMatchObject({ text: old.text });
+      }
+      store.undo();
+      expect(pageFields(store.getShapes(), page.id)).toHaveLength(3);
+      store.deleteShapes([page.id]);
+      expect(store.getShapeById(fields[1].id)?.pageSlot).toBeUndefined();
+    } finally {
+      store.destroy();
+    }
+  });
+  test('used connector is not listed as skipped; slide rows stay within aspect-ratio limit', () => {
+    const notes = [note('a'), note('b')];
+    const edge: BoardShape = {
+      id: 'edge',
+      type: 'connector',
+      startBindingId: 'a',
+      endBindingId: 'b',
+      points: [0, 0, 30, 20],
+      stroke: 'black',
+      strokeWidth: 2,
+    };
+    const selection = [...notes, edge];
+    expect(groupSelection(selection, 'test', 'group', selection).skipped).toEqual([]);
+    const { page } = sample();
+    const row = pageFields(page.shapes, page.id)[1];
+    expect('width' in row && row.width / row.height <= 10).toBe(true);
+  });
+});
