@@ -1,3 +1,4 @@
+import { syncLinkedText } from '../board/studio/links';
 import * as awarenessProtocol from 'y-protocols/awareness';
 import { IndexeddbPersistence } from 'y-indexeddb';
 import * as Y from 'yjs';
@@ -654,12 +655,22 @@ export class BoardCollaborationStore {
           }
         }
 
+        const textEdit = patches.some(({ patch }) => 'text' in patch || 'title' in patch);
         for (const { id, patch } of patches) {
           const yMap = this.yShapes.get(id);
           if (!yMap) continue;
           if (patchShapeYMap(yMap, patch, this.codecOptions)) {
             changed = true;
           }
+        }
+        if (textEdit && this.committedShapes.some(s => s.sourceId || s.pageSlot === 0)) {
+          const live = readIndexedShapesFromYDoc(this.doc).map(entry => entry.shape);
+          const linked = syncLinkedText(this.committedShapes, live);
+          linked.forEach((shape, index) => {
+            if (shape === live[index]) return;
+            const map = this.yShapes.get(shape.id);
+            if (map && writeShapeToYMap(map, shape, undefined, this.codecOptions)) changed = true;
+          });
         }
       });
     }
@@ -693,7 +704,7 @@ export class BoardCollaborationStore {
     this.txDepth += 1;
     try {
       this.doc.transact(() => {
-        changed = this.writeFullShapeListInTx(nextShapes);
+        changed = this.writeFullShapeListInTx(syncLinkedText(this.committedShapes, nextShapes));
       }, origin);
     } finally {
       this.txDepth -= 1;

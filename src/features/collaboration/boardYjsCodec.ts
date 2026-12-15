@@ -131,7 +131,7 @@ export function generateSortKeysBetween(
 
 // ── Per-shape-type field registries ──
 
-const COMMON_META_KEYS = ['locked', 'groupId', 'frameId', 'rotation'] as const;
+const COMMON_META_KEYS = ['topicRoot', 'topicParent', 'topicIndex', 'sourceId', 'pageRank', 'pageSlot', 'locked', 'groupId', 'frameId', 'rotation'] as const;
 
 const SHAPE_KEYS_BY_TYPE: Record<BoardShape['type'], readonly string[]> = {
   pen: ['id', 'type', ...COMMON_META_KEYS, 'points', 'stroke', 'strokeWidth', 'opacity'],
@@ -527,11 +527,21 @@ function readOptionalAnchor(yMap: Y.Map<unknown>, key: string): ConnectorAnchor 
 }
 
 function readCommonMeta(yMap: Y.Map<unknown>) {
+  const studio: Partial<Pick<BoardShape, 'topicRoot' | 'topicParent' | 'topicIndex' | 'sourceId' | 'pageRank' | 'pageSlot'>> = {};
+  for (const key of ['topicRoot', 'topicParent', 'sourceId'] as const) {
+    const value = readOptionalString(yMap, key);
+    if (value) studio[key] = value;
+  }
+  for (const key of ['topicIndex', 'pageRank', 'pageSlot'] as const) {
+    const value = readOptionalNumber(yMap, key);
+    if (value !== undefined && Number.isFinite(value)) studio[key] = value;
+  }
   const locked = readOptionalBoolean(yMap, 'locked');
   const groupId = readOptionalString(yMap, 'groupId');
   const frameId = readOptionalString(yMap, 'frameId');
   const rotation = readOptionalNumber(yMap, 'rotation');
   return {
+    ...studio,
     ...(locked !== undefined ? { locked } : {}),
     ...(groupId !== undefined ? { groupId } : {}),
     ...(frameId !== undefined ? { frameId } : {}),

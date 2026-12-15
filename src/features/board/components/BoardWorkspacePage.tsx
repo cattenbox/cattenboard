@@ -22,7 +22,7 @@ import { ArticleDiffView } from '@/features/articles/components/ArticleDiffView'
 import { createArticleId } from '@/features/articles/articleContent';
 import { boardFromArticle } from '@/features/articles/articleLink';
 import { getFitViewport } from '@/features/board/canvasGeometry';
-import { getOrderedFrames } from '@/features/board/frames';
+import { BoardStudio, type Mode } from '../studio/BoardStudio';
 import { ZOOM_STEP, zoomAroundPoint } from '@/features/board/viewportMath';
 import type { BoardCommand } from '@/features/board/canvasShortcuts';
 import { useWorkspaceViewport } from '@/hooks/useWorkspaceViewport';
@@ -191,7 +191,18 @@ export function BoardWorkspacePage({
     };
   }, [desktopInspectorVisible]);
 
-  const orderedFrames = useMemo(() => getOrderedFrames(ctx.shapes), [ctx.shapes]);
+  const [studio, setStudio] = useState<Mode | null>(null);
+  useEffect(() => setStudio(null), [routeBoardId]);
+  const selectedMap = useMemo(() => {
+    if (!ctx.selectedShapes.length) return false;
+    if (ctx.selectedShapes.some(s => s.topicRoot)) return true;
+    const sources = new Set(ctx.shapes.filter(s => s.topicRoot && s.sourceId).map(s => s.sourceId));
+    return ctx.selectedShapes.every(s => sources.has(s.id));
+  }, [ctx.selectedShapes, ctx.shapes]);
+  const selectedFrame = ctx.selectedShapes.length === 1 && ctx.selectedShapes[0].type === 'frame';
+  const excludedFrame = selectedFrame && !ctx.selectedShapes[0].pageRank &&
+    ctx.shapes.some(s => s.type === 'frame' && s.pageRank !== undefined);
+  const openMap = () => setStudio(selectedMap ? 'map' : ctx.selectedShapes.length ? 'build' : 'choose');
   const referencedArticles = useMemo(() => {
     const seen = new Set<string>();
     return ctx.shapes.flatMap((shape) => {
@@ -447,6 +458,8 @@ export function BoardWorkspacePage({
       onToggleSplitArticle={ctx.onToggleSplitArticle}
       splitArticleOpen={Boolean(ctx.splitArticleId)}
       onStartPresentation={ctx.onStartPresentation}
+      onArrangeSlides={() => setStudio('deck')}
+      onOpenMap={!ctx.collabReadOnly && !ctx.draftReviewOpen ? openMap : undefined}
       onOpenCommandPalette={ctx.onOpenCommandPalette}
       onOpenTemplates={ctx.onOpenTemplates}
       onOpenVersionHistory={ctx.onOpenVersionHistory}
@@ -503,7 +516,7 @@ export function BoardWorkspacePage({
 
   const canvasNode = (
     <CanvasBoard
-      readOnly={ctx.presenting || ctx.collabReadOnly || ctx.draftReviewOpen}
+      readOnly={!!studio || ctx.presenting || ctx.collabReadOnly || ctx.draftReviewOpen}
       diffDimActive={ctx.draftReviewOpen}
       diffHighlightedShapeIds={ctx.selectedDiffShapeIds}
       activeTool={ctx.activeTool}
@@ -865,16 +878,9 @@ export function BoardWorkspacePage({
 
       {/* Presentation OR SelectionFloatingBar / Locked Unlock Bar */}
       {ctx.presenting ? (
-        <PresentationOverlay
-          frames={orderedFrames}
-          activeIndex={ctx.presentationIndex}
-          currentScale={ctx.scale}
-          currentPosition={ctx.position}
-          t={ctx.t}
-          onIndexChange={ctx.onPresentationIndexChange}
-          onViewportChange={ctx.onViewportChange}
-          onExit={ctx.onExitPresentation}
-        />
+        <PresentationOverlay t={ctx.t} shapes={ctx.shapes} onExit={ctx.onExitPresentation} />
+      ) : studio ? (
+        <BoardStudio key={routeBoardId} start={studio} exit={() => setStudio(null)} />
       ) : !ctx.collabReadOnly &&
         !ctx.draftReviewOpen &&
         !(viewport.isCompactWorkspace && compactViewMode === 'article') &&
@@ -893,6 +899,8 @@ export function BoardWorkspacePage({
           onStyleChange={ctx.onStyleChange}
           onCommand={(command) => commandRunnerRef.current?.(command)}
           onDeselect={() => ctx.onSelectionChange([])}
+          onStudio={selectedFrame ? () => setStudio('deck') : openMap}
+          studioLabel={excludedFrame ? ctx.t.includeSlide : selectedFrame ? ctx.t.arrangeSlides : selectedMap ? ctx.t.focusMap : ctx.t.makeMap}
           onAiCluster={ctx.onAiClusterSelection}
           onAiSynthesizeArticle={ctx.onAiSynthesizeArticleFromSelection}
           onSendSelectionToArticle={ctx.onSendSelectionToArticle}

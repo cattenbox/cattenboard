@@ -149,10 +149,8 @@ export type AppContextValue = {
 
   // Presentation mode (Capability 3)
   presenting: boolean;
-  presentationIndex: number;
   onStartPresentation: () => void;
   onExitPresentation: () => void;
-  onPresentationIndexChange: (index: number) => void;
 
   // Context AI, Rich Media, Templates, MCP & History/Comments (Capabilities 2, 4, 5, 6, 7)
   commentsVisible: boolean;

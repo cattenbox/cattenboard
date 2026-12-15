@@ -1,4 +1,6 @@
-import { Download, MessageSquare, MessageSquarePlus } from 'lucide-react';
+import { deck } from '../studio/pages';
+import { PresentationOverlay } from './PresentationOverlay';
+import { Download, MessageSquare, MessageSquarePlus, Play } from 'lucide-react';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { CanvasBoard } from '@/features/board/components/CanvasBoard';
@@ -40,6 +42,7 @@ export function PublicBoardView({ apiEndpoint, shareId, t }: PublicBoardViewProp
   const { isSignedIn } = useAppAuth();
   const workspaceViewport = useWorkspaceViewport();
   const endpoint = apiEndpoint?.replace(/\/$/, '');
+  const [presenting, setPresenting] = useState(false);
   const [board, setBoard] = useState<PublicBoard | null>(null);
   const [loading, setLoading] = useState(Boolean(shareId));
   const [error, setError] = useState('');
@@ -152,6 +155,12 @@ export function PublicBoardView({ apiEndpoint, shareId, t }: PublicBoardViewProp
         </div>
 
         <div className="flex shrink-0 flex-nowrap items-center gap-1 sm:gap-2">
+          {board && deck(board.snapshot.shapes).length > 0 && (
+            <Button type="button" variant="outline" size="icon" aria-label={t.presentFrames} title={t.presentFrames}
+              className={isPhone ? 'size-11' : 'size-8'} onClick={() => setPresenting(true)}>
+              <Play size={16} />
+            </Button>
+          )}
           {board?.allowPublicComments ? (
             <>
               <Button
@@ -215,6 +224,9 @@ export function PublicBoardView({ apiEndpoint, shareId, t }: PublicBoardViewProp
         </div>
       </header>
 
+      {board && presenting && (
+        <PresentationOverlay shapes={board.snapshot.shapes} t={t} onExit={() => setPresenting(false)} />
+      )}
       {loading ? <div className="absolute inset-0 top-12 animate-pulse bg-slate-100" /> : null}
 
       {!loading && error ? (
