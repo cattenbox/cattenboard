@@ -1,6 +1,8 @@
+import { resourceResults } from '@/features/resources/recent';
+import { useResources } from '@/features/resources/storage';
 import { useAppAuth } from '@/lib/appAuth';
 import { useQuery } from '@tanstack/react-query';
-import { Bot, FileText, ImageIcon, Loader2, PanelsTopLeft } from 'lucide-react';
+import { Network, Presentation, Bot, FileText, ImageIcon, Loader2, PanelsTopLeft } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { GooeyInput } from '@/components/ui/gooey-input';
 import { showToast } from '@/lib/notifications';
@@ -15,6 +17,7 @@ type HomeSearchProps = Pick<
   'apiEndpoint' | 't' | 'onOpenAssets' | 'onOpenAgent' | 'onOpenArticle' | 'onOpenBoard'
 > & {
   scope: Scope;
+  onOpenResource: (id: string) => void;
 };
 
 function useDebouncedValue(value: string, delay: number) {
@@ -29,6 +32,8 @@ function useDebouncedValue(value: string, delay: number) {
 }
 
 function getResultIcon(kind: WorkspaceSearchResultKind) {
+  if (kind === 'mindmap') return Network;
+  if (kind === 'slides') return Presentation;
   if (kind === 'board') return PanelsTopLeft;
   if (kind === 'article') return FileText;
   if (kind === 'image') return ImageIcon;
@@ -36,6 +41,8 @@ function getResultIcon(kind: WorkspaceSearchResultKind) {
 }
 
 function getResultKindLabel(kind: WorkspaceSearchResultKind, t: BoardHomeProps['t']) {
+  if (kind === 'mindmap') return t.openMap;
+  if (kind === 'slides') return t.arrangeSlides;
   if (kind === 'board') return t.searchBoard;
   if (kind === 'article') return t.searchArticle;
   if (kind === 'image') return t.searchImage;
@@ -47,6 +54,7 @@ export function HomeSearch({
   scope,
   t,
   onOpenAssets,
+  onOpenResource,
   onOpenAgent,
   onOpenArticle,
   onOpenBoard,
@@ -89,7 +97,8 @@ export function HomeSearch({
     if (searchQuery.isError) showToast(t.searchFailed, 'error');
   }, [searchQuery.isError, t.searchFailed]);
 
-  const results = searchQuery.data ?? [];
+  const { catalog } = useResources(!!searchUrl);
+  const results = [...resourceResults(catalog.data?.items ?? [], debouncedQuery, t), ...(searchQuery.data ?? [])];
   const trimmedQuery = query.trim();
   const showPanel = Boolean(inputOpen || trimmedQuery);
   const showResults = Boolean(searchUrl);
@@ -98,7 +107,9 @@ export function HomeSearch({
   const openSearchResult = async (result: WorkspaceSearchResult) => {
     setOpeningId(result.id);
     try {
-      if (result.kind === 'board') {
+      if (result.kind === 'mindmap' || result.kind === 'slides') {
+        onOpenResource(result.id);
+      } else if (result.kind === 'board') {
         if (!endpoint) throw new Error('Missing API endpoint');
         const token = await getWorkspaceToken(getToken, result.meta?.workspaceId || scope.workspaceId);
         const response = await fetch(`${endpoint}/boards/${encodeURIComponent(result.meta?.boardId || result.id)}`, {

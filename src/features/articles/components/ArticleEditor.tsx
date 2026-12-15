@@ -15,8 +15,7 @@ import {
   Maximize2,
   Minimize2,
   MoreHorizontal,
-  Network,
-  PanelsTopLeft,
+  Link2,
   Plus,
   Save,
   Search,
@@ -25,7 +24,9 @@ import {
   X,
 } from 'lucide-react';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import type { ResourceReference, ResourceKind } from '../../../../shared/resources';
+import type { DocumentTarget } from '@/features/resources/ResourcePanel';
+import { useResources } from '@/features/resources/storage';
+import { rememberVisit } from '@/features/resources/recent';
 import { ReferenceActions } from '@/features/resources/ReferenceNode';
 import type { JSONContent } from '@tiptap/core';
 import { Button } from '@/components/ui/button';
@@ -127,7 +128,7 @@ export function ArticleEditor(props: ArticleEditorProps) {
   const [outlineDrawerOpen, setOutlineDrawerOpen] = useState(false);
   const isCollabMode = Boolean(collabHandle);
   const titleInputRef = useRef<HTMLTextAreaElement>(null);
-  const [resource, setResource] = useState<ResourceReference | ResourceKind | null>(null);
+  const [resource, setResource] = useState<DocumentTarget | null>(null);
   const [boardPickerOpen, setBoardPickerOpen] = useState(false);
   const [imageInsertOpen, setImageInsertOpen] = useState(false);
   const [colorMenuOpen, setColorMenuOpen] = useState<'text' | 'highlight' | null>(null);
@@ -219,6 +220,10 @@ export function ArticleEditor(props: ArticleEditorProps) {
     visibleSlashCommands, activeSlashIndex, openSlashMenuFromToolbar, runSlashCommand, updateSlashMenu,
   } = useArticleSlashMenu(editor, t, { setAiPromptOpen, setImageInsertOpen, setBoardPickerOpen, setResource });
   useEffect(() => setResource(null), [currentArticleId]);
+  const {scope:libraryScope} = useResources(false);
+  useEffect(()=>{
+    if (currentArticleId && !articleLoading) rememberVisit(libraryScope,{kind:'article',id:currentArticleId});
+  }, [libraryScope,currentArticleId,articleLoading]);
 
   const activeTextColor = (editor?.getAttributes('textStyle').color as string | undefined) ?? textColors[0];
   const activeHighlightColor = (editor?.getAttributes('highlight').color as string | undefined) ?? highlightColors[0];
@@ -593,6 +598,7 @@ export function ArticleEditor(props: ArticleEditorProps) {
           {editor ? (
             <ReferenceActions.Provider value={{
               open: setResource,
+              editable: !toolbarDisabled,
               send: !toolbarDisabled && onSendSelectionToCanvas
                 ? ref => onSendSelectionToCanvas([{ type: 'resourceEmbed', attrs: ref }], '')
                 : undefined,
@@ -1075,11 +1081,8 @@ export function ArticleEditor(props: ArticleEditorProps) {
               </Button>
             ) : null}
             {!collabReadOnly && <>
-              <Button type="button" className="min-[1101px]:w-full min-[1101px]:justify-start max-[1100px]:min-h-11" variant="outline" disabled={toolbarDisabled} onClick={() => setResource('mindmap')}>
-                <Network size={16} />{t.openMap}
-              </Button>
-              <Button type="button" className="min-[1101px]:w-full min-[1101px]:justify-start max-[1100px]:min-h-11" variant="outline" disabled={toolbarDisabled} onClick={() => setResource('slides')}>
-                <PanelsTopLeft size={16} />{t.arrangeSlides}
+              <Button type="button" className="min-[1101px]:w-full min-[1101px]:justify-start max-[1100px]:min-h-11" variant="outline" disabled={toolbarDisabled} onClick={() => setResource('all')}>
+                <Link2 size={16} />{t.insertReference}
               </Button>
             </>}
             <Button type="button" className="min-[1101px]:w-full min-[1101px]:justify-start max-[1100px]:min-h-11" variant="outline" disabled={articleLoading} title={t.copyMarkdown} aria-label={t.copyMarkdown} onClick={() => void copyArticleMarkdown()}>
@@ -1144,7 +1147,7 @@ export function ArticleEditor(props: ArticleEditorProps) {
         </div>
       ) : null}
       {resource && <Suspense fallback={null}>
-        <ResourcePanel key={currentArticleId} target={resource} close={() => setResource(null)}
+        <ResourcePanel key={currentArticleId} target={resource} host={{kind:'article',id:currentArticleId,title}} close={() => setResource(null)}
           readOnly={collabReadOnly || articleLoading || !!rewritePreview}
           insert={ref => {
             setResource(null);

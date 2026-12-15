@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, useEffect } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -17,13 +17,51 @@ import { Layer } from '@/components/DocumentDialog';
 import type { Translate } from './ResourcePanel';
 import { blankSlide, copySlide, moveSlide } from './slides';
 
-function Face({ page, index, theme }: { page: Slide; index: number; theme: SlideDeck['theme'] }) {
+function Face({
+  page,
+  index,
+  theme,
+  edit,
+}: {
+  page: Slide;
+  index: number;
+  theme: SlideDeck['theme'];
+  edit?: { patch: (value: Partial<Slide>, key: string) => void; t: Translate };
+}) {
   const lines = page.body.split('\n');
   return (
     <div className={'res-slide ' + theme + ' ' + page.layout}>
       <div className="res-sheet">
-        <strong>{page.title}</strong>
-        {page.layout === 'bullets' ? (
+        <strong>
+          {edit ? (
+            <textarea
+              aria-label={edit.t('标题', 'Title')}
+              placeholder={edit.t('标题', 'Title')}
+              rows={1}
+              maxLength={2000}
+              value={page.title}
+              onChange={(e) => edit.patch({ title: e.target.value }, 'title')}
+            />
+          ) : (
+            page.title
+          )}
+        </strong>
+        {edit ? (
+          <div>
+            <textarea
+              aria-label={edit.t('正文', 'Body')}
+              placeholder={
+                page.layout === 'bullets'
+                  ? edit.t('一行一个要点', 'One point per line')
+                  : edit.t('正文', 'Body')
+              }
+              rows={page.layout === 'cover' ? 2 : 5}
+              maxLength={12000}
+              value={page.body}
+              onChange={(e) => edit.patch({ body: e.target.value }, 'body')}
+            />
+          </div>
+        ) : page.layout === 'bullets' ? (
           <ul>
             {lines.filter(Boolean).map((line, i) => (
               <li key={i}>{line}</li>
@@ -59,6 +97,12 @@ export function SlideEditor({
     pages.findIndex((p) => p.id === id),
   );
   const page = pages[index];
+  const thumbnails = useRef<HTMLElement>(null);
+  useEffect(() => {
+    thumbnails.current
+      ?.querySelector('[aria-current=true]')
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [page.id, index]);
   const current = Math.max(0, visible.indexOf(page));
   function patch(data: Partial<Slide>, key = '') {
     change(
@@ -84,13 +128,9 @@ export function SlideEditor({
   }
   return (
     <>
-      <div className="wb-panel res-tools">
+      <div className="wb-panel res-tools res-slide-tools">
         {!readOnly && (
           <>
-            <button className="wb-soft" disabled={pages.length >= 300} onClick={() => add(false)}>
-              <Plus />
-              {t('新建页', 'Add slide')}
-            </button>
             <button
               aria-label={t('复制为独立页', 'Duplicate slide')}
               disabled={pages.length >= 300}
@@ -146,81 +186,91 @@ export function SlideEditor({
             </select>
           </>
         )}
-        <button className="wb-primary" disabled={!visible.length} onClick={start}>
+        <button className="wb-soft" disabled={!visible.length} onClick={start}>
           <Play />
           {t('从当前页播放', 'Present here')}
         </button>
+        <button
+          className="wb-primary"
+          disabled={!visible.length}
+          onClick={() => {
+            setId(visible[0].id);
+            setPlaying(true);
+          }}
+        >
+          <Play />
+          {t('从头播放', 'Play from start')}
+        </button>
       </div>
       <div className="res-deck">
-        <nav className="wb-panel res-pages" aria-label={t('页序', 'Slide order')}>
-          {pages.map((p, i) => (
-            <button
-              key={p.id}
-              draggable={!readOnly}
-              onDragStart={(e) => e.dataTransfer.setData('application/x-slide', p.id)}
-              onDragOver={(e) => {
-                if (!readOnly) e.preventDefault();
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                const from = pages.findIndex((s) => s.id === e.dataTransfer.getData('application/x-slide'));
-                if (!readOnly && from !== -1) {
-                  change(moveSlide(value, from, i));
-                  setId(pages[from].id);
-                }
-              }}
-              aria-current={page === p}
-              onClick={() => setId(p.id)}
-            >
-              <span>
-                {i + 1}
-                {p.hidden && <EyeOff />}
-              </span>
-              <Face theme={theme} page={p} index={i} />
+        <aside className="wb-panel res-filmstrip">
+          <strong>
+            {t('页面', 'Pages')} · {pages.length}
+          </strong>
+          <nav ref={thumbnails} className="res-pages" aria-label={t('页序', 'Slide order')}>
+            {pages.map((p, i) => (
+              <button
+                key={p.id}
+                draggable={!readOnly}
+                onDragStart={(e) => e.dataTransfer.setData('application/x-slide', p.id)}
+                onDragOver={(e) => {
+                  if (!readOnly) e.preventDefault();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const from = pages.findIndex((s) => s.id === e.dataTransfer.getData('application/x-slide'));
+                  if (!readOnly && from !== -1) {
+                    change(moveSlide(value, from, i));
+                    setId(pages[from].id);
+                  }
+                }}
+                aria-current={page === p}
+                onClick={() => setId(p.id)}
+              >
+                <span>
+                  {i + 1}
+                  {p.hidden && <EyeOff />}
+                </span>
+                <Face theme={theme} page={p} index={i} />
+              </button>
+            ))}
+          </nav>
+          {!readOnly && (
+            <button className="wb-soft" disabled={pages.length >= 300} onClick={() => add(false)}>
+              <Plus />
+              {t('新建页', 'Add slide')}
             </button>
-          ))}
-        </nav>
-        <section className="res-stage">
-          <Face theme={theme} page={page} index={index} />
-        </section>
-        {!readOnly && (
-          <aside className="wb-panel res-fields">
-            <strong>
-              {index + 1} / {pages.length} {page.hidden && t(' · 已跳过', ' · Skipped')}
-            </strong>
-            <label>
-              {t('标题', 'Title')}
+          )}
+        </aside>
+        <div className="res-page-work">
+          <section className="res-stage">
+            <Face
+              key={page.id}
+              theme={theme}
+              page={page}
+              index={index}
+              edit={readOnly ? undefined : { patch, t }}
+            />
+          </section>
+          {!readOnly && (
+            <label className="wb-panel res-notes">
+              <span>
+                {t('演讲备注 · 播放时隐藏', 'Speaker notes · hidden during presentation')}
+                <small>
+                  {index + 1} / {pages.length} {page.hidden && t(' · 已跳过', ' · Skipped')}
+                </small>
+              </span>
               <textarea
-                className="res-input"
+                key={page.id}
                 rows={2}
-                maxLength={2000}
-                value={page.title}
-                onChange={(e) => patch({ title: e.target.value }, 'title')}
-              />
-            </label>
-            <label>
-              {t('正文', 'Body')}
-              <textarea
-                className="res-input"
-                rows={7}
-                maxLength={12000}
-                value={page.body}
-                placeholder={page.layout === 'bullets' ? t('一行一个要点', 'One point per line') : ''}
-                onChange={(e) => patch({ body: e.target.value }, 'body')}
-              />
-            </label>
-            <label>
-              {t('演讲备注 · 播放时隐藏', 'Notes · hidden in presentation')}
-              <textarea
-                className="res-input"
-                rows={4}
                 maxLength={12000}
                 value={page.notes}
+                placeholder={t('为本页添加演讲备注…', 'Add speaker notes…')}
                 onChange={(e) => patch({ notes: e.target.value }, 'notes')}
               />
             </label>
-          </aside>
-        )}
+          )}
+        </div>
       </div>
       {playing && visible.length > 0 && (
         <Layer

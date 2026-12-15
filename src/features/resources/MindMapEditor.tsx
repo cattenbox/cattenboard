@@ -4,6 +4,7 @@ import {
   ArrowUp,
   ChevronsUp,
   ChevronsDown,
+  Maximize2,
   Minus,
   Plus,
   Trash2,
@@ -29,6 +30,7 @@ export function MindMapEditor({
   const [zoom, setZoom] = useState(1);
   const [search, setSearch] = useState('');
   const [viewFold, setViewFold] = useState(new Set(value.nodes.filter((n) => n.folded).map((n) => n.id)));
+  const drag = useRef<{ x: number; y: number } | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const focus = useRef(false);
   const clicked = useRef<string | null>(null);
@@ -64,6 +66,12 @@ export function MindMapEditor({
     change(next);
     focus.current = true;
     select(next.nodes[after ? value.nodes.indexOf(active) + 1 : next.nodes.length - 1].id);
+  }
+  function fit() {
+    const el = scroll.current;
+    const tree = el?.querySelector<HTMLElement>('.res-tree');
+    if (!el || !tree) return;
+    setZoom(Math.max(0.1, Math.min(1, el.clientWidth / tree.offsetWidth, el.clientHeight / tree.offsetHeight)));
   }
   function reorder(delta: number) {
     const other = peers[index + delta];
@@ -159,7 +167,59 @@ export function MindMapEditor({
   }
   return (
     <>
-      <div className="wb-panel res-tools">
+      <div className="res-tools res-map-search">
+        <button aria-label={t('全部展开', 'Expand all')} onClick={() => foldAll(false)}>
+          <ChevronsDown />
+        </button>
+        <button aria-label={t('收起分支', 'Collapse branches')} onClick={() => foldAll(true)}>
+          <ChevronsUp />
+        </button>
+        <input
+          type="search"
+          className="res-input"
+          placeholder={t('查找主题', 'Find topic')}
+          aria-label={t('查找主题', 'Find topic')}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && matches.length)
+              select(matches[(matches.indexOf(active) + 1) % matches.length].id);
+          }}
+        />
+        {search && <small>{matches.length}</small>}
+        <button
+          className="res-fit"
+          title={t('适应窗口', 'Fit to window')}
+          aria-label={t('适应窗口', 'Fit to window')}
+          onClick={fit}
+        >
+          <Maximize2 />
+        </button>
+      </div>
+      <div
+        ref={scroll}
+        className="res-scroll"
+        onPointerDown={(e) => {
+          if (e.pointerType !== 'mouse' || e.button !== 0 || (e.target as HTMLElement).closest('.res-topic'))
+            return;
+          const el = e.currentTarget;
+          el.setPointerCapture(e.pointerId);
+          drag.current = { x: e.clientX + el.scrollLeft, y: e.clientY + el.scrollTop };
+        }}
+        onPointerMove={(e) => {
+          if (drag.current && e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.scrollTo(drag.current.x - e.clientX, drag.current.y - e.clientY);
+          }
+        }}
+        onLostPointerCapture={() => {
+          drag.current = null;
+        }}
+      >
+        <ul className={'res-tree ' + value.layout} style={{ zoom }}>
+          {render(value.nodes[0])}
+        </ul>
+      </div>
+      <footer className="res-tools res-map-actions">
         {!readOnly && (
           <>
             <button className="wb-soft" onClick={() => add(active.id)} disabled={value.nodes.length >= 1000}>
@@ -225,33 +285,8 @@ export function MindMapEditor({
             </button>
           </>
         )}
-        <button aria-label={t('全部展开', 'Expand all')} onClick={() => foldAll(false)}>
-          <ChevronsDown />
-        </button>
-        <button aria-label={t('收起分支', 'Collapse branches')} onClick={() => foldAll(true)}>
-          <ChevronsUp />
-        </button>
-        <input
-          type="search"
-          className="res-input"
-          placeholder={t('查找主题', 'Find topic')}
-          aria-label={t('查找主题', 'Find topic')}
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && matches.length)
-              select(matches[(matches.indexOf(active) + 1) % matches.length].id);
-          }}
-        />
-        {search && <small>{matches.length}</small>}
-      </div>
-      <div ref={scroll} className="res-scroll">
-        <ul className={'res-tree ' + value.layout} style={{ zoom }}>
-          {render(value.nodes[0])}
-        </ul>
-      </div>
-      <footer className="wb-panel res-tools">
-        <button aria-label={t('缩小', 'Zoom out')} onClick={() => setZoom(Math.max(0.4, zoom - 0.1))}>
+
+        <button aria-label={t('缩小', 'Zoom out')} onClick={() => setZoom(Math.max(0.1, zoom - 0.1))}>
           <ZoomOut />
         </button>
         <button onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>

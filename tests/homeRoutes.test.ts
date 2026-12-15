@@ -8,15 +8,19 @@ describe('home section routes', () => {
     expect(parseHomeSection('agents')).toBe('agents');
   });
 
-  test('falls back to generate for missing or unsupported sections', () => {
-    expect(parseHomeSection(null)).toBe('generate');
-    expect(parseHomeSection('assets')).toBe('generate');
+  test('opens recent items for missing or unsupported sections', () => {
+    expect(parseHomeSection(null)).toBe('recent');
+    expect(parseHomeSection('assets')).toBe('recent');
   });
 
   test('builds stable paths for returning to lists', () => {
     expect(homeSectionPath('boards')).toBe('/app?section=boards');
     expect(homeSectionPath('articles')).toBe('/app?section=articles');
     expect(homeSectionPath('agents')).toBe('/app?section=agents');
-    expect(homeSectionPath('generate')).toBe('/app');
+    expect(homeSectionPath('recent')).toBe('/app');
+    for (const section of ['generate', 'mindmaps', 'slides'] as const) {
+      expect(homeSectionPath(section)).toBe('/app?section=' + section);
+      expect(parseHomeSection(section)).toBe(section);
+    }
   });
 });

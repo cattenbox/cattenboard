@@ -456,7 +456,7 @@ test.describe('Trigger.dev v4 Durable AI Jobs Browser E2E (AC-DW-04, AC-DW-05, C
     });
 
     try {
-      await alice.page.goto('/app');
+      await alice.page.goto('/app?section=generate');
       const composerTextarea = alice.page.locator('textarea').first();
       await expect(composerTextarea).toBeVisible({ timeout: 15_000 });
       await alice.page.getByRole('button', { name: 'Board', exact: true }).click();

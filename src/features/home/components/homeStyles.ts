@@ -19,13 +19,13 @@ export const authConfigPanelClassName = `${panelClassName} mx-auto mt-28 w-[min(
 export const statusTextClassName = 'm-0 text-sm text-slate-500';
 
 export const appShellClassName =
-  `flex min-h-screen w-full overflow-x-hidden [min-height:100dvh] ${pageGridBackgroundClassName} max-[1050px]:flex-col`;
+  `flex h-[100dvh] w-full overflow-hidden [min-height:100dvh] ${pageGridBackgroundClassName} max-[1050px]:flex-col`;
 
 export const sidebarClassName =
   'z-50 flex h-screen w-[var(--sidebar-width,64px)] min-w-[var(--sidebar-width,64px)] max-w-[var(--sidebar-width,64px)] shrink-0 basis-[var(--sidebar-width,64px)] overflow-y-auto overflow-x-hidden flex-col items-center gap-2 rounded-none border-0 border-r border-[color:var(--line)] bg-[color:var(--glass-bg-strong)] bg-[image:var(--glass-sheen)] px-2.5 py-3 text-sidebar-foreground shadow-none backdrop-blur-[var(--glass-blur)] backdrop-saturate-[var(--glass-saturate)] max-[1050px]:h-auto max-[1050px]:min-h-0 max-[1050px]:w-full max-[1050px]:min-w-0 max-[1050px]:max-w-none max-[1050px]:basis-auto max-[1050px]:overflow-x-hidden max-[1050px]:overflow-y-visible max-[1050px]:flex-row max-[1050px]:justify-between max-[1050px]:border-r-0 max-[1050px]:border-b max-[1050px]:px-3 max-[1050px]:py-2';
 
 export const sidebarContentClassName =
-  'w-full items-center p-0 max-[1050px]:w-auto max-[1050px]:min-w-0 max-[1050px]:flex-row max-[1050px]:gap-2 max-[1050px]:overflow-visible';
+  'w-full items-center p-0 max-[1050px]:w-auto max-[1050px]:min-w-0 max-[1050px]:flex-row max-[1050px]:gap-2 max-[1050px]:overflow-x-auto';
 
 export const sidebarFooterClassName =
   'w-full items-center p-0 max-[1050px]:w-auto max-[1050px]:shrink-0 max-[1050px]:flex-row max-[1050px]:gap-1.5';
@@ -47,7 +47,7 @@ export const railButtonClassName =
   'grid size-10 shrink-0 place-items-center rounded-lg p-0 transition-colors [&>span]:sr-only max-[680px]:size-9';
 
 export const railButtonExpandedClassName =
-  'h-10 min-w-0 justify-start rounded-lg px-2 transition-colors [&>span]:min-w-0 [&>span]:truncate max-[1050px]:grid max-[1050px]:size-10 max-[1050px]:shrink-0 max-[1050px]:place-items-center max-[1050px]:p-0 max-[1050px]:[&>span]:sr-only max-[680px]:size-9';
+  'h-10 min-w-0 shrink justify-start rounded-lg px-2 transition-colors [&>span]:min-w-0 [&>span]:truncate max-[1050px]:grid max-[1050px]:size-10 max-[1050px]:shrink-0 max-[1050px]:place-items-center max-[1050px]:p-0 max-[1050px]:[&>span]:sr-only max-[680px]:size-9';
 
 export function getRailNavClassName(labelsVisible: boolean) {
   return labelsVisible ? railNavExpandedClassName : railNavClassName;

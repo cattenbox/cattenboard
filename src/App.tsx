@@ -1976,7 +1976,9 @@ export function App({ children, commandPaletteOpen, setCommandPaletteOpen }: Wor
   };
 
   const handleOpenSearchResult = (result: WorkspaceSearchResult) => {
-    if (result.kind === 'board') {
+    if (result.kind === 'mindmap' || result.kind === 'slides') {
+      void navigate({ to: '/app', search: { section: result.kind === 'mindmap' ? 'mindmaps' : 'slides', resource: result.id } });
+    } else if (result.kind === 'board') {
       const targetId = result.meta?.boardId || result.id;
       void navigate({ to: '/boards/$boardId', params: { boardId: targetId } });
     } else if (result.kind === 'article') {

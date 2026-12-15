@@ -12,7 +12,14 @@ export type SlideDeck = { kind: 'slides'; title: string; theme: 'ink' | 'ocean' 
 export type Resource = MindMap | SlideDeck;
 export type ResourceKind = Resource['kind'];
 export type SavedResource = Resource & { id: string; version: number };
-export type ResourceSummary = Pick<SavedResource, 'id' | 'kind' | 'version' | 'title'>;
+export type ResourceSummary = Pick<SavedResource, 'id' | 'kind' | 'version' | 'title'> & {
+  updatedAt?: string;
+  count?: number;
+  preview?: string[];
+  outline?: Pick<Topic, 'label' | 'id' | 'parent'>[];
+  theme?: SlideDeck['theme'];
+};
+export type ResourceLocation = { kind: 'board' | 'article'; id: string; title: string };
 export type ResourceReference = { resourceKind: ResourceKind; resourceId: string; title: string };
 
 export function validId(v: unknown): v is string {

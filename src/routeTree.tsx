@@ -290,7 +290,8 @@ const appRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/app',
   beforeLoad: ({ context }) => requireAuth(context),
-  validateSearch: (search: Record<string, unknown>): { section?: string } => ({
+  validateSearch: (search: Record<string, unknown>): { section?: string; resource?: string } => ({
+    resource: typeof search.resource === 'string' ? search.resource : undefined,
     section: typeof search.section === 'string' ? search.section : undefined,
   }),
   component: function HomePage() {
@@ -349,9 +350,10 @@ const boardRoute = createRoute({
   path: '/boards/$boardId',
   validateSearch: (
     search: Record<string, unknown>,
-  ): { frame?: string; owner?: string; share?: string; draft?: string } => ({
+  ): { frame?: string; reference?: string; owner?: string; share?: string; draft?: string } => ({
     frame: typeof search.frame === 'string' ? search.frame : undefined,
     owner: typeof search.owner === 'string' ? search.owner : undefined,
+    reference: typeof search.reference === 'string' ? search.reference : undefined,
     share: typeof search.share === 'string' ? search.share : undefined,
     draft: typeof search.draft === 'string' ? search.draft : undefined,
   }),
@@ -389,9 +391,10 @@ const articleRoute = createRoute({
   path: '/articles/$articleId',
   validateSearch: (
     search: Record<string, unknown>,
-  ): { boardId?: string; owner?: string; share?: string } => ({
+  ): { boardId?: string; reference?: string; owner?: string; share?: string } => ({
     boardId: typeof search.boardId === 'string' ? search.boardId : undefined,
     owner: typeof search.owner === 'string' ? search.owner : undefined,
+    reference: typeof search.reference === 'string' ? search.reference : undefined,
     share: typeof search.share === 'string' ? search.share : undefined,
   }),
   beforeLoad: ({ context, search }) => {

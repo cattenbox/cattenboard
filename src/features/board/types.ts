@@ -30,7 +30,7 @@ export type CanvasBoardProps = {
   scale: number;
   position: Point;
   onViewportChange: (viewport: { scale?: number; position?: Point }) => void;
-  resourceTitles?: ReadonlyMap<string, string>;
+  resourceSummaries?: ReadonlyMap<string, import('../../../shared/resources').ResourceSummary>;
   onResourceOpen?: (ref: import('../../../shared/resources').ResourceReference) => void;
   onArticleOpen?: (articleId: string) => void;
   onToolChange?: (tool: Tool) => void;

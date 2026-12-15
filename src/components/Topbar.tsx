@@ -20,8 +20,7 @@ import {
   Minus,
   MoreHorizontal,
   Play,
-  Network,
-  PanelsTopLeft,
+  Link2,
   Plus,
   Redo2,
   Search,
@@ -81,8 +80,7 @@ type TopbarProps = {
   onOpenArticles: () => void;
   onToggleSplitArticle?: () => void;
   splitArticleOpen?: boolean;
-  onArrangeSlides?: () => void;
-  onOpenMap?: () => void;
+  onInsertReference?: () => void;
   onStartPresentation?: () => void;
   onOpenCommandPalette?: () => void;
   onOpenTemplates?: () => void;
@@ -140,8 +138,7 @@ export function Topbar({
   onOpenArticles,
   onToggleSplitArticle,
   splitArticleOpen = false,
-  onOpenMap,
-  onArrangeSlides,
+  onInsertReference,
   onStartPresentation,
   onOpenCommandPalette,
   onOpenTemplates,
@@ -407,8 +404,7 @@ export function Topbar({
             ) : null}
           </div>
 
-          {onOpenMap && <button type="button" className="flex min-h-12 w-full items-center gap-2.5 px-3.5 text-sm font-semibold" onClick={()=>{setOverflowSheetOpen(false);onOpenMap()}}><Network size={18}/>{t.openMap}</button>}
-          {onArrangeSlides && <button type="button" className="flex min-h-12 w-full items-center gap-2.5 px-3.5 text-sm font-semibold" onClick={()=>{setOverflowSheetOpen(false);onArrangeSlides()}}><PanelsTopLeft size={18}/>{t.arrangeSlides}</button>}
+          {onInsertReference && <button type="button" className="flex min-h-12 w-full items-center gap-2.5 px-3.5 text-sm font-semibold" onClick={()=>{setOverflowSheetOpen(false);onInsertReference()}}><Link2 size={18}/>{t.insertReference}</button>}
           {onStartPresentation && <button type="button" className="flex min-h-12 w-full items-center gap-2.5 px-3.5 text-sm font-semibold" onClick={()=>{setOverflowSheetOpen(false);onStartPresentation()}}><Play size={18}/>{t.presentFrames}</button>}
           {onOpenVersionHistory ? (
             <button
@@ -759,8 +755,7 @@ export function Topbar({
                   {t.showResolvedCommentsCount(resolvedCommentsCount)}
                 </DropdownMenuItem>
               ) : null}
-              {onOpenMap && <DropdownMenuItem className="min-h-10" onSelect={onOpenMap}><Network size={15}/>{t.openMap}</DropdownMenuItem>}
-              {onArrangeSlides && <DropdownMenuItem className="min-h-10" onSelect={onArrangeSlides}><PanelsTopLeft size={15}/>{t.arrangeSlides}</DropdownMenuItem>}
+              {onInsertReference && <DropdownMenuItem className="min-h-10" onSelect={onInsertReference}><Link2 size={15}/>{t.insertReference}</DropdownMenuItem>}
               {onStartPresentation && <DropdownMenuItem className="min-h-10" onSelect={onStartPresentation}><Play size={15}/>{t.presentFrames}</DropdownMenuItem>}
               {onOpenVersionHistory ? (
                 <DropdownMenuItem className="min-h-10" onSelect={onOpenVersionHistory}>
@@ -927,8 +922,7 @@ export function Topbar({
             <FileText size={15} />
           </Button>
 
-          {onOpenMap && <Button type="button" variant="outline" size="icon" className="size-8 rounded-lg" title={t.openMap} aria-label={t.openMap} onClick={onOpenMap}><Network size={15}/></Button>}
-          {onArrangeSlides && <Button type="button" variant="outline" className="h-8 gap-1.5 rounded-lg px-2 text-xs" title={t.arrangeSlides} aria-label={t.arrangeSlides} onClick={onArrangeSlides}><PanelsTopLeft size={15}/><span className="hidden min-[1440px]:inline">{t.arrangeSlides}</span></Button>}
+          {onInsertReference && <Button type="button" variant="outline" className="h-8 gap-1.5 rounded-lg px-2 text-xs" title={t.insertReference} aria-label={t.insertReference} onClick={onInsertReference}><Link2 size={15}/><span className="hidden min-[1440px]:inline">{t.insertReference}</span></Button>}
           {onStartPresentation ? (
             <Button
               type="button"

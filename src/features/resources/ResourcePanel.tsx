@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowLeft, Check, Copy, Network, PanelsTopLeft, Pencil, Plus, Redo2, Undo2, X } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useBlocker } from '@tanstack/react-router';
+import { ArrowLeft, Check, Copy, Network, Presentation, Plus, Redo2, Undo2, X } from 'lucide-react';
 import { useAppContext } from '@/AppContext';
 import { Layer } from '@/components/DocumentDialog';
+import type { HomeSection } from '@/features/home/types';
 import {
   parseResource,
   referenceTo,
@@ -9,181 +12,237 @@ import {
   type ResourceKind,
   type ResourceReference,
   type SavedResource,
+  type ResourceLocation,
 } from '../../../shared/resources';
 import { newMap } from './mindmap';
 import { newSlides } from './slides';
 import { useResources, Conflict } from './storage';
+import { Locations } from './Locations';
+import { ResourcePreview, resourceDescription } from './ResourcePreview';
+import { recentFirst, recentVisits, rememberVisit } from './recent';
 import { MindMapEditor } from './MindMapEditor';
 import { SlideEditor } from './SlideEditor';
 import './resources.css';
 
-type Props = {
-  target: ResourceKind | ResourceReference;
-  close: () => void;
-  readOnly: boolean;
-  insert: (ref: ResourceReference) => void;
-  imports?: Resource[];
-};
+export type DocumentTarget = ResourceKind | 'all' | ResourceReference;
+type Props = { close: () => void; readOnly: boolean } & (
+  | { target: { workspace: string; from: HomeSection }; host?: never; insert?: never; imports?: never }
+  | {
+      target: DocumentTarget;
+      host: ResourceLocation;
+      insert: (ref: ResourceReference) => void;
+      imports?: Resource[];
+    }
+);
 export type Translate = (zh: string, en: string) => string;
-export default function ResourcePanel(props: Props) {
-  const { language } = useAppContext();
+function blank(kind: ResourceKind, t: Translate) {
+  return kind === 'mindmap'
+    ? newMap(t('中心主题', 'Central idea'))
+    : newSlides(t('未命名幻灯片', 'Untitled slides'));
+}
+
+export default function ResourcePanel({ target, close, readOnly, host, insert, imports = [] }: Props) {
+  useLayoutEffect(() => {
+    if (typeof target === 'string') return;
+    const opener = document.activeElement;
+    if (!(opener instanceof HTMLElement)) return;
+    const offsets: Array<[HTMLElement, number, number]> = [];
+    for (let el = opener.parentElement; el; el = el.parentElement) {
+      if (el.scrollTop || el.scrollLeft) offsets.push([el, el.scrollLeft, el.scrollTop]);
+    }
+    return () => {
+      queueMicrotask(() => {
+        if (!opener.isConnected || document.querySelector('dialog[open].wb-workspace')) return;
+        opener.focus({ preventScroll: true });
+        for (const [el, left, top] of offsets) el.scrollTo(left, top);
+      });
+    };
+  }, []);
+  const { language, t: messages } = useAppContext();
   const t: Translate = (zh, en) => (language === 'zh' ? zh : en);
   const library = useResources();
-  const [scope] = useState(library.scope);
-  const { target, close, readOnly, insert, imports = [] } = props;
-  const ref = typeof target === 'string' ? null : target;
-  const kind = typeof target === 'string' ? target : target.resourceKind;
-  const name = kind === 'mindmap' ? t('脑图', 'Mind maps') : t('幻灯片', 'Slides');
-  const [current, setCurrent] = useState<{
-    body: Resource;
-    id: string;
-    version: number;
-    editable: boolean;
-  } | null>(null);
-  const [pending, setPending] = useState(!!ref);
-  const [failed, setFailed] = useState(false);
+  const { catalog, scope } = library;
+  const [originalScope] = useState(scope);
+  const workspace = typeof target === 'object' && 'workspace' in target ? target : null;
+  const ref = typeof target === 'object' && 'resourceId' in target ? target : null;
+  const create =
+    workspace?.workspace === 'new-mindmap'
+      ? 'mindmap'
+      : workspace?.workspace === 'new-slides'
+        ? 'slides'
+        : null;
+  const id = ref?.resourceId ?? (create ? undefined : workspace?.workspace);
+  const [draft, setDraft] = useState<Resource | null>(() => (create ? blank(create, t) : null));
+  const [newId] = useState(() => crypto.randomUUID());
   const [filter, setFilter] = useState('');
-  const { catalog, load } = library;
-  const items = catalog.data?.items.filter(
-    (v) => v.kind === kind && v.title.toLowerCase().includes(filter.toLowerCase()),
-  );
-  const canCreate = !readOnly && catalog.data?.editable;
-  const open = async (id: string) => {
-    setPending(true);
-    setFailed(false);
-    try {
-      const { item, editable } = await load(id);
-      if (item.kind !== kind) throw Error();
-      setCurrent({ body: item, id: item.id, version: item.version, editable });
-    } catch {
-      setFailed(true);
-    } finally {
-      setPending(false);
-    }
-  };
+  const [kind, setKind] = useState(typeof target === 'string' ? target : 'all');
+  const single = useQuery({
+    queryKey: ['resource-original', scope, id, ref?.resourceKind],
+    enabled: !!id && scope === originalScope,
+    gcTime: 0,
+    retry: false,
+    queryFn: async () => {
+      const result = await library.load(id!);
+      if (ref && result.item.kind !== ref.resourceKind) throw Error('Kind mismatch');
+      return result;
+    },
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  const item = single.data?.item;
   useEffect(() => {
-    if (ref) void open(ref.resourceId);
-  }, [ref?.resourceId]);
-  function create(body: Resource) {
-    setCurrent({ body, id: crypto.randomUUID(), version: 0, editable: true });
-  }
-  if (scope !== library.scope)
+    if (item) rememberVisit(scope, item);
+  }, [scope, item]);
+  const canCreate = !readOnly && !!catalog.data?.editable;
+  const canReturnToPicker = !!draft && !!host;
+  const back = canReturnToPicker
+    ? t('返回选择器', 'Back to picker')
+    : host?.kind === 'article'
+      ? t('返回文章', 'Back to article')
+      : host?.kind === 'board'
+        ? t('返回画布', 'Back to board')
+        : workspace?.from === 'mindmaps'
+          ? t('返回脑图库', 'Back to mind maps')
+          : workspace?.from === 'slides'
+            ? t('返回幻灯片库', 'Back to slides')
+            : workspace?.from === 'recent'
+              ? t('返回最近使用', 'Back to recent')
+              : t('返回工作区', 'Back to workspace');
+  const title = ref?.title || (workspace ? t('打开原件', 'Open original') : messages.insertReference);
+  if (scope !== originalScope)
     return (
-      <Layer small close={close} label={name}>
+      <Layer small close={close} label={title}>
         <button onClick={close}>{t('工作区已切换，关闭后重试', 'Workspace changed. Close and retry.')}</button>
       </Layer>
     );
-  if (current)
+  const body = item ?? (canCreate ? draft : null);
+  if (body)
     return (
       <ResourceEditor
-        key={current.id}
-        initial={current.body}
-        id={current.id}
-        version={current.version}
+        key={item?.id ?? newId}
+        initial={body}
+        id={item?.id ?? newId}
+        version={item?.version ?? 0}
         save={library.save}
+        readOnly={readOnly || (item ? !single.data?.editable : !canCreate)}
         t={t}
-        readOnly={readOnly || !current.editable}
-        close={ref ? close : () => setCurrent(null)}
-        done={(item) => {
-          if (!current.version || current.id !== item.id) insert(referenceTo(item));
+        back={back}
+        host={host}
+        close={canReturnToPicker ? () => setDraft(null) : close}
+        done={(saved) => {
+          rememberVisit(scope, saved);
+          if (insert && !item) insert(referenceTo(saved));
           else close();
         }}
       />
     );
+  const pending = id ? single.isPending : catalog.isPending;
+  const failed = id ? single.isError : catalog.isError;
+  const filtered = (catalog.data?.items ?? []).filter(
+    (v) => (kind === 'all' || v.kind === kind) && v.title.toLowerCase().includes(filter.trim().toLowerCase()),
+  );
+  const items = recentFirst(filtered, recentVisits(scope));
   return (
-    <Layer small close={close} label={name}>
+    <Layer small close={close} label={title}>
       <header>
-        <strong>{ref?.title || name}</strong>
-        <button aria-label={t('关闭', 'Close')} onClick={close}>
+        <strong>{title}</strong>
+        <button aria-label={messages.close} onClick={close}>
           <X />
         </button>
       </header>
-      <div className="res-picker">
-        {pending || (!ref && catalog.isPending) ? <p>{t('正在加载…', 'Loading…')}</p> : null}
-        {failed || (!ref && catalog.isError) ? (
-          <div role="alert">
-            {t('无法访问，请检查工作区和权限。', 'Unavailable. Check your workspace and permissions.')}
-            <button onClick={() => (ref ? open(ref.resourceId) : catalog.refetch())}>
-              {t('重试', 'Retry')}
-            </button>
-          </div>
-        ) : null}
-        {!ref && !pending && (
-          <>
-            {canCreate && (
+      {pending && <p>{messages.loading}</p>}
+      {failed && (
+        <div role="alert">
+          {t('无法访问，请检查工作区和权限。', 'Unavailable. Check workspace and permissions.')}
+          <button onClick={() => (id ? single.refetch() : catalog.refetch())}>{messages.resourceRetry}</button>
+        </div>
+      )}
+      {create && !pending && !failed && !canCreate && (
+        <p>{t('当前工作区只读', 'This workspace is read-only')}</p>
+      )}
+      {insert && !ref && !pending && !failed && (
+        <div className="res-picker">
+          <small>
+            {library.local
+              ? t('仅保存在本浏览器', 'Saved in this browser only')
+              : t(
+                  '编辑原件会更新所有引用。移除卡片会保留原件。',
+                  'Edits update every reference. Removing a card keeps the original.',
+                )}
+          </small>
+          <input
+            className="res-input"
+            type="search"
+            aria-label={messages.resourceFilter}
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            placeholder={t('搜索脑图或幻灯片', 'Search mind maps or slides')}
+          />
+          <nav>
+            {(['all', 'mindmap', 'slides'] as const).map((k) => (
               <button
-                className="wb-primary"
-                onClick={() =>
-                  create(
-                    kind === 'mindmap'
-                      ? newMap(t('中心主题', 'Central idea'))
-                      : newSlides(t('未命名演示', 'Untitled presentation')),
-                  )
-                }
+                key={k}
+                aria-pressed={kind === k}
+                className={kind === k ? 'wb-soft' : ''}
+                onClick={() => setKind(k)}
               >
-                <Plus />
-                {kind === 'mindmap' ? t('新建脑图', 'New mind map') : t('新建幻灯片', 'New deck')}
+                {k === 'all'
+                  ? messages.recentItems
+                  : k === 'mindmap'
+                    ? messages.openMap
+                    : messages.arrangeSlides}
               </button>
-            )}
-            {canCreate &&
-              imports.map((body, i) => (
-                <button key={i} className="wb-soft" onClick={() => create(body)}>
+            ))}
+          </nav>
+          <div className="res-choices">
+            {!items.length && <p>{filter.trim() ? messages.searchNoResults : messages.noResources}</p>}
+            {items.map((v) => (
+              <div key={v.id} className="res-row">
+                <ResourcePreview item={v} />
+                <span>
+                  <strong>{v.title}</strong>
+                  <small>{resourceDescription(v, messages)}</small>
+                </span>
+                <button className="wb-soft" disabled={readOnly} onClick={() => insert(referenceTo(v))}>
+                  {t('引用', 'Insert')}
+                </button>
+              </div>
+            ))}
+          </div>
+          {canCreate && imports.length > 0 && (
+            <details>
+              <summary>{t('从画布导入独立副本', 'Import a copy from the board')}</summary>
+              {imports.map((body, i) => (
+                <button key={i} onClick={() => setDraft(body)}>
                   <Copy />
                   <span>
-                    {kind === 'slides'
-                      ? t('导入画框文字', 'Import frame text')
-                      : t('从画布复制', 'Copy from canvas')}{' '}
-                    · {body.title}
+                    {body.kind === 'slides' ? messages.arrangeSlides : messages.openMap} · {body.title}
                   </span>
                 </button>
               ))}
-            {canCreate && imports.length > 0 && (
-              <small>
-                {t(
-                  '导入独立副本，后续修改不会回写原画布。',
-                  'Imports are independent copies of canvas content.',
-                )}
-              </small>
-            )}
-            <input
-              type="search"
-              className="res-input"
-              placeholder={t('搜索已有内容', 'Search library')}
-              aria-label={t('搜索已有内容', 'Search library')}
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-            />
-            {items?.length === 0 && <p>{t('没有找到匹配的内容', 'No matching items')}</p>}
-            {items?.map((item) => (
-              <div className="res-row" key={item.id}>
-                <button onClick={() => open(item.id)}>
-                  {kind === 'mindmap' ? <Network /> : <PanelsTopLeft />}
-                  <span>{item.title}</span>
-                  {canCreate && <Pencil />}
-                </button>
-                {!readOnly && (
-                  <button className="wb-soft" onClick={() => insert(referenceTo(item))}>
-                    {t('引用', 'Insert')}
-                  </button>
-                )}
-              </div>
-            ))}
-            <small>
-              {library.local
-                ? t('仅保存在本浏览器', 'Saved in this browser only')
-                : t(
-                    '工作区共享 · 编辑会更新全部引用，移除引用会保留原件',
-                    'Shared in this workspace. Edits update all references. Removing a card keeps the original.',
-                  )}
-            </small>
-          </>
-        )}
-      </div>
+            </details>
+          )}
+          {canCreate && (
+            <footer>
+              <button className="wb-soft" onClick={() => setDraft(blank('mindmap', t))}>
+                <Plus />
+                {messages.newMindMap}
+              </button>
+              <button className="wb-soft" onClick={() => setDraft(blank('slides', t))}>
+                <Plus />
+                {messages.newSlideDeck}
+              </button>
+            </footer>
+          )}
+        </div>
+      )}
     </Layer>
   );
 }
 
 function ResourceEditor({
+  back,
+  host,
   initial,
   id,
   version,
@@ -193,6 +252,8 @@ function ResourceEditor({
   close,
   t,
 }: {
+  back: string;
+  host?: ResourceLocation;
   initial: Resource;
   id: string;
   version: number;
@@ -229,10 +290,21 @@ function ResourceEditor({
     window.addEventListener('beforeunload', guard);
     return () => window.removeEventListener('beforeunload', guard);
   }, [dirty]);
+  const approved = useRef(false);
+  const exit = () => {
+    approved.current = true;
+    close();
+  };
+  useBlocker({
+    enableBeforeUnload: false,
+    shouldBlockFn: () =>
+      !approved.current &&
+      (busy || (dirty && !window.confirm(t('放弃未保存的修改？', 'Discard unsaved changes?')))),
+  });
   const leave = () => {
     if (!busy) {
       if (dirty) setDiscard(true);
-      else close();
+      else exit();
     }
   };
   function change(next: Resource, key = '') {
@@ -267,7 +339,10 @@ function ResourceEditor({
     setBusy(true);
     try {
       const item = await save(copy ? crypto.randomUUID() : id, copy ? 0 : version, value);
-      if (mounted.current && !latest.current.readOnly) latest.current.done(item);
+      if (mounted.current && !latest.current.readOnly) {
+        approved.current = true;
+        latest.current.done(item);
+      }
     } catch (e) {
       if (e instanceof Conflict) setConflict(true);
       else setError(t('保存失败，修改仍在，请重试。', 'Save failed. Your edits are here. Retry.'));
@@ -290,15 +365,11 @@ function ResourceEditor({
   return (
     <Layer label={label} close={leave} keys={keys}>
       <header className="wb-panel res-head">
-        <button aria-label={t('返回', 'Back')} disabled={busy} onClick={leave}>
+        <button aria-label={back} title={back} disabled={busy} onClick={leave}>
           <ArrowLeft />
+          <span>{back}</span>
         </button>
-        <strong>{label}</strong>
-        {version > 0 && !readOnly && (
-          <small className="res-shared">
-            {t('编辑原件 · 全部引用生效', 'Original · edits update all references')}
-          </small>
-        )}
+        {body.kind === 'mindmap' ? <Network className="res-kind" /> : <Presentation className="res-kind" />}
         <input
           className="res-name"
           type="text"
@@ -308,6 +379,8 @@ function ResourceEditor({
           readOnly={readOnly || busy}
           onChange={(e) => change({ ...body, title: e.target.value }, 'title')}
         />
+        <small className="res-shared">{dirty ? t('未保存', 'Unsaved') : t('已保存', 'Saved')}</small>
+        {version > 0 && <Locations id={id} host={host} t={t} />}
         {readOnly ? (
           <small>{t('只读', 'View only')}</small>
         ) : (
@@ -334,11 +407,9 @@ function ResourceEditor({
               <Check />
               {busy
                 ? t('保存中', 'Saving')
-                : !version
-                  ? t('保存并引用', 'Save & insert')
-                  : dirty
-                    ? t('保存', 'Save')
-                    : t('完成', 'Done')}
+                : !version && host
+                  ? t('保存并插入', 'Save & insert')
+                  : t('保存并返回', 'Save & return')}
             </button>
           </>
         )}
@@ -352,7 +423,7 @@ function ResourceEditor({
         <div className="wb-panel" role="alert">
           {t('已有更新版本，原件未被覆盖。', 'A newer version exists. The original was preserved.')}
           <button disabled={busy} onClick={() => commit(true)}>
-            {t('另存并引用副本', 'Save & insert copy')}
+            {t('另存副本到工作区', 'Save a copy to the workspace')}
           </button>
         </div>
       )}
@@ -365,7 +436,7 @@ function ResourceEditor({
         <Layer label={t('未保存', 'Unsaved changes')} small close={() => setDiscard(false)}>
           <strong>{t('放弃未保存的修改？', 'Discard unsaved changes?')}</strong>
           <footer>
-            <button onClick={close}>{t('放弃', 'Discard')}</button>
+            <button onClick={exit}>{t('放弃', 'Discard')}</button>
             <button className="wb-primary" onClick={() => setDiscard(false)}>
               {t('继续编辑', 'Keep editing')}
             </button>
