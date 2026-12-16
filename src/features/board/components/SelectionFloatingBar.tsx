@@ -12,8 +12,8 @@ import {
   Minus,
   MoreHorizontal,
   Palette,
-  Network,
-  PanelsTopLeft,
+  ArrowUpRight,
+  Unlink,
   Scissors,
   Sparkles,
   Spline,
@@ -122,8 +122,7 @@ export type SelectionFloatingBarProps = {
   onStyleChange: (patch: Partial<BoardStyle>) => void;
   onCommand: (command: BoardCommand) => void;
   onDeselect?: () => void;
-  onStudio?: () => void;
-  studioLabel?: string;
+  onOpenOriginal?: () => void;
   onAiCluster?: () => void;
   onAiSynthesizeArticle?: () => void;
   onSendSelectionToArticle?: () => void;
@@ -149,8 +148,7 @@ export function SelectionFloatingBar({
   onStyleChange,
   onCommand,
   onDeselect,
-  onStudio,
-  studioLabel,
+  onOpenOriginal,
   onAiCluster,
   onAiSynthesizeArticle,
   onSendSelectionToArticle,
@@ -164,11 +162,15 @@ export function SelectionFloatingBar({
   if (hidden || selectedShapes.length === 0) return null;
 
   const hasResource = selectedShapes.some(s => s.type === 'resource');
-  const StudioIcon = studioLabel === t.arrangeSlides ? PanelsTopLeft : Network;
-  const studioAction = onStudio && selectedShapes.some(s => s.type === 'resource' || s.type === 'frame' || s.topicRoot || isTextBearingShape(s)) ? (
-    <Button type="button" size="sm" className="shrink-0 gap-1.5 px-2 text-xs" title={studioLabel} aria-label={studioLabel} onClick={onStudio}>
-      <StudioIcon size={16}/>{!viewport.isPhone && studioLabel}
-    </Button>
+  const studioAction = onOpenOriginal && hasResource ? (
+    <>
+      <Button type="button" size="sm" className="shrink-0 gap-1.5 px-2 text-xs" title={t.openOriginal} aria-label={t.openOriginal} onClick={onOpenOriginal}>
+        <ArrowUpRight size={16}/>{!viewport.isPhone && t.openOriginal}
+      </Button>
+      {!viewport.isTouch && <Button type="button" variant="ghost" size="icon-sm" title={t.unlinkResource} aria-label={t.unlinkResource} onClick={()=>onCommand('delete')}>
+        <Unlink size={16}/>
+      </Button>}
+    </>
   ) : null;
   const allLocked = selectedShapes.every((shape) => Boolean(shape.locked));
 
@@ -319,8 +321,8 @@ export function SelectionFloatingBar({
             onClick={() => onCommand('delete')}
             className={`${actionBtnBase} text-[#e11d48] hover:bg-rose-500/10 active:bg-rose-500/15 dark:text-rose-400`}
           >
-            <Trash2 size={17} />
-            <span className="leading-none">{t.selectionDeleteAction}</span>
+            {onOpenOriginal?<Unlink size={17}/>:<Trash2 size={17} />}
+            <span className="leading-none">{onOpenOriginal?t.unlinkResource:t.selectionDeleteAction}</span>
           </button>
         </div>
       </div>
@@ -567,11 +569,11 @@ export function SelectionFloatingBar({
             variant="ghost"
             size="icon-sm"
             className="size-11 rounded-lg text-[#e11d48] hover:bg-rose-500/10 hover:text-[#e11d48] active:bg-rose-500/15 dark:text-rose-400 dark:hover:text-rose-400"
-            title={t.commandLabels.delete}
-            aria-label={t.commandLabels.delete}
+            title={onOpenOriginal?t.unlinkResource:t.commandLabels.delete}
+            aria-label={onOpenOriginal?t.unlinkResource:t.commandLabels.delete}
             onClick={() => onCommand('delete')}
           >
-            <Trash2 size={16} />
+            {onOpenOriginal?<Unlink size={16}/>:<Trash2 size={16} />}
           </Button>
         </div>
       ) : null}

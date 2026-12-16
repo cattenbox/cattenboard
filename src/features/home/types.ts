@@ -4,7 +4,7 @@ import type { Messages } from '@/i18n';
 import type { AgentLayout, ArticleSummary, BoardSnapshot, Language } from '@/types';
 
 export type HomeViewMode = 'cards' | 'list';
-export type HomeSection = 'generate' | 'boards' | 'articles' | 'agents';
+export type HomeSection = 'recent' | 'mindmaps' | 'slides' | 'generate' | 'boards' | 'articles' | 'agents';
 export type GenerationKind = 'article' | 'board';
 
 export type Scope = {

@@ -348,7 +348,7 @@ export type AgentDocument = AgentSummary & {
 };
 
 
-export type WorkspaceSearchResultKind = 'board' | 'article' | 'image' | 'agent';
+export type WorkspaceSearchResultKind = 'mindmap' | 'slides' | 'board' | 'article' | 'image' | 'agent';
 
 export type WorkspaceSearchResult = {
   kind: WorkspaceSearchResultKind;

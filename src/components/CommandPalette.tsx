@@ -1,5 +1,7 @@
+import { resourceResults } from '@/features/resources/recent';
+import { useResources } from '@/features/resources/storage';
 import { useQuery } from '@tanstack/react-query';
-import { Bot, Command, Crosshair, FileText, ImageIcon, Loader2, PanelsTopLeft, Search } from 'lucide-react';
+import { Network, Presentation, Bot, Command, Crosshair, FileText, ImageIcon, Loader2, PanelsTopLeft, Search } from 'lucide-react';
 import { Dialog } from 'radix-ui';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Input } from '@/components/ui/input';
@@ -41,6 +43,8 @@ type CommandPaletteProps = {
 };
 
 function resultIcon(kind: WorkspaceSearchResultKind) {
+  if (kind === 'mindmap') return Network;
+  if (kind === 'slides') return Presentation;
   if (kind === 'board') return PanelsTopLeft;
   if (kind === 'article') return FileText;
   if (kind === 'image') return ImageIcon;
@@ -98,7 +102,8 @@ export function CommandPalette({
     [searchBoard, boardShapes],
   );
   const boardResults = useMemo(() => searchBoardItems(boardIndex, query), [boardIndex, query]);
-  const workspaceResults = searchQuery.data ?? [];
+  const { catalog } = useResources(open && !!query.trim());
+  const workspaceResults = [...resourceResults(catalog.data?.items ?? [], query, t), ...(searchQuery.data ?? [])];
   const workspaceStart = filteredCommands.length + boardResults.length;
   const totalCount = workspaceStart + workspaceResults.length;
   const listRef = useRef<HTMLDivElement>(null);

@@ -167,7 +167,7 @@ export function CanvasBoard({
   scale,
   position,
   onViewportChange,
-  resourceTitles,
+  resourceSummaries,
   onResourceOpen,
   onArticleOpen,
   onToolChange,
@@ -3013,7 +3013,7 @@ export function CanvasBoard({
               connectorPoints={shape.type === 'connector' ? connectorPointsById.get(shape.id) : undefined}
               erasing={erasingIds.has(shape.id)}
               dimmed={diffDimActive && !diffHighlightedShapeIds?.has(shape.id)}
-              resourceTitle={shape.type === 'resource' ? resourceTitles?.get(shape.resourceId) : undefined}
+              resourceSummary={shape.type === 'resource' ? resourceSummaries?.get(shape.resourceId) : undefined}
               resourceLabel={shape.type === 'resource' ? shape.resourceKind === 'slides' ? t.arrangeSlides : t.openMap : undefined}
               emptyArticleText={t.emptyArticle}
               openArticleText={t.doubleClickOpenArticle}

@@ -15,6 +15,9 @@ function setup() {
       async read({ ownerId: owner }, id) {
         return docs.get(owner + '/' + id) ?? null;
       },
+      async locations({ ownerId }, item) {
+        return [{ kind: 'article' as const, id: ownerId, title: item.title }];
+      },
       async save({ ownerId: owner }, id, version, body) {
         const key = owner + '/' + id;
         if ((docs.get(key)?.version ?? 0) !== version) return null;
@@ -73,4 +76,16 @@ test('malformed content is rejected and stale edits produce explicit conflicts',
   expect((await call('u', path, { body, version: 0 })).status).toBe(200);
   expect((await call('u', path, { body, version: 0 })).status).toBe(409);
   expect((await call('u', path, { body, version: 1 })).status).toBe(200);
+});
+
+test('locations require access to the original and ignore a supplied owner', async () => {
+  const call = setup();
+  const path = '/' + crypto.randomUUID();
+  await call('a', path, { body: newMap('Ideas'), version: 0 });
+  const locations = path + '/locations?owner=a';
+  expect((await call('b', locations)).status).toBe(404);
+  expect((await call('token', locations)).status).toBe(403);
+  expect(await (await call('a', locations)).json()).toEqual({
+    items: [{ kind: 'article', id: 'a', title: 'Ideas' }],
+  });
 });

@@ -5,6 +5,7 @@ import {
   parseResource,
   validId,
   type ResourceSummary,
+  type ResourceLocation,
   type Resource,
   type SavedResource,
 } from '../../../shared/resources';
@@ -14,20 +15,25 @@ export class Conflict extends Error {}
 export type Catalog = { items: ResourceSummary[]; editable: boolean };
 type Loaded = { item: SavedResource; editable: boolean };
 export function localResources(storage: Storage) {
-  function read(id: string): SavedResource | null {
+  function read(id: string): (SavedResource & { updatedAt: string }) | null {
     const raw = storage.getItem(prefix + id);
     if (!raw) return null;
     const value = JSON.parse(raw);
     const body = parseResource(value);
     if (!validId(id) || !body || !Number.isSafeInteger(value.version) || value.version < 1)
       throw Error('Invalid resource');
-    return { ...body, id, version: value.version };
+    return {
+      ...body,
+      id,
+      version: value.version,
+      updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : '',
+    };
   }
   function save(id: string, version: number, body: Resource) {
     const old = read(id);
     if ((old?.version ?? 0) !== version || (old && old.kind !== body.kind)) throw new Conflict();
     const item = { ...body, id, version: version + 1 };
-    storage.setItem(prefix + id, JSON.stringify(item));
+    storage.setItem(prefix + id, JSON.stringify({ ...item, updatedAt: new Date().toISOString() }));
     return item;
   }
   function list() {
@@ -37,17 +43,39 @@ export function localResources(storage: Storage) {
       if (!key?.startsWith(prefix)) continue;
       try {
         const item = read(key.slice(prefix.length));
-        if (item) items.push(summary(item));
+        if (item) items.push(summary(item, item.updatedAt));
       } catch {
         // A damaged local document must not lock the rest of the library.
       }
     }
-    return { items, editable: true };
+    return {
+      items: items.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')),
+      editable: true,
+    };
   }
   return { list, read, save };
 }
-function summary({ id, version, title, kind }: SavedResource): ResourceSummary {
-  return { id, version, title, kind };
+function summary(item: SavedResource, updatedAt = new Date().toISOString()): ResourceSummary {
+  const { id, version, title, kind } = item;
+  return {
+    id,
+    version,
+    title,
+    kind,
+    updatedAt,
+    ...(kind === 'mindmap'
+      ? {
+          count: item.nodes.length,
+          outline: item.nodes
+            .slice(0, 10)
+            .map(({ id, parent, label }) => ({ id, parent, label: label.slice(0, 32) })),
+        }
+      : {
+          count: item.pages.length,
+          theme: item.theme,
+          preview: [item.pages[0].title.slice(0, 80), item.pages[0].body.slice(0, 120)],
+        }),
+  };
 }
 
 export function useResources(enabled = true) {
@@ -57,7 +85,7 @@ export function useResources(enabled = true) {
   const local = !authEnabled || isSignedIn === false;
   const workspace = orgId || 'default';
   const key = ['resource-library', local ? 'local' : userId, workspace, apiEndpoint];
-  async function request<T>(id = '', payload?: { version: number; body: Resource }): Promise<T> {
+  async function request<T>(id = '', payload?: { version: number; body: Resource }, suffix = ''): Promise<T> {
     if (!isSignedIn || !apiEndpoint) throw Error('Unavailable');
     const token = await getToken(orgId ? { organizationId: orgId } : undefined);
     if (!token) throw Error('Unavailable');
@@ -65,6 +93,7 @@ export function useResources(enabled = true) {
       apiEndpoint.replace(/\/$/, '') +
         '/resources' +
         (id ? '/' + encodeURIComponent(id) : '') +
+        suffix +
         '?workspaceId=' +
         encodeURIComponent(workspace),
       {
@@ -103,5 +132,9 @@ export function useResources(enabled = true) {
     void client.invalidateQueries({ queryKey: key });
     return item;
   }
-  return { catalog, load, save, local, scope: JSON.stringify(key) };
+  async function locations(id: string) {
+    if (!validId(id)) throw Error('Invalid id');
+    return local ? [] : (await request<{ items: ResourceLocation[] }>(id, undefined, '/locations')).items;
+  }
+  return { catalog, load, save, locations, local, scope: JSON.stringify(key) };
 }

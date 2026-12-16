@@ -23,7 +23,8 @@ import { createArticleId } from '@/features/articles/articleContent';
 import { boardFromArticle } from '@/features/articles/articleLink';
 import { findFreeCanvasSpot } from '../mindmapLayout';
 import { createId, getFitViewport } from '@/features/board/canvasGeometry';
-import type { ResourceKind, ResourceReference } from '../../../../shared/resources';
+import type { ResourceReference } from '../../../../shared/resources';
+import { rememberVisit } from '@/features/resources/recent';
 import { useResources } from '@/features/resources/storage';
 import { boardImports } from '../resourceImports';
 import { ZOOM_STEP, zoomAroundPoint } from '@/features/board/viewportMath';
@@ -196,14 +197,19 @@ export function BoardWorkspacePage({
     };
   }, [desktopInspectorVisible]);
 
-  const [studio, setStudio] = useState<ResourceReference | ResourceKind | null>(null);
+  const [studio, setStudio] = useState<ResourceReference | 'all' | null>(null);
   useEffect(() => setStudio(null), [routeBoardId]);
   const selected = ctx.selectedShapes.length === 1 ? ctx.selectedShapes[0] : undefined;
   const selectedResource = selected?.type === 'resource' ? selected : null;
-  const { catalog } = useResources(ctx.shapes.some(s => s.type === 'resource'));
-  const titles = useMemo(() => new Map(catalog.data?.items.map(item => [item.id, item.title])), [catalog.data]);
+  const { catalog, scope: libraryScope } = useResources(ctx.shapes.some(s => s.type === 'resource'));
+  const summaries = useMemo(() => new Map(catalog.data?.items.map(item => [item.id, item])), [catalog.data]);
+  const located = useRef('');
+  useEffect(() => {
+    if (!ctx.boardRouteActive || ctx.snapshot.boardId !== routeBoardId) return;
+    rememberVisit(libraryScope, {kind:'board', id:routeBoardId});
+  }, [libraryScope, routeBoardId, ctx.boardRouteActive, ctx.snapshot.boardId]);
   const imports = useMemo(() => typeof studio === 'string' && !ctx.collabReadOnly
-    ? boardImports(studio, ctx.shapes, ctx.selectedShapes, ctx.boardName, ctx.language === 'zh' ? '分组' : 'Group')
+    ? (['mindmap','slides'] as const).flatMap(kind => boardImports(kind, ctx.shapes, ctx.selectedShapes, ctx.boardName, ctx.language === 'zh' ? '分组' : 'Group'))
     : [], [studio, ctx.shapes, ctx.selectedShapes, ctx.boardName, ctx.language, ctx.collabReadOnly]);
   const canvasContainer = useRef<HTMLDivElement>(null);
   const insertResource = (ref: ResourceReference) => {
@@ -223,7 +229,20 @@ export function BoardWorkspacePage({
     ctx.onToolChange('select');
     ctx.onSelectionChange([id]);
   };
-  const openMap = () => setStudio('mindmap');
+  useEffect(() => {
+    if (!ctx.boardRouteActive || ctx.snapshot.boardId !== routeBoardId) return;
+    const reference = new URLSearchParams(window.location.search).get('reference');
+    if (!reference || located.current === reference) return;
+    const card = ctx.shapes.find(s => s.type === 'resource' && s.resourceId === reference);
+    const bounds = canvasContainer.current?.getBoundingClientRect();
+    if (!card || !bounds) return;
+    const fit = getFitViewport([card], bounds);
+    if (fit) {
+      located.current = reference;
+      ctx.onViewportChange(fit);
+      ctx.onSelectionChange([card.id]);
+    }
+  }, [routeBoardId, ctx.boardRouteActive, ctx.snapshot.boardId, ctx.shapes]);
   const referencedArticles = useMemo(() => {
     const seen = new Set<string>();
     return ctx.shapes.flatMap((shape) => {
@@ -479,8 +498,7 @@ export function BoardWorkspacePage({
       onToggleSplitArticle={ctx.onToggleSplitArticle}
       splitArticleOpen={Boolean(ctx.splitArticleId)}
       onStartPresentation={ctx.onStartPresentation}
-      onArrangeSlides={ctx.collabReadOnly || ctx.draftReviewOpen ? undefined : () => setStudio('slides')}
-      onOpenMap={!ctx.collabReadOnly && !ctx.draftReviewOpen ? openMap : undefined}
+      onInsertReference={ctx.collabReadOnly || ctx.draftReviewOpen ? undefined : () => setStudio('all')}
       onOpenCommandPalette={ctx.onOpenCommandPalette}
       onOpenTemplates={ctx.onOpenTemplates}
       onOpenVersionHistory={ctx.onOpenVersionHistory}
@@ -554,7 +572,7 @@ export function BoardWorkspacePage({
       scale={ctx.scale}
       position={ctx.position}
       onViewportChange={ctx.onViewportChange}
-      resourceTitles={titles}
+      resourceSummaries={summaries}
       onResourceOpen={setStudio}
       onArticleOpen={ctx.onArticleOpen}
       onToolChange={ctx.onToolChange}
@@ -904,7 +922,7 @@ export function BoardWorkspacePage({
         <PresentationOverlay t={ctx.t} shapes={ctx.shapes} onExit={ctx.onExitPresentation} />
       ) : studio ? (
         <Suspense fallback={null}>
-          <ResourcePanel key={routeBoardId} target={studio} imports={imports} close={() => setStudio(null)}
+          <ResourcePanel key={routeBoardId} target={studio} host={{kind:'board',id:routeBoardId,title:ctx.boardName}} imports={imports} close={() => setStudio(null)}
             readOnly={ctx.collabReadOnly || ctx.draftReviewOpen} insert={insertResource} />
         </Suspense>
       ) : !ctx.collabReadOnly &&
@@ -925,8 +943,7 @@ export function BoardWorkspacePage({
           onStyleChange={ctx.onStyleChange}
           onCommand={(command) => commandRunnerRef.current?.(command)}
           onDeselect={() => ctx.onSelectionChange([])}
-          onStudio={selectedResource ? () => setStudio(selectedResource) : selected?.type === 'frame' ? () => setStudio('slides') : openMap}
-          studioLabel={selectedResource ? selectedResource.resourceKind === 'slides' ? ctx.t.arrangeSlides : ctx.t.openMap : selected?.type === 'frame' ? ctx.t.arrangeSlides : ctx.t.makeMap}
+          onOpenOriginal={selectedResource ? () => setStudio(selectedResource) : undefined}
           onAiCluster={ctx.onAiClusterSelection}
           onAiSynthesizeArticle={ctx.onAiSynthesizeArticleFromSelection}
           onSendSelectionToArticle={ctx.onSendSelectionToArticle}

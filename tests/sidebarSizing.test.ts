@@ -10,9 +10,9 @@ import {
 } from '../src/features/home/sidebarSizing';
 
 describe('home sidebar sizing', () => {
-  test('defaults to the collapsed rail state', () => {
-    expect(DEFAULT_SIDEBAR_STATE).toBe('collapsed');
-    expect(getSidebarWidth(DEFAULT_SIDEBAR_STATE)).toBe(COLLAPSED_SIDEBAR_WIDTH);
+  test('displays library names by default', () => {
+    expect(DEFAULT_SIDEBAR_STATE).toBe('expanded');
+    expect(getSidebarWidth(DEFAULT_SIDEBAR_STATE)).toBe(EXPANDED_SIDEBAR_WIDTH);
   });
 
   test('uses fixed widths for the two supported states', () => {
@@ -33,7 +33,7 @@ describe('home sidebar sizing', () => {
   test('ignores stale numeric width storage values', () => {
     expect(readSidebarState('expanded')).toBe('expanded');
     expect(readSidebarState('collapsed')).toBe('collapsed');
-    expect(readSidebarState('168')).toBe('collapsed');
-    expect(readSidebarState(null)).toBe('collapsed');
+    expect(readSidebarState('168')).toBe('expanded');
+    expect(readSidebarState(null)).toBe('expanded');
   });
 });

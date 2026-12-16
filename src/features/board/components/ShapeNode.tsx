@@ -39,7 +39,7 @@ type ShapeNodeProps = {
   showText: boolean;
   image?: HTMLImageElement;
   connectorPoints?: number[];
-  resourceTitle?: string;
+  resourceSummary?: import('../../../../shared/resources').ResourceSummary;
   resourceLabel?: string;
   emptyArticleText: string;
   openArticleText: string;
@@ -63,7 +63,7 @@ function isPrimaryClick(event: PointerLikeEvent) {
   return button === undefined || button === 0;
 }
 
-export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, image, connectorPoints, resourceTitle, resourceLabel, emptyArticleText, openArticleText, erasing, dimmed, callbacks }: ShapeNodeProps) {
+export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, image, connectorPoints, resourceSummary, resourceLabel, emptyArticleText, openArticleText, erasing, dimmed, callbacks }: ShapeNodeProps) {
   const fade = erasing ? 0.25 : dimmed ? 0.45 : 1;
   const common = {
     id: shape.id,
@@ -249,15 +249,37 @@ export const ShapeNode = memo(function ShapeNode({ shape, draggable, showText, i
   if (shape.type === 'resource') {
     const { width, height, resourceKind, resourceId, title } = shape;
     const map = resourceKind === 'mindmap';
-    const accent = map ? '#087764' : '#5144bc';
+    const accent = map ? '#087764' : '#b44c1e';
+    const summary = resourceSummary?.kind===resourceKind?resourceSummary:undefined;
+    const topics = summary?.outline ?? [];
+    const branches = topics.filter(n=>n.parent===topics[0]?.id).slice(0,3);
+    const preview = !!(height >= 128 && width >= 220 && summary && (map?topics.length:summary.preview?.length));
     const open = () => callbacks.onOpenResource?.({ resourceKind, resourceId, title });
     return (
       <Group {...common} x={shape.x} y={shape.y} rotation={shape.rotation ?? 0} opacity={fade} onDblClick={open} onDblTap={open}>
-        <Rect width={width} height={height} fill={map ? '#effcf6' : '#f4f3ff'} stroke={accent} strokeWidth={1.5} cornerRadius={14}/>
+        <Rect width={width} height={height} fill={map ? '#effcf6' : '#fff5eb'} stroke={accent} strokeWidth={1.5} cornerRadius={14}/>
         <Group clipWidth={width} clipHeight={height}>
           <Text x={18} y={18} text={resourceLabel ?? (map ? 'Mind map' : 'Slides')} fontSize={14} fontStyle="bold" fill={accent}/>
           <Text x={width - 36} y={16} text="↗" fontSize={19} fill={accent}/>
-          <Text x={18} y={48} width={Math.max(1, width - 36)} height={Math.max(1, height - 60)} text={resourceTitle ?? title} fontSize={21} fontStyle="bold" fill="#14213b" lineHeight={1.3} wrap="char" ellipsis/>
+          <Text x={18} y={43} width={Math.max(1, width - 36)} height={preview ? 26 : Math.max(1, height - 55)} text={summary?.title ?? title} fontSize={preview ? 17 : 21} fontStyle="bold" fill="#14213b" lineHeight={1.3} wrap={preview?'none':'char'} ellipsis/>
+          {preview && map ? (
+            <Group y={72} listening={false}>
+              {branches.map((n,i)=>{
+                const y=(height-78)*(i+.5)/branches.length;
+                return <Group key={n.id}>
+                  <Line points={[width*.42,(height-78)/2,width*.56,y]} stroke={accent}/>
+                  <Text x={width*.58} y={y-7} width={width*.4-8} text={n.label} fontSize={13} fill={accent} wrap="none" ellipsis/>
+                </Group>
+              })}
+              <Rect x={14} y={(height-78)/2-14} width={width*.42-14} height={28} fill="#193353" cornerRadius={6}/>
+              <Text x={19} y={(height-78)/2-7} width={width*.42-23} fontSize={13} fill="white" text={topics[0].label} wrap="none" align="center" ellipsis/>
+            </Group>
+          ) : preview && summary?.preview ? (
+            <Group y={70} listening={false}>
+              <Rect x={14} width={width-28} height={height-80} fill={summary.theme==='ink'?'#193353':summary.theme==='ocean'?'#dcf6f5':'#fff1db'} cornerRadius={6}/>
+              <Text x={27} y={12} width={width-54} height={height-98} text={summary.preview.join('\n')} fontSize={14} lineHeight={1.45} fill={summary.theme==='ink'?'#fff':'#193353'} ellipsis/>
+            </Group>
+          ):null}
         </Group>
       </Group>
     );

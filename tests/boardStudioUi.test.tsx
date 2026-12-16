@@ -38,3 +38,13 @@ test('readers can fold and present but cannot edit or see speaker notes in the U
   for (const label of ['删除分支', '复制为独立页', '新建页', 'secret', '跳过本页'])
     expect(map + deck).not.toContain(label);
 });
+
+test('the slide stage edits the body and keeps speaker notes outside of the page', () => {
+  const { deck } = render(false);
+  const stage = deck.slice(deck.indexOf('class="res-stage"'), deck.indexOf('</section>'));
+  expect(stage).toContain('aria-label="标题"');
+  expect(stage).toContain('aria-label="正文"');
+  expect(stage).not.toContain('secret');
+  expect(deck).toContain('secret');
+  expect(deck).toContain('从头播放');
+});
